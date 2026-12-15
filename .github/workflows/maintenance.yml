@@ -1,0 +1,56 @@
+name: Maintenance
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-and-license-check:
+    name: Dependency & License Audit
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Verify Cargo.lock integrity and dependency licenses
+        shell: pwsh
+        run: |
+          $meta = cargo metadata --locked --format-version 1 | ConvertFrom-Json
+          $allowed = @(
+            "GPL-3.0-only",
+            "MIT",
+            "Apache-2.0",
+            "MIT OR Apache-2.0",
+            "Apache-2.0 OR MIT",
+            "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+            "(MIT OR Apache-2.0) AND Unicode-3.0",
+            "0BSD OR MIT OR Apache-2.0",
+            "Unicode-3.0",
+            "BSD-2-Clause",
+            "BSD-3-Clause",
+            "ISC",
+            "Zlib"
+          )
+          $bad = @()
+          foreach ($pkg in $meta.packages) {
+            $lic = $pkg.license
+            if (-not $lic -or ($allowed -notcontains $lic)) {
+              $bad += "$($pkg.name)@$($pkg.version): '$lic'"
+            }
+          }
+          "## Ringkasan Audit Dependensi Rust`n- Total paket dalam graf: $($meta.packages.Count)" >> $env:GITHUB_STEP_SUMMARY
+          if ($bad.Count -gt 0) {
+            "### Lisensi belum disetujui:`n$($bad -join "`n")" >> $env:GITHUB_STEP_SUMMARY
+            Write-Error "Ditemukan lisensi yang tidak masuk daftar persetujuan: $($bad -join ', ')"
+            exit 1
+          }
+          "- Kebijakan lisensi: PASS (semua paket kompatibel GPL-3.0-only)" >> $env:GITHUB_STEP_SUMMARY

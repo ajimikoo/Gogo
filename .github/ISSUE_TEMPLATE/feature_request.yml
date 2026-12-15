@@ -1,0 +1,27 @@
+name: Usulan Fitur
+description: Usulkan peningkatan atau fitur baru sesuai roadmap GogoIsland
+title: "[Feature]: "
+labels:
+  - "enhancement"
+body:
+  - type: input
+    id: milestone
+    attributes:
+      label: Milestone atau ID GI Terkait
+      placeholder: "M1 / GI-10 atau Pasca-1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Masalah atau Kebutuhan Pengguna
+      description: Jelaskan skenario pengguna tanpa menambahkan telemetri atau izin mikrofon yang tidak perlu
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Usulan Perilaku dan Batasan Privasi/Performa
+      description: Jelaskan perilaku yang diusulkan serta dampaknya pada konsumsi idle, fokus, dan area klik
+    validations:
+      required: true

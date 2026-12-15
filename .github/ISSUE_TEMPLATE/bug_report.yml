@@ -1,0 +1,65 @@
+name: Laporan Bug
+description: Laporkan masalah perilaku, tampilan, klik area transparan, DPI, atau performa GogoIsland
+title: "[Bug]: "
+labels:
+  - "bug"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Terima kasih telah melaporkan masalah. **Sembunyikan atau samarkan data pribadi** (nama pengguna Windows, jalur file sensitif, nama lagu pribadi, atau cuplikan layar aplikasi lain yang sensitif) sebelum mengunggah laporan.
+  - type: input
+    id: version
+    attributes:
+      label: Versi GogoIsland
+      description: Contoh v0.0.1 (lihat menu tray atau detail EXE)
+      placeholder: "v0.0.1"
+    validations:
+      required: true
+  - type: input
+    id: windows_version
+    attributes:
+      label: Versi dan Build Windows
+      description: Jalankan `winver` atau `(Get-CimInstance Win32_OperatingSystem).BuildNumber`
+      placeholder: "Windows 11 24H2 (Build 26100)"
+    validations:
+      required: true
+  - type: input
+    id: dpi_monitors
+    attributes:
+      label: Skala DPI dan Konfigurasi Monitor
+      description: Contoh 1 monitor 1920x1080 @ 125%, atau 2 monitor 100% + 150%
+      placeholder: "1 monitor 1920x1080 60Hz, skala 125%"
+    validations:
+      required: true
+  - type: input
+    id: gi_id
+    attributes:
+      label: ID Persyaratan Terkait (opsional)
+      description: Misal GI-01, GI-11, GI-12
+      placeholder: "GI-01"
+  - type: textarea
+    id: repro
+    attributes:
+      label: Langkah Reproduksi
+      description: Jelaskan langkah berurutan untuk memicu masalah
+      placeholder: |
+        1. Jalankan gogoisland.exe
+        2. Arahkan kursor ke bahu Notch di atas tab browser
+        3. Klik...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Hasil yang Diharapkan vs Hasil Aktual
+      description: Jelaskan perilaku yang semestinya dan perilaku yang terjadi
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_ack
+    attributes:
+      label: Konfirmasi Privasi
+      options:
+        - label: Saya telah menyamarkan informasi pribadi dari log dan tangkapan layar.
+          required: true

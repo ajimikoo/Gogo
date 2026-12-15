@@ -1,0 +1,124 @@
+name: Prepare Version
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Jenis kenaikan versi (initial hanya untuk v0.0.1 saat belum ada tag)
+        required: true
+        type: choice
+        options:
+          - initial
+          - patch
+          - minor
+          - stable
+      note:
+        description: Catatan ringkas perubahan untuk CHANGELOG.md
+        required: false
+        default: "Pembaruan persiapan rilis."
+        type: string
+      m5_report:
+        description: Jalur laporan M5 JSON (wajib jika memilih stable)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Compute Version, Verify & Open PR
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enforce dispatch from main
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -ne "refs/heads/main") {
+            Write-Error "Workflow prepare-version wajib dijalankan dari cabang main."
+            exit 1
+          }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Compute and apply next version
+        id: ver
+        shell: pwsh
+        run: |
+          $tags = git tag -l "v[0-9]*.[0-9]*.[0-9]*" --sort=-v:refname
+          $latest = if ($tags) { ($tags | Select-Object -First 1).Trim() } else { "" }
+          $sha = (git rev-parse HEAD).Trim()
+
+          $toolArgs = @("run", "--locked", "-p", "release-tool", "--", "prepare-version", "--repo-root", ".", "--bump", "${{ inputs.bump }}", "--sha", $sha, "--note", "${{ inputs.note }}")
+          if ($latest) { $toolArgs += @("--latest-tag", $latest) }
+          if ("${{ inputs.m5_report }}") { $toolArgs += @("--m5-report", "${{ inputs.m5_report }}") }
+
+          $next = & cargo @toolArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $next = $next.Trim()
+          "next_version=$next" >> $env:GITHUB_OUTPUT
+          "branch=chore/release-v$next" >> $env:GITHUB_OUTPUT
+
+      - name: Sync Cargo.lock and re-run all checks
+        shell: pwsh
+        run: |
+          cargo update --workspace --offline
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Create PR or export fallback patch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.next_version }}"
+          $branch = "${{ steps.ver.outputs.branch }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git diff > "release-v$ver.patch"
+          $hasDiff = (git status --porcelain)
+          if (-not $hasDiff) {
+            "Tidak ada perubahan versi (manifest sudah pada $ver)." >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+
+          git checkout -b $branch
+          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git commit -m "chore(release): prepare v$ver"
+
+          $prCreated = $false
+          git push origin $branch 2>&1 | Out-String | Write-Host
+          if ($LASTEXITCODE -eq 0) {
+            gh pr create --base main --head $branch `
+              --title "chore(release): prepare v$ver" `
+              --body "Mempersiapkan versi v$ver (Cargo.toml, Cargo.lock, CHANGELOG.md). Catatan: PR yang dibuat memakai GITHUB_TOKEN mungkin tidak memicu seluruh workflow secara otomatis; bila perlu, jalankan pemeriksaan atau push ulang secara manual tanpa menonaktifkan perlindungan main."
+            if ($LASTEXITCODE -eq 0) { $prCreated = $true }
+          }
+
+          if (-not $prCreated) {
+            "## Pembuatan PR otomatis tidak tersedia`n`nToken workflow tidak diizinkan membuat cabang/PR. Unduh artefak \`release-v$ver.patch\`, terapkan secara lokal, lalu buka PR ke \`main\` secara manual:`n`n\`\`\`powershell`ngit checkout -b $branch`ngit apply release-v$ver.patch`ngit add Cargo.toml Cargo.lock CHANGELOG.md`ngit commit -m `"chore(release): prepare v$ver`"`n\`\`\`" >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Upload patch artifact for manual PR fallback
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: prepare-version-patch
+          path: "*.patch"
+          retention-days: 7
+          if-no-files-found: ignore

@@ -1,0 +1,270 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Tiga bilangan versi tanpa nol pembuka dan tanpa awalan v (misal 0.0.1)
+        required: true
+        type: string
+      mode:
+        description: Pilih simulate (bawaan, aman) atau publish (terbitkan tag & GitHub Release)
+        required: true
+        default: simulate
+        type: choice
+        options:
+          - simulate
+          - publish
+      m5_report:
+        description: Jalur laporan bukti M5 JSON (wajib untuk versi stabil >= 1.0.0)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gogoisland-release
+  cancel-in-progress: false
+
+jobs:
+  validate-and-package:
+    name: Validate, Build & Package (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      is_latest: ${{ steps.meta.outputs.is_latest }}
+      zip_name: ${{ steps.pack.outputs.zip_name }}
+      zip_sha256: ${{ steps.pack.outputs.zip_sha256 }}
+    steps:
+      - name: Enforce dispatch from main
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -ne "refs/heads/main") {
+            Write-Error "Workflow release wajib dijalankan dari cabang main."
+            exit 1
+          }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run full verification suite
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Package portable bundle & SHA256SUMS
+        id: pack
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version }}".Trim()
+          $out = & cargo run --locked -p release-tool -- package-portable `
+            --exe target\x86_64-pc-windows-msvc\release\gogoisland.exe `
+            --repo-root . `
+            --out-dir dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $shaLine = $out | Where-Object { $_ -like "sha256=*" } | Select-Object -First 1
+          $zipSha = ($shaLine -split "=", 2)[1].Trim()
+          $zipName = "GogoIsland-v$ver-windows-x64-portable.zip"
+          if (-not (Test-Path "dist\$zipName")) {
+            Write-Error "Nama artefak dist\$zipName tidak cocok dengan versi input $ver."
+            exit 1
+          }
+          "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+          "zip_sha256=$zipSha" >> $env:GITHUB_OUTPUT
+
+      - name: Validate version, main SHA, tags, M4/M5 gate & release state
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version }}".Trim()
+          $tag = "v$ver"
+          $sha = (git rev-parse HEAD).Trim()
+          $manifestVer = (cargo run --locked -p release-tool -- cargo-version --repo-root .).Trim()
+
+          # Check SHA belongs to origin/main
+          git merge-base --is-ancestor $sha origin/main
+          $onMain = if ($LASTEXITCODE -eq 0) { "true" } else { "false" }
+
+          # Inspect published GitHub releases & git tags
+          $lastPublished = ""
+          $relState = "none"
+          $relJson = gh release list --limit 50 --json tagName,isDraft 2>$null
+          if ($LASTEXITCODE -eq 0 -and $relJson) {
+            $rels = $relJson | ConvertFrom-Json
+            $pubRels = $rels | Where-Object { -not $_.isDraft }
+            if ($pubRels) {
+              $lastPublished = ($pubRels[0].tagName).TrimStart('v')
+            }
+            $cur = $rels | Where-Object { $_.tagName -eq $tag } | Select-Object -First 1
+            if ($cur) {
+              $relState = if ($cur.isDraft) { "draft" } else { "published" }
+            }
+          }
+
+          $existingTagSha = ""
+          $tagRef = git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $tagRef) { $existingTagSha = $tagRef.Trim() }
+
+          $valArgs = @(
+            "run", "--locked", "-p", "release-tool", "--", "validate-release",
+            "--version", $ver,
+            "--manifest-version", $manifestVer,
+            "--sha", $sha,
+            "--on-main", $onMain,
+            "--existing-release", $relState,
+            "--simulate", "$(if ('${{ inputs.mode }}' -eq 'simulate') { 'true' } else { 'false' })",
+            "--zip-sha256", "${{ steps.pack.outputs.zip_sha256 }}"
+          )
+          if ($lastPublished) { $valArgs += @("--last-published", $lastPublished) }
+          if ($existingTagSha) { $valArgs += @("--existing-tag-sha", $existingTagSha) }
+          if ("${{ inputs.m5_report }}") { $valArgs += @("--m5-report", "${{ inputs.m5_report }}") }
+
+          $plan = & cargo @valArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $isPre = if ($ver.StartsWith("0.")) { "true" } else { "false" }
+          $isLat = if ($ver.StartsWith("0.")) { "false" } else { "true" }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          "is_prerelease=$isPre" >> $env:GITHUB_OUTPUT
+          "is_latest=$isLat" >> $env:GITHUB_OUTPUT
+
+          $kindLabel = if ($isPre -eq "true") { "Pre-release · Prototipe" } else { "Stabil" }
+          $notesLines = @(
+            "## GogoIsland $tag ($kindLabel)",
+            "",
+            "Commit sumber terverifikasi: ``$sha``",
+            "",
+            "### Fitur yang berfungsi & batasan simulasi",
+            "- Lihat ``PROTOTYPE_LIMITATIONS.md`` dan ``CHANGELOG.md`` di dalam paket ZIP.",
+            "- Versi ``0.x.y`` selalu berstatus **Pre-release** dan **bukan** rilis **Latest**.",
+            "",
+            "### Cara memasang (Portable)",
+            "1. Unduh ``${{ steps.pack.outputs.zip_name }}`` dan ``SHA256SUMS.txt``.",
+            "2. Verifikasi checksum SHA-256: ``${{ steps.pack.outputs.zip_sha256 }}``.",
+            "3. Ekstrak seluruh isi ZIP lalu jalankan ``gogoisland.exe``."
+          )
+          Set-Content -Path "dist\RELEASE_NOTES.md" -Value ($notesLines -join "`n") -Encoding utf8
+
+          "## Rencana Rilis $tag ($('${{ inputs.mode }}'))`n- Commit: \`$sha\`n- Artefak: \`${{ steps.pack.outputs.zip_name }}\` (\`${{ steps.pack.outputs.zip_sha256 }}\`)`n- Pre-release: \`$isPre\` | Latest: \`$isLat\`" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: gogoisland-release-dist
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    name: Create Tag & Publish GitHub Release
+    needs: validate-and-package
+    if: inputs.mode == 'publish'
+    environment: release-publish
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: gogoisland-release-dist
+          path: dist
+
+      - name: Re-verify bundle checksum before publishing
+        shell: pwsh
+        run: |
+          $zip = "dist\${{ needs.validate-and-package.outputs.zip_name }}"
+          $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($actual -ne "${{ needs.validate-and-package.outputs.zip_sha256 }}") {
+            Write-Error "Checksum artefak berubah sebelum unggah."
+            exit 1
+          }
+
+      - name: Tag SHA, create draft, upload assets, verify, and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.validate-and-package.outputs.tag }}"
+          $sha = "${{ needs.validate-and-package.outputs.sha }}"
+          $zip = "dist\${{ needs.validate-and-package.outputs.zip_name }}"
+          $sums = "dist\SHA256SUMS.txt"
+          $isPre = "${{ needs.validate-and-package.outputs.is_prerelease }}" -eq "true"
+          $isLat = "${{ needs.validate-and-package.outputs.is_latest }}" -eq "true"
+
+          $existingTag = git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existingTag) {
+            if ($existingTag.Trim() -ne $sha) {
+              Write-Error "Tag $tag sudah menunjuk SHA lain ($existingTag)."
+              exit 1
+            }
+          } else {
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a $tag $sha -m "Release $tag"
+            git push origin "refs/tags/$tag"
+          }
+
+          $existingRel = gh release view $tag --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existingRel) {
+            $parsed = $existingRel | ConvertFrom-Json
+            if (-not $parsed.isDraft) {
+              Write-Error "Release publik $tag sudah ada; batalkan tanpa menimpa."
+              exit 1
+            }
+            gh release upload $tag $zip $sums --clobber
+          } else {
+            $createArgs = @("release", "create", $tag, "--draft", "--verify-tag", "--title", "GogoIsland $tag", "--notes-file", "dist\RELEASE_NOTES.md")
+            if ($isPre) { $createArgs += "--prerelease" }
+            gh @createArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release upload $tag $zip $sums --clobber
+          }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Unggah aset gagal; draft tetap dipertahankan untuk inspeksi/resume."
+            exit 1
+          }
+
+          # Verify attached assets & checksum before flipping draft -> published
+          New-Item -ItemType Directory -Force "verify_dl" | Out-Null
+          gh release download $tag --dir "verify_dl" --clobber
+          $dlHash = (Get-FileHash -Algorithm SHA256 "verify_dl\${{ needs.validate-and-package.outputs.zip_name }}").Hash.ToLowerInvariant()
+          if ($dlHash -ne "${{ needs.validate-and-package.outputs.zip_sha256 }}") {
+            Write-Error "Verifikasi unduhan aset gagal; draft tidak dipublikasikan."
+            exit 1
+          }
+
+          $editArgs = @("release", "edit", $tag, "--draft=false")
+          if ($isPre) {
+            $editArgs += "--prerelease"
+          } elseif ($isLat) {
+            $editArgs += "--latest"
+          }
+          gh @editArgs

@@ -1,0 +1,33 @@
+- name: bug
+  color: "d73a4a"
+  description: Perilaku tidak sesuai spesifikasi
+- name: enhancement
+  color: "a2eeef"
+  description: Penambahan atau penyempurnaan fitur
+- name: performance
+  color: "fbca04"
+  description: Memori, CPU, frame pacing, atau frame idle
+- name: accessibility
+  color: "0075ca"
+  description: Keyboard, fokus, kontras tinggi, atau pembaca layar
+- name: release
+  color: "5319e7"
+  description: Persiapan versi, CI, kemasan, atau penandatanganan
+- name: M0
+  color: "bfdadc"
+  description: Milestone M0 - Prototipe overlay native
+- name: M1
+  color: "bfdadc"
+  description: Milestone M1 - Kerangka dan interaksi
+- name: M2
+  color: "bfdadc"
+  description: Milestone M2 - Musik dan perangkat
+- name: M3
+  color: "bfdadc"
+  description: Milestone M3 - Waktu dan UX
+- name: M4
+  color: "bfdadc"
+  description: Milestone M4 - Beta, privasi, distribusi
+- name: M5
+  color: "bfdadc"
+  description: Milestone M5 - Keputusan rilis v1.0.0
