@@ -170,7 +170,13 @@ jobs:
           )
           Set-Content -Path "dist\RELEASE_NOTES.md" -Value ($notesLines -join "`n") -Encoding utf8
 
-          "## Rencana Rilis $tag ($('${{ inputs.mode }}'))`n- Commit: \`$sha\`n- Artefak: \`${{ steps.pack.outputs.zip_name }}\` (\`${{ steps.pack.outputs.zip_sha256 }}\`)`n- Pre-release: \`$isPre\` | Latest: \`$isLat\`" >> $env:GITHUB_STEP_SUMMARY
+          $summaryLines = @(
+            "## Rencana Rilis $tag (${{ inputs.mode }})",
+            "- Commit: $sha",
+            "- Artefak: ${{ steps.pack.outputs.zip_name }} (${{ steps.pack.outputs.zip_sha256 }})",
+            "- Pre-release: $isPre | Latest: $isLat"
+          )
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($summaryLines -join "`n")
 
       - name: Upload verified release bundle
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

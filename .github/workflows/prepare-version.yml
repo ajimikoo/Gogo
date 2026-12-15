@@ -114,7 +114,16 @@ jobs:
           }
 
           if (-not $prCreated) {
-            "## Pembuatan PR otomatis tidak tersedia`n`nToken workflow tidak diizinkan membuat cabang/PR. Unduh artefak \`release-v$ver.patch\`, terapkan secara lokal, lalu buka PR ke \`main\` secara manual:`n`n\`\`\`powershell`ngit checkout -b $branch`ngit apply release-v$ver.patch`ngit add Cargo.toml Cargo.lock CHANGELOG.md`ngit commit -m `"chore(release): prepare v$ver`"`n\`\`\`" >> $env:GITHUB_STEP_SUMMARY
+            $fallbackLines = @(
+              "## Pembuatan PR otomatis tidak tersedia",
+              "",
+              "Token workflow tidak diizinkan membuat cabang/PR. Unduh artefak release-v$ver.patch, terapkan secara lokal, lalu buka PR ke main secara manual:",
+              "git checkout -b $branch",
+              "git apply release-v$ver.patch",
+              "git add Cargo.toml Cargo.lock CHANGELOG.md",
+              "git commit -m `"chore(release): prepare v$ver`""
+            )
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($fallbackLines -join "`n")
           }
 
       - name: Upload patch artifact for manual PR fallback
