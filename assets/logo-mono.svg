@@ -1,17 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
   <title>GogoIsland Brand Mark (Monochrome)</title>
   <defs>
-    <mask id="mono-cutout">
+    <mask id="mono-cutout" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
       <rect x="0" y="0" width="256" height="256" fill="#FFFFFF"/>
-      <g transform="translate(153 145) rotate(-36)">
-        <rect x="-86" y="-45" width="172" height="90" rx="45" fill="#000000"/>
+      <g transform="translate(175 136) rotate(-36)">
+        <rect x="-97" y="-55" width="194" height="110" rx="55" fill="#000000"/>
       </g>
     </mask>
   </defs>
-  <g transform="translate(103 111) rotate(-36)" mask="url(#mono-cutout)">
-    <rect x="-74" y="-33" width="148" height="66" rx="33" fill="currentColor"/>
+  <g mask="url(#mono-cutout)">
+    <g transform="translate(81 120) rotate(-36)">
+      <rect x="-85" y="-43" width="170" height="86" rx="43" fill="currentColor"/>
+    </g>
   </g>
-  <g transform="translate(153 145) rotate(-36)">
-    <rect x="-74" y="-33" width="148" height="66" rx="33" fill="currentColor"/>
+  <g transform="translate(175 136) rotate(-36)">
+    <rect x="-85" y="-43" width="170" height="86" rx="43" fill="currentColor"/>
   </g>
 </svg>

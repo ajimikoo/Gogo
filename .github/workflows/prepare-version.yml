@@ -30,7 +30,7 @@ jobs:
   prepare:
     name: Compute Version, Verify & Open PR
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     permissions:
       contents: write
       pull-requests: write
@@ -43,18 +43,14 @@ jobs:
             exit 1
           }
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Setup pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
-          components: rustfmt, clippy
-          targets: x86_64-pc-windows-msvc
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build C++20 release_tool and run baseline tests
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release
 
       - name: Compute and apply next version
         id: ver
@@ -64,24 +60,21 @@ jobs:
           $latest = if ($tags) { ($tags | Select-Object -First 1).Trim() } else { "" }
           $sha = (git rev-parse HEAD).Trim()
 
-          $toolArgs = @("run", "--locked", "-p", "release-tool", "--", "prepare-version", "--repo-root", ".", "--bump", "${{ inputs.bump }}", "--sha", $sha, "--note", "${{ inputs.note }}")
+          $toolArgs = @("prepare-version", "--repo-root", ".", "--bump", "${{ inputs.bump }}", "--sha", $sha, "--note", "${{ inputs.note }}")
           if ($latest) { $toolArgs += @("--latest-tag", $latest) }
           if ("${{ inputs.m5_report }}") { $toolArgs += @("--m5-report", "${{ inputs.m5_report }}") }
 
-          $next = & cargo @toolArgs
+          $next = & .\build\release_tool.exe @toolArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $next = $next.Trim()
           "next_version=$next" >> $env:GITHUB_OUTPUT
           "branch=chore/release-v$next" >> $env:GITHUB_OUTPUT
 
-      - name: Sync Cargo.lock and re-run all checks
+      - name: Rebuild and re-run CTest with new VERSION
         shell: pwsh
         run: |
-          cargo update --workspace --offline
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
-          cargo build --release --locked --target x86_64-pc-windows-msvc
+          Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
+          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release -Package
 
       - name: Create PR or export fallback patch
         env:
@@ -93,15 +86,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git diff > "release-v$ver.patch"
-          $hasDiff = (git status --porcelain)
+          git diff -- VERSION CHANGELOG.md > "release-v$ver.patch"
+          $hasDiff = (git status --porcelain VERSION CHANGELOG.md)
           if (-not $hasDiff) {
-            "Tidak ada perubahan versi (manifest sudah pada $ver)." >> $env:GITHUB_STEP_SUMMARY
+            "Tidak ada perubahan versi (VERSION sudah pada $ver)." >> $env:GITHUB_STEP_SUMMARY
             exit 0
           }
 
           git checkout -b $branch
-          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git add VERSION CHANGELOG.md
           git commit -m "chore(release): prepare v$ver"
 
           $prCreated = $false
@@ -109,7 +102,7 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh pr create --base main --head $branch `
               --title "chore(release): prepare v$ver" `
-              --body "Mempersiapkan versi v$ver (Cargo.toml, Cargo.lock, CHANGELOG.md). Catatan: PR yang dibuat memakai GITHUB_TOKEN mungkin tidak memicu seluruh workflow secara otomatis; bila perlu, jalankan pemeriksaan atau push ulang secara manual tanpa menonaktifkan perlindungan main."
+              --body "Mempersiapkan versi v$ver (VERSION, CHANGELOG.md). Catatan: PR yang dibuat memakai GITHUB_TOKEN mungkin tidak memicu seluruh workflow secara otomatis; bila perlu, jalankan pemeriksaan atau push ulang secara manual tanpa menonaktifkan perlindungan main."
             if ($LASTEXITCODE -eq 0) { $prCreated = $true }
           }
 
@@ -120,14 +113,14 @@ jobs:
               "Token workflow tidak diizinkan membuat cabang/PR. Unduh artefak release-v$ver.patch, terapkan secara lokal, lalu buka PR ke main secara manual:",
               "git checkout -b $branch",
               "git apply release-v$ver.patch",
-              "git add Cargo.toml Cargo.lock CHANGELOG.md",
+              "git add VERSION CHANGELOG.md",
               "git commit -m `"chore(release): prepare v$ver`""
             )
             Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($fallbackLines -join "`n")
           }
 
       - name: Upload patch artifact for manual PR fallback
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: prepare-version-patch
           path: "*.patch"

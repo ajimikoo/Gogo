@@ -22,8 +22,8 @@ Dokumen ini menentukan perilaku produk. [Desain](DESIGN_SYSTEM.md) mengatur tamp
 ## 2. Pengalaman pertama
 
 1. Buka aplikasi. Satu Notch hitam muncul di tengah atas monitor utama. Ikon tray menyediakan panel, pengaturan, jeda tampilan, dan keluar.
-2. Bahasa mengikuti Windows untuk Indonesia atau Inggris, dengan Inggris sebagai cadangan. Tampilkan petunjuk satu kali tentang klik dan menu tray. Tidak ada permintaan izin mikrofon.
-3. Jika tidak ada media, tampilkan jam dan baterai bila tersedia. Mulai musik untuk mengganti ringkasan dengan album art dan kontrol jeda.
+2. Bahasa mengikuti Windows untuk Indonesia atau Inggris, dengan Inggris sebagai cadangan. Tampilkan petunjuk satu kali tentang hover dan menu tray. Tidak ada permintaan izin mikrofon.
+3. Jika tidak ada media, tampilkan jam dan baterai bila tersedia. Saat musik diputar, tampilkan sampul, judul dan gelombang. Arahkan pointer ke overlay untuk membuka panel dan mengakses tombol putar/jeda.
 4. Pengguna dapat menutup panel dengan Escape. Menutup Settings tidak menghentikan timer. Keluar dari tray menghentikan proses dan semua langganan sistem.
 
 ## 3. Persyaratan dan uji penerimaan v1.0

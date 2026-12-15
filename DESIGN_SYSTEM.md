@@ -10,14 +10,13 @@ Produk pertama direncanakan pada **v0.0.1**. Target kelengkapan produk adalah **
 
 | Keadaan | Notch | Capsule | Komposisi |
 |---|---|---|---|
-| Idle | 148 × 44 | 132 × 38 | Jam dan baterai jika ada |
-| Compact Music | 224 × 50 | 210 × 44 | Sampul, judul, aksen gelombang dan jeda |
-| Peek | 252 × 56 | 236 × 50 | Tambah nama artis jika ruang cukup |
+| Idle | 120 × 30 | 108 × 28 | Jam dan baterai jika ada |
+| Compact Music | 176 × 34 | 164 × 32 | Sampul 24 DIP, judul satu baris dan gelombang |
 | Expanded | 380 × 228 | 360 × 212 | Musik, Waktu, Perangkat. Tinggi fleksibel |
 | HUD | 244 × 48 | 232 × 44 | Ikon, indikator, nilai |
 | Hidden | — | — | Tidak ada area input |
 
-Notch menempel pada bagian atas area kerja. Mulai dengan bahu cekung 10 DIP per sisi di luar lebar badan, sisi pendek vertikal dan radius bawah 16 DIP saat diam, 20 saat ringkas, 26 saat panel terbuka. Kurangi lengkungan bawah panel dibanding gambar musik agar tombol tidak terdesak. Capsule berjarak 8 DIP dari atas. Radius ujung setengah tinggi dalam keadaan ringkas, 26 DIP saat terbuka. Hormati taskbar di atas. Bayangan dan bahu transparan tidak menyerap klik.
+Notch menempel pada bagian atas area kerja. Gunakan bahu cekung 10 DIP per sisi di luar lebar badan dan radius bawah 11 DIP saat diam, 12 saat ringkas, 32 saat panel terbuka. Cerminkan kedua sisi terhadap pusat badan dalam piksel fisik. Capsule berjarak 8 DIP dari atas. Radius ujung setengah tinggi dalam keadaan ringkas, 32 DIP saat terbuka. Hormati taskbar di atas. Bayangan dan bahu transparan tidak menyerap klik.
 
 Gunakan spasi 4, 8, 12, 16 dan 20 DIP. Ukuran kecil, standar dan besar memakai 90%, 100%, 115%. Jaga margin layar 12 DIP. Jika ruang sempit, hilangkan gelombang dekoratif dahulu lalu potong judul dengan elipsis. Pertahankan target tombol dan pembesaran teks. Jangan mengorbankan area klik agar mirip gambar.
 
@@ -39,6 +38,8 @@ Hitung aksen dari versi kecil sampul. Hindari pergantian warna saat metadata lag
 
 ## 3. Isi panel
 
+Header memakai tiga tab sama lebar dengan jarak 6 DIP dan margin sisi 16 DIP. Tidak ada tombol tutup. Saat membuka dan menutup Musik, pertahankan satu baris sampul, judul dan gelombang yang bergerak mengikuti tinggi aktual. Tampilkan kontrol setelah ruangnya cukup.
+
 - **Musik** — pemilih sesi, sampul 56 DIP, judul dan artis, posisi dan durasi bila diketahui, lalu kontrol transport. Tanpa sesi tampilkan “Putar musik dari aplikasi favoritmu” atau “Play music in your favorite app”. Jangan otomatis membuka pemutar.
 - **Waktu** — pemilih Timer dan Stopwatch, waktu besar, mulai/jeda dan reset. Timer menerima 1 detik sampai 23 jam 59 menit 59 detik. Tolak nol. Jika timer selesai, tampilkan “Waktu habis” dengan tombol Selesai dan Ulangi. Default visual saja.
 - **Perangkat** — volume keluaran, mute, status baterai dan kecerahan bila tersedia. Kecerahan v1.0 hanya indikator. Gunakan label “Tidak tersedia” jika status perangkat sementara hilang.
@@ -48,24 +49,24 @@ Hitung aksen dari versi kecil sampul. Hindari pergantian warna saat metadata lag
 
 | Masukan | Respons |
 |---|---|
-| Hover selama 180 ms | Buka Peek tanpa mengambil fokus. Jangan menggeser tombol dari bawah pointer |
-| Klik badan overlay | Buka panel pada tab terakhir yang masih tersedia. Pertama kali gunakan Musik |
-| Klik kontrol langsung | Jalankan satu tindakan tanpa membuka panel |
+| Pointer masuk | Buka Expanded langsung tanpa merebut fokus. Tampilkan tab Musik bila ada sesi |
+| Pointer keluar selama 80 ms | Tutup panel hover. Batalkan penutupan bila pointer kembali sebelum tenggat |
+| Klik badan overlay | Tidak membuka atau menutup panel dan tidak mengubah pemutaran |
+| Klik kontrol musik | Putar/jeda hanya tersedia di tab Musik pada panel Expanded |
 | Klik kanan | Menu ringkas untuk pengaturan, jeda tampilan dan keluar |
 | Scroll pada kontrol volume | Ubah 2 poin per takik. Jangan tangkap scroll di luar kontrol |
 | Klik di luar atau Escape | Tutup panel dan pertahankan timer. Klik di luar tetap mencapai aplikasi tujuan |
 | Pintasan pilihan atau menu tray | Buka dengan fokus keyboard. Pintasan belum ditetapkan saat pemasangan awal |
 | Tab, Shift+Tab, panah, Enter, Spasi | Navigasi kontrol, ubah nilai, aktifkan pilihan. Escape menutup menu terdalam dahulu |
 
-Berikan target klik minimal 32 × 32 DIP. Area transparan dan bayangan tidak menangkap pointer. Jika browser dimaksimalkan, sediakan pilihan sembunyi otomatis agar tab tengah terjangkau. Default tetap tampil. Panel yang dibuka dengan klik tidak menutup hanya karena pointer keluar.
+Berikan target klik minimal 32 × 32 DIP. Area transparan dan bayangan tidak menangkap pointer. Jika browser dimaksimalkan, sediakan pilihan sembunyi otomatis agar tab tengah terjangkau. Default tetap tampil. Panel yang dipanggil dari tray atau keyboard tetap terbuka saat pointer keluar.
 
 ## 5. Gerakan dan perpindahan keadaan
 
 | Transisi | Durasi sasaran | Perilaku |
 |---|---:|---|
-| Idle atau Compact ke Peek | 140 ms | Membesar dari tengah atas |
-| Peek ke Expanded | 360 ms | Pegas teredam, lebar mendahului isi, overshoot maksimal 3% |
-| Expanded ke ringkasan | 260 ms | Redupkan isi dahulu, kembalikan ukuran |
+| Idle atau Compact ke Expanded | 360 ms | Lebar mendahului tinggi dari tengah atas. Sampul bergerak menyambung, lalu tab, detail lagu dan kontrol muncul bertahap. Overshoot maksimal 3% |
+| Expanded ke ringkasan | 260 ms | Redupkan kontrol dan detail saat panel mengecil. Pertahankan sampul dalam kontur hingga kembali ringkas |
 | Pergantian lagu | 160 ms | Crossfade sampul dan metadata bersama |
 | HUD masuk dan keluar | 160 dan 200 ms | Tahan 1.400 ms sejak pembaruan terakhir |
 | Tekan tombol | 90 ms | Skala ikon 96%, area klik tetap |
@@ -85,4 +86,4 @@ Saat animasi dibalik, mulai dari posisi dan kecepatan saat ini. Jangan memulai u
 
 Buat master SVG transparan dan varian monokrom dengan celah diagonal. Untuk tray, uji ukuran aktual 16, 20, 24 dan 32 px pada permukaan terang, gelap serta kontras tinggi. Jika dua kapsul menyatu, sesuaikan jarak dan ketebalan pada varian kecil. Uji celah monokrom setidaknya satu piksel fisik. Sertakan frame 48, 64, 128 dan 256 px untuk Explorer dan installer. Jangan memakai potongan gambar mockup sebagai ikon rilis.
 
-Kriteria lulus mencakup dua bentuk yang tetap terbaca, tidak ada pinggiran putih, ikon tray kembali setelah Explorer restart dan logo tidak dikira sakelar. Nilai hasil dari tangkapan layar Windows pada ukuran asli. Master vektor dan ICO masih perlu dibuat.
+Master 256 × 256 menggunakan kapsul 170 × 86 berpusat di (81, 120) dan (175, 136), keduanya diputar −36°. Pertahankan tumpang tindih saat mengecilkan ikon berwarna. Hanya versi monokrom yang memerlukan celah. Kriteria lulus mencakup dua bentuk yang tetap terbaca, tidak ada pinggiran putih, ikon tray kembali setelah Explorer restart dan logo tidak dikira sakelar. Nilai hasil dari tangkapan layar Windows pada ukuran asli.

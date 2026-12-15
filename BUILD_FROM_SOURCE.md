@@ -1,39 +1,28 @@
-# Build dari Sumber · GogoIsland
+# Build dari Sumber · GogoIsland (C++20 Native Windows)
 
 ## Prasyarat
 
 - Windows 10 atau Windows 11 x64
-- Rust toolchain sesuai [`rust-toolchain.toml`](rust-toolchain.toml) (`1.100.1`, dengan komponen `rustfmt` dan `clippy`)
-- Untuk target `x86_64-pc-windows-msvc` (bawaan CI dan rilis resmi): Visual Studio Build Tools dengan workload *Desktop development with C++* dan Windows 10/11 SDK
-- Alternatif lokal tanpa MSVC Build Tools: target `x86_64-pc-windows-gnu` (memakai toolchain `stable-x86_64-pc-windows-gnu` beserta `rust-lld` bawaan)
+- Visual Studio 2022 Build Tools (atau Visual Studio) dengan workload **Desktop development with C++** (`MSVC v143 x64`), **Windows 10/11 SDK** (termasuk header `C++/WinRT`), serta **CMake** & **Ninja** bawaan installer VS.
+- **Tidak ada dependensi pustaka eksternal/NuGet/vcpkg**: seluruhnya memakai API sistem Windows (`Win32`, `C++/WinRT`, `Windows.UI.Composition`, `Direct3D 11`, `Direct2D`, `DirectWrite`, `WIC`, `BCrypt`).
 
-## Perintah verifikasi dan build (MSVC / CI)
-
-```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo build --release --locked --target x86_64-pc-windows-msvc
-```
-
-## Perintah build lokal dengan GNU toolchain
-
-Jika perangkat hanya memiliki `stable-x86_64-pc-windows-gnu`:
+## Perintah Build, Tes Otomatis (`CTest`), dan Paket Portable
 
 ```powershell
-cargo +stable-x86_64-pc-windows-gnu fmt --all -- --check
-cargo +stable-x86_64-pc-windows-gnu clippy --workspace --all-targets --locked -- -D warnings
-cargo +stable-x86_64-pc-windows-gnu test --workspace --locked
-cargo +stable-x86_64-pc-windows-gnu build --release --locked --target x86_64-pc-windows-gnu
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release -Package
 ```
 
-## Mengemas paket portable lokal
+Skrip di atas menjalankan secara otomatis:
+1. Konfigurasi CMake x64 (`/std:c++20 /W4 /WX /O2 /GL /LTCG`)
+2. Kompilasi `gogoisland_core`, `GogoIsland.exe`, `release_tool.exe`, dan target tes
+3. `ctest --test-dir build --output-on-failure` (`core_tests` & `release_tool_tests`)
+4. Pembuatan dan verifikasi paket portable (`dist/GogoIsland-v<VERSI>-windows-x64-portable.zip` + `dist/SHA256SUMS.txt`)
+
+## Menjalankan Uji Interaktif & Tolok Ukur Lokal
 
 ```powershell
-cargo run --locked -p release-tool -- package-portable `
-  --exe target\x86_64-pc-windows-msvc\release\gogoisland.exe `
-  --repo-root . `
-  --out-dir dist
+.\build\GogoIsland.exe
+.\build\GogoIsland.exe --click-test --benchmark --static-secs 30 --report-file build\frames.txt
 ```
 
-GogoIsland tidak mengunduh dependensi jaringan saat aplikasi berjalan dan tidak menyertakan WebView2, Tauri, atau komponen audio/mikrofon.
+GogoIsland tidak mengunduh dependensi jaringan saat dikompilasi maupun dijalankan, dan tidak menyertakan WebView2, Tauri, atau komponen audio/mikrofon.

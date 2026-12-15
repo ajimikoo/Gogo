@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Tiga bilangan versi tanpa nol pembuka dan tanpa awalan v (misal 0.0.1)
+        description: Tiga bilangan versi tanpa nol pembuka dan tanpa awalan v (misal 0.0.2)
         required: true
         type: string
       mode:
@@ -32,7 +32,7 @@ jobs:
   validate-and-package:
     name: Validate, Build & Package (Windows x64)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     permissions:
       contents: read
     outputs:
@@ -52,34 +52,22 @@ jobs:
             exit 1
           }
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Setup pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
-          components: rustfmt, clippy
-          targets: x86_64-pc-windows-msvc
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Run full verification suite
+      - name: Build Release C++20 & run CTest suite
         shell: pwsh
         run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
-          cargo build --release --locked --target x86_64-pc-windows-msvc
+          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release
 
       - name: Package portable bundle & SHA256SUMS
         id: pack
         shell: pwsh
         run: |
           $ver = "${{ inputs.version }}".Trim()
-          $out = & cargo run --locked -p release-tool -- package-portable `
-            --exe target\x86_64-pc-windows-msvc\release\gogoisland.exe `
+          $out = & .\build\release_tool.exe package-portable `
+            --exe build\GogoIsland.exe `
             --repo-root . `
             --out-dir dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -102,13 +90,11 @@ jobs:
           $ver = "${{ inputs.version }}".Trim()
           $tag = "v$ver"
           $sha = (git rev-parse HEAD).Trim()
-          $manifestVer = (cargo run --locked -p release-tool -- cargo-version --repo-root .).Trim()
+          $manifestVer = (& .\build\release_tool.exe version --repo-root .).Trim()
 
-          # Check SHA belongs to origin/main
           git merge-base --is-ancestor $sha origin/main
           $onMain = if ($LASTEXITCODE -eq 0) { "true" } else { "false" }
 
-          # Inspect published GitHub releases & git tags
           $lastPublished = ""
           $relState = "none"
           $relJson = gh release list --limit 50 --json tagName,isDraft 2>$null
@@ -129,7 +115,7 @@ jobs:
           if ($LASTEXITCODE -eq 0 -and $tagRef) { $existingTagSha = $tagRef.Trim() }
 
           $valArgs = @(
-            "run", "--locked", "-p", "release-tool", "--", "validate-release",
+            "validate-release",
             "--version", $ver,
             "--manifest-version", $manifestVer,
             "--sha", $sha,
@@ -142,7 +128,7 @@ jobs:
           if ($existingTagSha) { $valArgs += @("--existing-tag-sha", $existingTagSha) }
           if ("${{ inputs.m5_report }}") { $valArgs += @("--m5-report", "${{ inputs.m5_report }}") }
 
-          $plan = & cargo @valArgs
+          $plan = & .\build\release_tool.exe @valArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $isPre = if ($ver.StartsWith("0.")) { "true" } else { "false" }
@@ -153,7 +139,7 @@ jobs:
           "is_prerelease=$isPre" >> $env:GITHUB_OUTPUT
           "is_latest=$isLat" >> $env:GITHUB_OUTPUT
 
-          $kindLabel = if ($isPre -eq "true") { "Pre-release · Prototipe" } else { "Stabil" }
+          $kindLabel = if ($isPre -eq "true") { "Pre-release · Prototipe Native C++20" } else { "Stabil" }
           $notesLines = @(
             "## GogoIsland $tag ($kindLabel)",
             "",
@@ -166,7 +152,7 @@ jobs:
             "### Cara memasang (Portable)",
             "1. Unduh ``${{ steps.pack.outputs.zip_name }}`` dan ``SHA256SUMS.txt``.",
             "2. Verifikasi checksum SHA-256: ``${{ steps.pack.outputs.zip_sha256 }}``.",
-            "3. Ekstrak seluruh isi ZIP lalu jalankan ``gogoisland.exe``."
+            "3. Ekstrak seluruh isi ZIP lalu jalankan ``GogoIsland.exe``."
           )
           Set-Content -Path "dist\RELEASE_NOTES.md" -Value ($notesLines -join "`n") -Encoding utf8
 
@@ -179,7 +165,7 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($summaryLines -join "`n")
 
       - name: Upload verified release bundle
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gogoisland-release-dist
           path: dist/
@@ -196,11 +182,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gogoisland-release-dist
           path: dist
@@ -260,7 +246,6 @@ jobs:
             exit 1
           }
 
-          # Verify attached assets & checksum before flipping draft -> published
           New-Item -ItemType Directory -Force "verify_dl" | Out-Null
           gh release download $tag --dir "verify_dl" --clobber
           $dlHash = (Get-FileHash -Algorithm SHA256 "verify_dl\${{ needs.validate-and-package.outputs.zip_name }}").Hash.ToLowerInvariant()

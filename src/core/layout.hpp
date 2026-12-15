@@ -1,0 +1,113 @@
+#pragma once
+
+#include "model.hpp"
+
+namespace gogo::core {
+
+inline constexpr float SCREEN_MARGIN_DIP = 12.0f;
+inline constexpr float NOTCH_SHOULDER_DIP = 10.0f;
+inline constexpr float CAPSULE_TOP_GAP_DIP = 8.0f;
+inline constexpr float MIN_BUTTON_TARGET_DIP = 32.0f;
+
+struct WorkAreaDip {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 1920.0f;
+    float height = 1032.0f;
+};
+
+struct RectDip {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+
+    float right() const { return x + width; }
+    float bottom() const { return y + height; }
+    float center_x() const { return x + width * 0.5f; }
+    float center_y() const { return y + height * 0.5f; }
+    bool contains(float px, float py) const {
+        return width > 0.0f && height > 0.0f && px >= x && px <= right() && py >= y && py <= bottom();
+    }
+};
+
+struct RectPx {
+    int32_t x = 0;
+    int32_t y = 0;
+    int32_t width = 0;
+    int32_t height = 0;
+
+    int32_t right() const { return x + width; }
+    int32_t bottom() const { return y + height; }
+};
+
+struct StateMetricsDip {
+    float width = 0.0f;
+    float height = 0.0f;
+    float corner_radius = 0.0f;
+    float shoulder = 0.0f;
+    float top_gap = 0.0f;
+};
+
+enum class HitZone {
+    Outside,
+    Body,
+    TabMusic,
+    TabTime,
+    TabDevice,
+    Prev,
+    PlayPause,
+    Next,
+    SeekBar,
+};
+
+struct OverlayGeometry {
+    OverlayShape shape = OverlayShape::Notch;
+    VisualState state = VisualState::Idle;
+    float dpi_scale = 1.0f;
+    bool visible = true;
+
+    RectDip surface_dip{};
+    RectPx surface_px{};
+    RectDip body_dip{};
+    RectPx body_px{};
+
+    StateMetricsDip metrics{};
+
+    // Surface-local DIP rects (0..surface_dip.width, 0..surface_dip.height)
+    RectDip local_body{};
+    float cover_x = 0.0f;
+    float cover_y = 0.0f;
+    float cover_size = 0.0f;
+    float cover_radius = 0.0f;
+
+    float title_x = 0.0f;
+    float title_y = 0.0f;
+    float title_w = 0.0f;
+    float title_h = 0.0f;
+
+    RectDip tab_music{};
+    RectDip tab_time{};
+    RectDip tab_device{};
+    RectDip seek_track{};
+    RectDip seek_hit{};
+    RectDip prev_hit{};
+    RectDip play_hit{};
+    RectDip next_hit{};
+};
+
+StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelScale scale);
+RectDip max_surface_bounds_dip(OverlayShape shape, PanelScale scale, WorkAreaDip work_area);
+RectPx dip_to_px_rect(RectDip r, float dpi_scale);
+OverlayGeometry compute_geometry(
+    OverlayShape shape,
+    VisualState state,
+    PanelScale scale,
+    WorkAreaDip work_area,
+    float dpi_scale);
+
+bool point_in_rounded_rect(float px, float py, RectDip r, float radius);
+bool point_in_surface_contour(const OverlayGeometry& g, float local_dip_x, float local_dip_y);
+HitZone hit_test_local_dip(const OverlayGeometry& g, float local_dip_x, float local_dip_y);
+
+} // namespace gogo::core
