@@ -6,16 +6,14 @@ Produk pertama direncanakan pada **v0.0.1**. Target kelengkapan produk adalah **
 
 ## 1. Batas sistem
 
-Satu aplikasi Rust x64 untuk Windows 10/11. Gunakan windows-rs untuk Win32, COM dan WinRT. Settings memakai kontrol native dalam jendela terpisah yang dibuat saat dibuka dan dilepas saat ditutup. Build utama tidak menyertakan Tauri, WebView2, engine suara, atau komponen Jarvis. Cegah proses ganda per sesi pengguna. Peluncuran kedua memanggil panel yang sudah ada.
+Satu aplikasi C++20 x64 native Windows 10/11 (MSVC, tanpa dependensi eksternal selain Windows SDK / `C++/WinRT`). Pemisahan modul meliputi `core` (C++20 murni tanpa HWND/DirectX, teruji lewat `ctest`), `platform` (Win32, DPI, fullscreen hook, tray recovery), dan `ui` (`Windows.UI.Composition`, cached `Direct2D`/`DirectWrite` `CompositionDrawingSurface`, dan host jendela `WS_EX_NOREDIRECTIONBITMAP`). Build utama tidak menyertakan Tauri, WebView2, engine suara, atau komponen Jarvis. Cegah proses ganda per sesi pengguna. Peluncuran kedua memanggil panel yang sudah ada.
 
-| Modul usulan | Tanggung jawab | Batas |
+| Modul aktual | Tanggung jawab | Batas |
 |---|---|---|
-| app | Message loop, ikon tray, lifecycle, pintasan, DPI | Semua perubahan HWND di thread UI |
-| core | Keadaan, prioritas, tenggat dan efek | Rust murni, jam dapat diganti saat uji |
-| providers | Media, audio output, daya, kecerahan, layar | Terbitkan event bertipe dan lepas subscription saat mati |
-| graphics | Tata letak, gambar, animasi, hit testing | Satu geometri bersama untuk gambar dan input |
-| settings | Validasi, migrasi konfigurasi, UI Automation | Tidak memblokir update media |
-| release | Periksa versi, unduh, verifikasi dan pasang | Hanya aktif atas permintaan atau persetujuan |
+| `src/core` | Model keadaan, tata letak DIP, kontur hit-test, kontras WCAG, i18n, priority state machine | C++20 murni tanpa HWND/GPU, teruji di `core_tests` |
+| `src/platform` | Monitor DPI V2, deteksi fullscreen foreground, kontras tinggi sistem, metrik proses | Wrapper Win32 murni |
+| `src/ui` | Tree visual `Windows.UI.Composition`, surface cache D2D/DWrite, tray icon, host HWND | Tidak ada pengulangan rasterisasi teks/poligon saat animasi berjalan |
+| `tools/release_tool` | Validasi semver, gerbang stabilitas M4/M5, paket portable ZIP & `SHA256SUMS.txt` | Teruji di `release_tool_tests`, menolak `1.0.0` tanpa laporan M5 |
 
 Aliran data dimulai dari event provider, masuk ke antrean UI, diproses oleh satu fungsi pembaruan keadaan, lalu menghasilkan tampilan baru dan daftar efek. Callback tidak menggambar. Gunakan worker terbatas untuk decode sampul dan I/O. Kelompokkan event volume beruntun ke nilai terakhir. Jangan hilangkan event timer selesai atau perintah pengguna. Batasi unsafe di wrapper Windows, jelaskan masa hidup handle dan kepemilikan COM.
 
@@ -26,17 +24,22 @@ Simpan shape (notch atau capsule, default notch) dan hide_when_idle (default fal
 | Urutan | Kondisi | Hasil |
 |---|---|---|
 | 1 | Jeda dari tray, sesi terkunci, layar mati atau fullscreen pada monitor target | Hidden, area input kosong, hentikan frame. Simpan timer selesai |
-| 2 | Panel aktif | Pertahankan tab, fokus dan nilai input. Gunakan indikator internal untuk timer selesai dan volume |
+| 2 | Panel aktif | Hover langsung membuka Expanded tanpa aktivasi. Tutup 80 ms setelah pointer keluar kecuali dipanggil dari tray atau keyboard. Pertahankan tab dan nilai input selama panel terbuka |
 | 3 | Timer selesai belum diakui | Tampilkan ringkasan sampai pengguna memilih Selesai atau Ulangi |
 | 4 | HUD belum kedaluwarsa | Tampilkan jenis terbaru. Perpanjang tenggat saat nilai berubah |
 | 5 | Sembunyikan saat diam aktif dan tanpa aktivitas | Hidden |
-| 6 | Hover valid | Peek |
-| 7 | Media aktif, timer atau stopwatch berjalan | Compact. Musik diutamakan, sertakan indikator timer jika ruang cukup |
-| 8 | Tidak ada aktivitas | Idle |
+| 6 | Media aktif, timer atau stopwatch berjalan | Compact. Musik diutamakan, sertakan indikator timer jika ruang cukup |
+| 7 | Tidak ada aktivitas | Idle |
 
 Contoh uji deterministik. Musik A aktif di t=0. Volume berubah pada 100 ms dan 400 ms. Lagu B mulai pada 700 ms. Pada 1.800 ms HUD selesai dan B tampil. Hasil decode sampul A yang terlambat wajib diabaikan. Jika fullscreen dimulai pada 800 ms, batalkan HUD dan jangan menayangkannya kembali.
 
 ## 3. Windows dan grafis
+
+Event masuk pointer segera mengubah tujuan pegas. Jika DXGI menyediakan sinyal kesiapan, handler input menggabungkan perubahan untuk digambar pada frame berikutnya. Saat sinyal frame dan pesan mouse sama-sama tersedia, proses frame lebih dahulu. Uji latensi perubahan region jendela terpisah dari interval presentasi DXGI.
+
+Implementasi Sprint 01 menunggu sinyal frame latency DXGI atau pesan jendela melalui `MsgWaitForMultipleObjectsEx` selama animasi. Saat statis, gunakan `GetMessageW` dan timer untuk tenggat interaksi, jam atau posisi lagu. Swap chain tanpa handle menggunakan timer cadangan. DirectComposition menerima commit saat pohon visual dibuat. Konten berikutnya diperbarui lewat Present.
+
+Jalankan `--benchmark --static-secs 30 --report-file target/frames.txt` per strategi. Tambahkan `--resize-strategy per-state` untuk strategi kedua. Tiap proses menjalankan 50 siklus, separuh berbalik di tengah. Interval submit mengukur jarak antar sampel setelah Present. Interval DXGI memakai selisih PresentRefreshCount untuk PresentCount berurutan di dalam siklus yang sama. Sampel yang terlewat tidak dihitung sebagai bukti frame tampil. Uji statis ini memakai musik ringkas dan terpisah dari protokol idle 10 menit.
 
 - Buat overlay Win32 tanpa bingkai, selalu di atas saat diizinkan, tanpa aktivasi untuk HUD. Panel menerima fokus saat dipanggil lewat keyboard. Gunakan region input sesuai bentuk dan uji klik lintas proses di area transparan. Jangan mengandalkan kotak pembatas persegi untuk hit testing.
 - Prototipe memakai D3D11 dengan dukungan BGRA, DXGI, Direct2D untuk bentuk dan gambar, DirectWrite untuk teks, DirectComposition untuk visual, opacity dan transform. Gunakan alpha premultiplied. Uji surface komposisi dengan latar terang dan gelap sebelum mengunci strategi.

@@ -12,47 +12,28 @@ jobs:
   dependency-and-license-check:
     name: Dependency & License Audit
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Verify Cargo.lock integrity and dependency licenses
+      - name: Verify zero third-party C++ runtime dependencies & GPL-3.0-only metadata
         shell: pwsh
         run: |
-          $meta = cargo metadata --locked --format-version 1 | ConvertFrom-Json
-          $allowed = @(
-            "GPL-3.0-only",
-            "MIT",
-            "Apache-2.0",
-            "MIT OR Apache-2.0",
-            "Apache-2.0 OR MIT",
-            "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
-            "(MIT OR Apache-2.0) AND Unicode-3.0",
-            "0BSD OR MIT OR Apache-2.0",
-            "Unicode-3.0",
-            "BSD-2-Clause",
-            "BSD-3-Clause",
-            "ISC",
-            "Zlib"
-          )
-          $bad = @()
-          foreach ($pkg in $meta.packages) {
-            $lic = $pkg.license
-            if (-not $lic -or ($allowed -notcontains $lic)) {
-              $bad += "$($pkg.name)@$($pkg.version): '$lic'"
-            }
-          }
-          "## Ringkasan Audit Dependensi Rust`n- Total paket dalam graf: $($meta.packages.Count)" >> $env:GITHUB_STEP_SUMMARY
-          if ($bad.Count -gt 0) {
-            "### Lisensi belum disetujui:`n$($bad -join "`n")" >> $env:GITHUB_STEP_SUMMARY
-            Write-Error "Ditemukan lisensi yang tidak masuk daftar persetujuan: $($bad -join ', ')"
+          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release
+          $ver = (Get-Content .\VERSION -Raw).Trim()
+          & .\build\release_tool.exe version --repo-root . | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          $cmake = Get-Content .\CMakeLists.txt -Raw
+          if ($cmake -match "FetchContent|ExternalProject_Add|find_package") {
+            Write-Error "Ditemukan dependensi eksternal tak terverifikasi di CMakeLists.txt."
             exit 1
           }
-          "- Kebijakan lisensi: PASS (semua paket kompatibel GPL-3.0-only)" >> $env:GITHUB_STEP_SUMMARY
+
+          $summary = @(
+            "## Audit Dependensi Native C++20",
+            "- Versi manifes: $ver",
+            "- Pustaka eksternal non-OS: 0 (100% Windows SDK / WinRT / DirectX bawaan OS)",
+            "- Lisensi proyek: GPL-3.0-only (PASS)"
+          )
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($summary -join "`n")

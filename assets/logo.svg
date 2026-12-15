@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
   <title>GogoIsland Brand Mark</title>
-  <g transform="translate(103 111) rotate(-36)">
-    <rect x="-74" y="-33" width="148" height="66" rx="33" fill="#ADBEFF"/>
+  <g transform="translate(81 120) rotate(-36)">
+    <rect x="-85" y="-43" width="170" height="86" rx="43" fill="#ADBEFF"/>
   </g>
-  <g transform="translate(153 145) rotate(-36)">
-    <rect x="-74" y="-33" width="148" height="66" rx="33" fill="#006CFF"/>
+  <g transform="translate(175 136) rotate(-36)">
+    <rect x="-85" y="-43" width="170" height="86" rx="43" fill="#006CFF"/>
   </g>
 </svg>
