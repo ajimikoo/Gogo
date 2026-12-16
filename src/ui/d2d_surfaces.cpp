@@ -45,77 +45,6 @@ void draw_ninegrid_shadow(ID2D1DeviceContext* dc) {
     }
 }
 
-void draw_concavity_fillet(ID2D1DeviceContext* dc, float size_dip, bool is_right, const ThemePalette& pal) {
-    winrt::com_ptr<ID2D1Factory> factory;
-    dc->GetFactory(factory.put());
-
-    winrt::com_ptr<ID2D1PathGeometry> path;
-    winrt::check_hresult(factory->CreatePathGeometry(path.put()));
-    winrt::com_ptr<ID2D1GeometrySink> sink;
-    winrt::check_hresult(path->Open(sink.put()));
-
-    constexpr float kOverlap = 2.0f;
-    if (!is_right) {
-        sink->BeginFigure(D2D1::Point2F(0.0f, 0.0f), D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddLine(D2D1::Point2F(size_dip + kOverlap, 0.0f));
-        sink->AddLine(D2D1::Point2F(size_dip + kOverlap, size_dip));
-        sink->AddLine(D2D1::Point2F(size_dip, size_dip));
-        sink->AddArc(D2D1::ArcSegment(
-            D2D1::Point2F(0.0f, 0.0f),
-            D2D1::SizeF(size_dip, size_dip),
-            0.0f,
-            D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-            D2D1_ARC_SIZE_SMALL));
-    } else {
-        sink->BeginFigure(D2D1::Point2F(0.0f, 0.0f), D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddLine(D2D1::Point2F(kOverlap + size_dip, 0.0f));
-        sink->AddArc(D2D1::ArcSegment(
-            D2D1::Point2F(kOverlap, size_dip),
-            D2D1::SizeF(size_dip, size_dip),
-            0.0f,
-            D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-            D2D1_ARC_SIZE_SMALL));
-        sink->AddLine(D2D1::Point2F(0.0f, size_dip));
-    }
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    winrt::check_hresult(sink->Close());
-
-    winrt::com_ptr<ID2D1SolidColorBrush> fill_brush;
-    winrt::check_hresult(dc->CreateSolidColorBrush(pal.bg, fill_brush.put()));
-    dc->FillGeometry(path.get(), fill_brush.get());
-
-    // Only draw outer stroke rim on ears in High Contrast mode; normal OLED mode stays seamless black.
-    if (pal.rim.a > 0.01f) {
-        winrt::com_ptr<ID2D1PathGeometry> arc_path;
-        winrt::check_hresult(factory->CreatePathGeometry(arc_path.put()));
-        winrt::com_ptr<ID2D1GeometrySink> arc_sink;
-        winrt::check_hresult(arc_path->Open(arc_sink.put()));
-        if (!is_right) {
-            arc_sink->BeginFigure(D2D1::Point2F(size_dip, size_dip), D2D1_FIGURE_BEGIN_HOLLOW);
-            arc_sink->AddArc(D2D1::ArcSegment(
-                D2D1::Point2F(0.0f, 0.0f),
-                D2D1::SizeF(size_dip, size_dip),
-                0.0f,
-                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                D2D1_ARC_SIZE_SMALL));
-        } else {
-            arc_sink->BeginFigure(D2D1::Point2F(kOverlap + size_dip, 0.0f), D2D1_FIGURE_BEGIN_HOLLOW);
-            arc_sink->AddArc(D2D1::ArcSegment(
-                D2D1::Point2F(kOverlap, size_dip),
-                D2D1::SizeF(size_dip, size_dip),
-                0.0f,
-                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                D2D1_ARC_SIZE_SMALL));
-        }
-        arc_sink->EndFigure(D2D1_FIGURE_END_OPEN);
-        winrt::check_hresult(arc_sink->Close());
-
-        winrt::com_ptr<ID2D1SolidColorBrush> rim;
-        winrt::check_hresult(dc->CreateSolidColorBrush(pal.rim, rim.put()));
-        dc->DrawGeometry(arc_path.get(), rim.get(), 1.0f);
-    }
-}
-
 void draw_procedural_cover(ID2D1DeviceContext* dc, float size_dip, uint32_t seed, core::Rgb accent) {
     D2D1_GRADIENT_STOP stops[3]{};
     if (seed % 2 == 1) {
@@ -328,22 +257,10 @@ void D2DSurfaceFactory::draw_to_surface(
 
 void D2DSurfaceFactory::rebuild_chrome_and_tabs(float dpi_scale, const core::AppState& state) {
     const auto pal = resolve_theme_palette(state.high_contrast);
-    // Cache the largest shoulder once. Composition scales both ears with the live radius.
-    const float shoulder = core::NOTCH_EXPANDED_SHOULDER_DIP;
 
     res_.shadow_atlas = create_surface(80.0f, 80.0f, 1.0f);
     draw_to_surface(res_.shadow_atlas, 1.0f, [&](ID2D1DeviceContext* dc) {
         draw_ninegrid_shadow(dc);
-    });
-
-    res_.left_ear = create_surface(shoulder + 2.0f, shoulder, dpi_scale);
-    draw_to_surface(res_.left_ear, dpi_scale, [&](ID2D1DeviceContext* dc) {
-        draw_concavity_fillet(dc, shoulder, false, pal);
-    });
-
-    res_.right_ear = create_surface(shoulder + 2.0f, shoulder, dpi_scale);
-    draw_to_surface(res_.right_ear, dpi_scale, [&](ID2D1DeviceContext* dc) {
-        draw_concavity_fillet(dc, shoulder, true, pal);
     });
 
     res_.prev_icon = create_surface(34.0f, 34.0f, dpi_scale);
