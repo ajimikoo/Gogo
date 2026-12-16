@@ -46,8 +46,8 @@ void test_shape_metrics_and_dpi_scaling() {
     assert(std::abs(c_idle.surface_dip.x - n_idle.surface_dip.x) < 0.01f);
 
     const auto large = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Large, wa, 2.0f);
-    assert(std::abs(large.metrics.width - 480.0f * 1.15f) < 0.1f);
-    assert(large.body_px.width > 1000);
+    assert(std::abs(large.metrics.width - 392.0f * 1.15f) < 0.1f);
+    assert(large.body_px.width > 900);
 }
 
 void test_hide_when_idle_independence_gi01() {
@@ -92,7 +92,7 @@ void test_contour_hit_testing_and_concave_shoulders() {
 
     // Expanded Music control rects >= 32 DIP target check
     const auto exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f);
-    assert(exp.metrics.shoulder == 20.0f && exp.metrics.corner_radius == 34.0f);
+    assert(exp.metrics.shoulder == 16.0f && exp.metrics.corner_radius == 28.0f);
     for (const auto visual : {VisualState::Idle, VisualState::CompactMusic, VisualState::Expanded}) {
         for (const auto scale : {PanelScale::Small, PanelScale::Standard, PanelScale::Large}) {
             const auto shape = compute_geometry(OverlayShape::Notch, visual, scale, wa, 1.25f);
@@ -408,10 +408,10 @@ void test_music_lyrics_inline_volume_and_session_arrows() {
     const auto base_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false, PanelTab::Music, true, false, false);
     const auto multi_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false, PanelTab::Music, true, false, true);
     const auto lyric_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, true, PanelTab::Music, true, false, true);
-    assert(std::abs(base_exp.local_body.height - 232.0f) < 0.01f);
-    assert(std::abs(base_exp.local_body.width - 480.0f) < 0.01f);
-    assert(std::abs(lyric_exp.local_body.height - 232.0f) < 0.01f);
-    assert(std::abs(lyric_exp.local_body.width - 568.0f) < 0.01f);
+    assert(std::abs(base_exp.local_body.height - 182.0f) < 0.01f);
+    assert(std::abs(base_exp.local_body.width - 392.0f) < 0.01f);
+    assert(std::abs(lyric_exp.local_body.height - 244.0f) < 0.01f);
+    assert(std::abs(lyric_exp.local_body.width - 392.0f) < 0.01f);
 
     // Without 2+ sessions, arrow rects are empty and hit testing returns Body; with 2+ sessions, hit SessionPrev/SessionNext
     assert(base_exp.session_prev_hit.width == 0.0f && base_exp.session_next_hit.width == 0.0f);
@@ -501,11 +501,11 @@ void test_selat05_sprint01_geometry_matrix_and_symmetry() {
                     assert(std::abs(c_comp.metrics.corner_radius - 15.0f * f) < 0.05f);
                     assert(std::abs(c_comp.cover_radius - 9.0f * f) < 0.01f);
                     assert(std::abs(c_comp.cover_x - c_comp.local_body.x - 10.0f * f) < 0.01f);
-                    assert(std::abs(n_exp.metrics.width - 480.0f * f) < 0.05f);
-                    assert(std::abs(n_exp.metrics.height - 232.0f * f) < 0.05f);
-                    assert(std::abs(c_exp.metrics.width - 480.0f * f) < 0.05f);
-                    assert(std::abs(c_exp.metrics.height - 232.0f * f) < 0.05f);
-                    assert(std::abs(c_exp.metrics.corner_radius - 34.0f * f) < 0.05f);
+                    assert(std::abs(n_exp.metrics.width - 392.0f * f) < 0.05f);
+                    assert(std::abs(n_exp.metrics.height - 182.0f * f) < 0.05f);
+                    assert(std::abs(c_exp.metrics.width - 392.0f * f) < 0.05f);
+                    assert(std::abs(c_exp.metrics.height - 182.0f * f) < 0.05f);
+                    assert(std::abs(c_exp.metrics.corner_radius - 28.0f * f) < 0.05f);
                     assert(std::abs(c_exp.metrics.top_gap - 10.0f) < 0.05f);
                 }
 
@@ -587,11 +587,11 @@ void test_selat05_sprint01_geometry_matrix_and_symmetry() {
                         for (bool wide : {false, true}) {
                             const auto grid = compute_geometry(shape, VisualState::Expanded, scale, wa,
                                 dpi, wide, PanelTab::Music, true, true, false, count);
-                            assert(std::abs(grid.metrics.height - (count <= 4 ? 156 : 244) * f) < 0.01f);
+                            assert(std::abs(grid.metrics.height - (count <= 4 ? 124 : 204) * f) < 0.01f);
                             assert(grid.metrics.width == (wide ? exp_wide : exp_multi).metrics.width);
                             for (int i = 0; i < count; ++i) {
                                 const auto& c = grid.grid_cells[i];
-                                assert(c.width >= 32 && c.height >= 32 && c.width <= 104 * f);
+                                assert(c.width >= 32 && c.height >= 32 && c.width <= 88.0f * f);
                                 assert(c.x >= grid.local_body.x && c.right() <= grid.local_body.right());
                                 assert(c.y > grid.header_mode_hit.bottom() && c.bottom() < grid.local_body.bottom());
                                 const int first = i / 4 * 4;
@@ -679,11 +679,11 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
         const auto m_wide = expanded_metrics_dip(shape, PanelLayoutVariant::MusicWideLyrics, PanelScale::Standard);
         const auto m_grid = expanded_metrics_dip(shape, PanelLayoutVariant::Grid, PanelScale::Standard);
         const auto m_grid_w = expanded_metrics_dip(shape, PanelLayoutVariant::GridWide, PanelScale::Standard);
-        assert(m_gen.width == 480.0f && m_gen.height == 218.0f);
-        assert(m_mus.width == 480.0f && m_mus.height == 232.0f);
-        assert(m_wide.width == 568.0f && m_wide.height == 232.0f);
-        assert(m_grid.width == 480.0f && m_grid.height == 244.0f);
-        assert(m_grid_w.width == 568.0f && m_grid_w.height == 244.0f);
+        assert(m_gen.width == 392.0f && m_gen.height == 132.0f);
+        assert(m_mus.width == 392.0f && m_mus.height == 182.0f);
+        assert(m_wide.width == 392.0f && m_wide.height == 244.0f);
+        assert(m_grid.width == 392.0f && m_grid.height == 204.0f);
+        assert(m_grid_w.width == 392.0f && m_grid_w.height == 204.0f);
 
         const auto compact = compute_geometry(shape, VisualState::CompactMusic, PanelScale::Standard, wa, 1.0f);
         const auto exp = compute_geometry(shape, VisualState::Expanded, PanelScale::Standard, wa, 1.0f);
@@ -996,13 +996,14 @@ void test_lrclib_consent_cancellation_and_structured_key() {
 void test_selat05_sprint02_navigation_grid_header_and_multisession() {
     const WorkAreaDip wa{0.0f, 0.0f, 1920.0f, 1032.0f};
 
-    // 1. Header & Grid hit testing + origin width preservation (480 vs 568)
-    const auto g_480 = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false, PanelTab::Music, true, true, false, 2);
-    const auto g_568 = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, true, PanelTab::Music, true, true, false, 2);
-    assert(std::abs(g_480.local_body.width - 480.0f) < 0.01f);
-    assert(std::abs(g_480.local_body.height - 156.0f) < 0.01f);
-    assert(std::abs(g_568.local_body.width - 568.0f) < 0.01f);
-    assert(std::abs(g_568.local_body.height - 156.0f) < 0.01f);
+    // 1. Header & Grid hit testing + flush vertical lyrics height (182 -> 244)
+    const auto g_base = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false, PanelTab::Music, true, true, false, 2);
+    const auto g_lyr_mode = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, true, PanelTab::Music, true, true, false, 2);
+    assert(std::abs(g_base.local_body.width - 392.0f) < 0.01f);
+    assert(std::abs(g_base.local_body.height - 124.0f) < 0.01f);
+    assert(std::abs(g_lyr_mode.local_body.width - 392.0f) < 0.01f);
+    assert(std::abs(g_lyr_mode.local_body.height - 124.0f) < 0.01f);
+    const auto g_480 = g_base;
 
     assert(hit_test_local_dip(g_480, g_480.header_mode_hit.center_x(), g_480.header_mode_hit.center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::HeaderMode);
     assert(hit_test_local_dip(g_480, g_480.header_pin_hit.center_x(), g_480.header_pin_hit.center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::HeaderPin);

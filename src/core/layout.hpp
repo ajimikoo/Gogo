@@ -10,16 +10,16 @@ inline constexpr float WAVE_BAR_WIDTH_DIP = 2.2f;
 inline constexpr float WAVE_PITCH_DIP = 4.2f;
 inline constexpr float WAVE_WIDTH_DIP = 4 * WAVE_PITCH_DIP + WAVE_BAR_WIDTH_DIP;
 inline constexpr float NOTCH_SHOULDER_DIP = 10.0f;
-inline constexpr float NOTCH_EXPANDED_SHOULDER_DIP = 20.0f;
+inline constexpr float NOTCH_EXPANDED_SHOULDER_DIP = 16.0f;
 inline constexpr float CAPSULE_TOP_GAP_DIP = 10.0f;
 inline constexpr float MIN_BUTTON_TARGET_DIP = 32.0f;
 
 enum class PanelLayoutVariant {
-    General = 0,          // 480 x 218 DIP
-    Music = 1,            // 480 x 232 DIP
-    MusicWideLyrics = 2,  // 568 x 232 DIP
-    Grid = 3,             // 480 x 244 DIP
-    GridWide = 4,         // 568 x 244 DIP
+    General = 0,          // 392 x 132 DIP
+    Music = 1,            // 392 x 182 DIP
+    MusicWideLyrics = 2,  // 392 x 244 DIP (vertical flush lyrics)
+    Grid = 3,             // 392 x 124 / 204 DIP
+    GridWide = 4,         // 392 x 124 / 204 DIP
 };
 
 struct WorkAreaDip {
