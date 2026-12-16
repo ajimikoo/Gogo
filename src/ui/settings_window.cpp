@@ -24,6 +24,7 @@ enum CtrlId : int {
     ID_CHK_SIM_MEDIA = 3012,
     ID_BTN_RESET = 3013,
     ID_CHK_MASCOT = 3014,
+    ID_CHK_LYRICS_ONLINE = 3015,
 };
 
 constexpr COLORREF kBgColor = RGB(17, 21, 31);
@@ -73,7 +74,7 @@ void SettingsWindow::open_or_focus(const core::AppState& state) {
     }
 
     const int win_w = 430;
-    const int win_h = 540;
+    const int win_h = 574;
     const RECT wa = platform::query_monitor_info_by_device(parent_, state.config.monitor_device).mon_rect;
     const int x = wa.left + ((wa.right - wa.left) - win_w) / 2;
     const int y = wa.top + ((wa.bottom - wa.top) - win_h) / 2;
@@ -132,10 +133,11 @@ void SettingsWindow::build_controls() {
     chk_battery_ = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 22, 334, 370, 24, ID_CHK_BATTERY);
     chk_reduced_ = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 22, 364, 370, 24, ID_CHK_REDUCED);
     chk_hotkey_ = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 22, 394, 370, 24, ID_CHK_HOTKEY);
-    chk_sim_media_ = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 22, 424, 370, 24, ID_CHK_SIM_MEDIA);
+    chk_lyrics_online_ = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 22, 424, 370, 24, ID_CHK_LYRICS_ONLINE);
+    chk_sim_media_ = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 22, 454, 370, 24, ID_CHK_SIM_MEDIA);
 
-    chk_mascot_ = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 214, 464, 186, 24, ID_CHK_MASCOT);
-    btn_reset_ = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 22, 460, 180, 32, ID_BTN_RESET, true);
+    chk_mascot_ = mk(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP, 214, 494, 186, 24, ID_CHK_MASCOT);
+    btn_reset_ = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 22, 490, 180, 32, ID_BTN_RESET, true);
 }
 
 void SettingsWindow::apply_labels(const core::AppState& state) {
@@ -151,6 +153,7 @@ void SettingsWindow::apply_labels(const core::AppState& state) {
     SetWindowTextW(chk_battery_, id ? L"Tampilkan indikator baterai (laptop)" : L"Show battery summary (laptops)");
     SetWindowTextW(chk_reduced_, id ? L"Kurangi gerakan (matikan pegas)" : L"Reduced motion (instant switch)");
     SetWindowTextW(chk_hotkey_, id ? L"Pintasan global Alt+Shift+I (buka/tutup)" : L"Global hotkey Alt+Shift+I (toggle panel)");
+    SetWindowTextW(chk_lyrics_online_, id ? L"Lirik daring lrclib.net (kirim judul, artis, durasi)" : L"Online lyrics lrclib.net (sends title, artist, duration)");
     SetWindowTextW(chk_sim_media_, id ? L"Simulasi musik lokal (uji offline)" : L"Simulate local music (offline QA)");
     SetWindowTextW(btn_reset_, id ? L"Reset ke Bawaan" : L"Reset to Defaults");
 }
@@ -198,6 +201,7 @@ void SettingsWindow::sync_from_state(const core::AppState& state) {
     set_chk(chk_battery_, state.config.show_battery);
     set_chk(chk_reduced_, state.config.reduced_motion);
     set_chk(chk_hotkey_, state.config.hotkey_enabled);
+    set_chk(chk_lyrics_online_, state.config.lyrics_online_enabled);
     set_chk(chk_sim_media_, state.media.has_value() && state.media->simulated);
 
     InvalidateRect(card_notch_, nullptr, FALSE);
@@ -332,6 +336,8 @@ LRESULT CALLBACK SettingsWindow::wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
                 self->on_event_(core::AppEvent{.type = core::EventType::SetReducedMotion, .flag = checked(self->chk_reduced_)});
             } else if (id == ID_CHK_HOTKEY && code == BN_CLICKED && self->on_event_) {
                 self->on_event_(core::AppEvent{.type = core::EventType::SetHotkeyEnabled, .flag = checked(self->chk_hotkey_)});
+            } else if (id == ID_CHK_LYRICS_ONLINE && code == BN_CLICKED && self->on_event_) {
+                self->on_event_(core::AppEvent{.type = core::EventType::SetLyricsOnlineEnabled, .flag = checked(self->chk_lyrics_online_)});
             } else if (id == ID_CHK_SIM_MEDIA && code == BN_CLICKED && self->on_event_) {
                 self->on_event_(core::AppEvent{.type = core::EventType::ToggleSimulatedMedia});
             } else if (id == ID_BTN_RESET && code == BN_CLICKED && self->on_event_) {

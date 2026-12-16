@@ -300,8 +300,11 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
     }
 
     const auto& st = sm.state();
+    if (fx.cancel_lyrics_fetch && lyrics) {
+        lyrics->cancel_all(!st.config.lyrics_online_enabled);
+    }
     if (fx.request_lyrics_fetch && lyrics && st.media.has_value()) {
-        lyrics->request_lyrics(*st.media);
+        lyrics->request_lyrics(*st.media, fx.lyrics_allow_online);
     }
     if (fx.save_config && !automated_mode && settings_writer) {
         settings_writer->request_save(st.config);

@@ -50,6 +50,7 @@ private:
     HWND chk_battery_ = nullptr;
     HWND chk_reduced_ = nullptr;
     HWND chk_hotkey_ = nullptr;
+    HWND chk_lyrics_online_ = nullptr;
     HWND chk_sim_media_ = nullptr;
     HWND btn_reset_ = nullptr;
 

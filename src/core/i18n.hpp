@@ -40,6 +40,8 @@ struct UiStrings {
     const wchar_t* lyrics_loading;
     const wchar_t* lyrics_not_found;
     const wchar_t* lyrics_unsynced;
+    const wchar_t* lyrics_local_only;
+    const wchar_t* lyrics_offline;
 };
 
 inline const UiStrings& ui_strings(Language lang) {
@@ -79,6 +81,8 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Mencari lirik sinkron...",
         L"Lirik tidak tersedia",
         L"Lirik tanpa stempel waktu",
+        L"Tidak ada .lrc lokal · Daring mati",
+        L"Offline · Lirik tidak tersedia",
     };
     static constexpr UiStrings kEn{
         L"Music",
@@ -116,6 +120,8 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Finding synced lyrics...",
         L"Lyrics unavailable",
         L"Unsynced lyrics",
+        L"No local .lrc · Online lookup off",
+        L"Offline · Lyrics unavailable",
     };
     return (lang == Language::En) ? kEn : kId;
 }

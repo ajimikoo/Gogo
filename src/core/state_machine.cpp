@@ -56,7 +56,7 @@ std::wstring StateMachine::current_track_key() const {
     if (!state_.media.has_value()) {
         return {};
     }
-    return state_.media->session_id + L"|" + state_.media->title + L"|" + state_.media->artist;
+    return make_track_key(state_.media->session_id, state_.media->title, state_.media->artist);
 }
 
 void StateMachine::refresh_lyrics_for_track(AppEffects& effects, uint64_t now_ms) {
@@ -64,6 +64,7 @@ void StateMachine::refresh_lyrics_for_track(AppEffects& effects, uint64_t now_ms
         state_.lyrics = LyricsState{};
         state_.active_lyric_idx = -1;
         effects.lyrics_changed = true;
+        effects.cancel_lyrics_fetch = true;
         return;
     }
     const std::wstring key = current_track_key();
@@ -71,6 +72,7 @@ void StateMachine::refresh_lyrics_for_track(AppEffects& effects, uint64_t now_ms
         state_.lyrics.status = LyricsStatus::Simulated;
         state_.lyrics.track_key = key;
         state_.lyrics.lines = simulated_lyrics_for(state_.media->title);
+        state_.lyrics.from_online = false;
         const uint64_t pos_ms = static_cast<uint64_t>(state_.media->position_sec) * 1000ULL;
         state_.active_lyric_idx = active_lyric_index(state_.lyrics, pos_ms);
         effects.lyrics_changed = true;
@@ -80,9 +82,12 @@ void StateMachine::refresh_lyrics_for_track(AppEffects& effects, uint64_t now_ms
         state_.lyrics.status = LyricsStatus::Loading;
         state_.lyrics.track_key = key;
         state_.lyrics.lines.clear();
+        state_.lyrics.from_online = false;
         state_.active_lyric_idx = -1;
         effects.lyrics_changed = true;
+        effects.cancel_lyrics_fetch = true;
         effects.request_lyrics_fetch = true;
+        effects.lyrics_allow_online = state_.config.lyrics_online_enabled;
     } else {
         sync_projected_position(now_ms);
         effects.lyrics_changed = true;
@@ -219,6 +224,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             fx.hotkey_changed = true;
             fx.device_changed = true;
             fx.lyrics_changed = true;
+            fx.cancel_lyrics_fetch = true;
             fx.immediate = true;
             fx.sync_tray = true;
             fx.save_config = true;
@@ -433,13 +439,40 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             refresh_lyrics_for_track(fx, now_ms);
             break;
 
+        case EventType::SetLyricsOnlineEnabled:
+            if (state_.config.lyrics_online_enabled != ev.flag) {
+                state_.config.lyrics_online_enabled = ev.flag;
+                fx.save_config = true;
+                if (!ev.flag) {
+                    fx.cancel_lyrics_fetch = true;
+                    if (state_.lyrics.from_online || state_.lyrics.status == LyricsStatus::Loading) {
+                        state_.lyrics = LyricsState{};
+                        state_.active_lyric_idx = -1;
+                        fx.lyrics_changed = true;
+                    }
+                    if (state_.config.lyrics_enabled && state_.media.has_value() && !state_.media->simulated) {
+                        refresh_lyrics_for_track(fx, now_ms);
+                    }
+                } else if (state_.config.lyrics_enabled && state_.media.has_value() && !state_.media->simulated &&
+                           (state_.lyrics.status == LyricsStatus::LocalOnly ||
+                            state_.lyrics.status == LyricsStatus::Offline ||
+                            state_.lyrics.status == LyricsStatus::NotFound ||
+                            state_.lyrics.status == LyricsStatus::Disabled)) {
+                    state_.lyrics.status = LyricsStatus::Disabled;
+                    refresh_lyrics_for_track(fx, now_ms);
+                }
+            }
+            break;
+
         case EventType::ToggleMusicVolumeClicked:
             state_.music_volume_open = !state_.music_volume_open;
             fx.device_changed = true;
             break;
 
         case EventType::LyricsUpdated:
-            if (state_.config.lyrics_enabled && ev.lyrics.track_key == current_track_key()) {
+            if (state_.config.lyrics_enabled &&
+                ev.lyrics.track_key == current_track_key() &&
+                (!ev.lyrics.from_online || state_.config.lyrics_online_enabled)) {
                 state_.lyrics = ev.lyrics;
                 if (state_.media.has_value()) {
                     const uint64_t pos_ms = project_position_ms(*state_.media, now_ms);
@@ -510,6 +543,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 state_.active_lyric_idx = -1;
                 fx.track_changed = true;
                 fx.lyrics_changed = true;
+                fx.cancel_lyrics_fetch = true;
                 fx.sync_tray = true;
             }
             break;
@@ -675,6 +709,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 state_.active_lyric_idx = -1;
                 fx.track_changed = true;
                 fx.lyrics_changed = true;
+                fx.cancel_lyrics_fetch = true;
                 fx.sync_tray = true;
             }
             break;
