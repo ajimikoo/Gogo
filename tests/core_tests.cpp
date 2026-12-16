@@ -112,9 +112,11 @@ void test_contour_hit_testing_and_concave_shoulders() {
         }
     }
     assert(exp.play_hit.width >= MIN_BUTTON_TARGET_DIP && exp.play_hit.height >= MIN_BUTTON_TARGET_DIP);
-    assert(exp.tab_music.height >= MIN_BUTTON_TARGET_DIP);
+    assert(exp.header_mode_hit.height >= MIN_BUTTON_TARGET_DIP);
     assert(hit_test_local_dip(exp, exp.play_hit.center_x(), exp.play_hit.center_y()) == HitZone::PlayPause);
-    assert(hit_test_local_dip(exp, exp.tab_time.center_x(), exp.tab_time.center_y()) == HitZone::TabTime);
+    assert(hit_test_local_dip(exp, exp.header_mode_hit.center_x(), exp.header_mode_hit.center_y()) == HitZone::HeaderMode);
+    assert(hit_test_local_dip(exp, exp.header_pin_hit.center_x(), exp.header_pin_hit.center_y()) == HitZone::HeaderPin);
+    assert(hit_test_local_dip(exp, exp.header_settings_hit.center_x(), exp.header_settings_hit.center_y()) == HitZone::HeaderSettings);
 }
 
 void test_state_machine_hover_dwell_fullscreen_and_escape() {
@@ -403,16 +405,19 @@ void test_music_lyrics_inline_volume_and_session_arrows() {
 
     // 2. Geometry & hit testing for Lyrics button, Volume button, inline volume row, and 2-session arrows
     const WorkAreaDip wa{0.0f, 0.0f, 1920.0f, 1040.0f};
-    const auto base_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false);
-    const auto lyric_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, true);
-    // S01 retains Selat 05 Music shell height (232 DIP) even when lyrics are enabled
+    const auto base_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false, PanelTab::Music, true, false, false);
+    const auto multi_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false, PanelTab::Music, true, false, true);
+    const auto lyric_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, true, PanelTab::Music, true, false, true);
     assert(std::abs(base_exp.local_body.height - 232.0f) < 0.01f);
+    assert(std::abs(base_exp.local_body.width - 480.0f) < 0.01f);
     assert(std::abs(lyric_exp.local_body.height - 232.0f) < 0.01f);
+    assert(std::abs(lyric_exp.local_body.width - 568.0f) < 0.01f);
 
-    // Without 2+ sessions, arrow areas fall back to Body; with 2+ sessions, hit SessionPrev/SessionNext
-    assert(hit_test_local_dip(base_exp, base_exp.session_prev_hit.center_x(), base_exp.session_prev_hit.center_y(), PanelTab::Music, false, false) == HitZone::Body);
-    assert(hit_test_local_dip(base_exp, base_exp.session_prev_hit.center_x(), base_exp.session_prev_hit.center_y(), PanelTab::Music, true, false) == HitZone::SessionPrev);
-    assert(hit_test_local_dip(base_exp, base_exp.session_next_hit.center_x(), base_exp.session_next_hit.center_y(), PanelTab::Music, true, false) == HitZone::SessionNext);
+    // Without 2+ sessions, arrow rects are empty and hit testing returns Body; with 2+ sessions, hit SessionPrev/SessionNext
+    assert(base_exp.session_prev_hit.width == 0.0f && base_exp.session_next_hit.width == 0.0f);
+    assert(hit_test_local_dip(base_exp, multi_exp.session_prev_hit.center_x(), multi_exp.session_prev_hit.center_y(), PanelTab::Music, false, false) == HitZone::Body);
+    assert(hit_test_local_dip(multi_exp, multi_exp.session_prev_hit.center_x(), multi_exp.session_prev_hit.center_y(), PanelTab::Music, true, false) == HitZone::SessionPrev);
+    assert(hit_test_local_dip(multi_exp, multi_exp.session_next_hit.center_x(), multi_exp.session_next_hit.center_y(), PanelTab::Music, true, false) == HitZone::SessionNext);
     assert(hit_test_local_dip(base_exp, base_exp.lyric_hit.center_x(), base_exp.lyric_hit.center_y(), PanelTab::Music, false, false) == HitZone::MusicLyric);
     assert(hit_test_local_dip(base_exp, base_exp.music_vol_hit.center_x(), base_exp.music_vol_hit.center_y(), PanelTab::Music, false, false) == HitZone::MusicVolume);
     assert(hit_test_local_dip(base_exp, base_exp.seek_hit.center_x(), base_exp.seek_hit.center_y(), PanelTab::Music, false, false) == HitZone::SeekBar);
@@ -541,39 +546,48 @@ void test_selat05_sprint01_geometry_matrix_and_symmetry() {
                 }
 
                 // Minimum 32x32 DIP interactive targets across ALL scales & monitors, zero overlap
-                for (const auto& g : {n_exp, c_exp}) {
-                    const RectDip music_targets[] = {
-                        g.tab_music, g.tab_time, g.tab_device,
-                        g.session_prev_hit, g.session_next_hit,
-                        g.lyric_hit, g.prev_hit, g.play_hit, g.next_hit, g.music_vol_hit,
-                        g.seek_hit,
-                    };
-                    for (const auto& r : music_targets) {
-                        assert(r.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
-                        assert(r.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
-                        assert(g.local_body.contains(r.center_x(), r.center_y()));
-                    }
-                    assert(g.music_vol_mute_hit.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
-                    assert(g.music_vol_mute_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
-                    assert(g.music_vol_track_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
-                    assert(g.device_mute_hit.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
-                    assert(g.device_mute_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
-                    assert(g.device_vol_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                for (const OverlayShape shape : {OverlayShape::Notch, OverlayShape::Capsule}) {
+                    const auto exp_multi = compute_geometry(shape, VisualState::Expanded, scale, wa, dpi, false, PanelTab::Music, true, false, true);
+                    const auto exp_wide = compute_geometry(shape, VisualState::Expanded, scale, wa, dpi, true, PanelTab::Music, true, false, true);
+                    const auto exp_grid = compute_geometry(shape, VisualState::Expanded, scale, wa, dpi, false, PanelTab::Music, true, true, false);
+                    for (const auto& g : {exp_multi, exp_wide}) {
+                        const RectDip music_targets[] = {
+                            g.header_mode_hit, g.header_pin_hit, g.header_settings_hit,
+                            g.session_prev_hit, g.session_next_hit,
+                            g.lyric_hit, g.prev_hit, g.play_hit, g.next_hit, g.music_vol_hit,
+                            g.seek_hit,
+                        };
+                        for (const auto& r : music_targets) {
+                            assert(r.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                            assert(r.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                            assert(g.local_body.contains(r.center_x(), r.center_y()));
+                        }
+                        assert(g.music_vol_mute_hit.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                        assert(g.music_vol_mute_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                        assert(g.music_vol_track_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                        assert(g.device_mute_hit.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                        assert(g.device_mute_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                        assert(g.device_vol_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
 
-                    // Zero intersection between distinct active hit zones
-                    assert(!rects_overlap(g.tab_music, g.tab_time));
-                    assert(!rects_overlap(g.tab_time, g.tab_device));
-                    assert(!rects_overlap(g.seek_hit, g.prev_hit));
-                    assert(!rects_overlap(g.seek_hit, g.play_hit));
-                    assert(!rects_overlap(g.seek_hit, g.next_hit));
-                    assert(!rects_overlap(g.seek_hit, g.lyric_hit));
-                    assert(!rects_overlap(g.seek_hit, g.music_vol_hit));
-                    assert(!rects_overlap(g.lyric_hit, g.prev_hit));
-                    assert(!rects_overlap(g.prev_hit, g.play_hit));
-                    assert(!rects_overlap(g.play_hit, g.next_hit));
-                    assert(!rects_overlap(g.next_hit, g.music_vol_hit));
-                    assert(!rects_overlap(g.music_vol_mute_hit, g.music_vol_track_hit));
-                    assert(!rects_overlap(g.device_mute_hit, g.device_vol_hit));
+                        assert(!rects_overlap(g.header_mode_hit, g.header_pin_hit));
+                        assert(!rects_overlap(g.header_pin_hit, g.header_settings_hit));
+                        assert(!rects_overlap(g.header_mode_hit, g.seek_hit));
+                        assert(!rects_overlap(g.seek_hit, g.prev_hit));
+                        assert(!rects_overlap(g.seek_hit, g.play_hit));
+                        assert(!rects_overlap(g.seek_hit, g.next_hit));
+                        assert(!rects_overlap(g.seek_hit, g.lyric_hit));
+                        assert(!rects_overlap(g.seek_hit, g.music_vol_hit));
+                        assert(!rects_overlap(g.lyric_hit, g.prev_hit));
+                        assert(!rects_overlap(g.prev_hit, g.play_hit));
+                        assert(!rects_overlap(g.play_hit, g.next_hit));
+                        assert(!rects_overlap(g.next_hit, g.music_vol_hit));
+                        assert(!rects_overlap(g.music_vol_mute_hit, g.music_vol_track_hit));
+                        assert(!rects_overlap(g.device_mute_hit, g.device_vol_hit));
+                    }
+                    for (const auto& c : exp_grid.grid_cells) {
+                        assert(c.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                        assert(c.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                    }
                 }
             }
         }
@@ -708,11 +722,11 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
         assert(hit_test_local_dip(exp, live_early.local_body.center_x(), live_early.local_body.center_y(),
             PanelTab::Music, false, false, &live_early, false) == HitZone::Body);
 
-        // At t=120ms, height covers top tabs physically, but controls_clickable=false rejects hidden tab clicks
+        // At t=120ms, height covers top header physically, but controls_clickable=false rejects hidden header clicks
         const auto live_mid = motion.live_contour_geometry(exp, 120);
         assert(!motion.controls_clickable(exp, 120, true));
-        if (live_mid.local_body.contains(exp.tab_music.center_x(), exp.tab_music.center_y())) {
-            assert(hit_test_local_dip(exp, exp.tab_music.center_x(), exp.tab_music.center_y(),
+        if (live_mid.local_body.contains(exp.header_mode_hit.center_x(), exp.header_mode_hit.center_y())) {
+            assert(hit_test_local_dip(exp, exp.header_mode_hit.center_x(), exp.header_mode_hit.center_y(),
                 PanelTab::Music, false, false, &live_mid, false) == HitZone::Body);
         }
 
@@ -963,6 +977,144 @@ void test_lrclib_consent_cancellation_and_structured_key() {
     std::filesystem::remove_all(tmp_music, ec);
 }
 
+void test_selat05_sprint02_navigation_grid_header_and_multisession() {
+    const WorkAreaDip wa{0.0f, 0.0f, 1920.0f, 1032.0f};
+
+    // 1. Header & Grid hit testing + origin width preservation (480 vs 568)
+    const auto g_480 = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false, PanelTab::Music, true, true, false, 2);
+    const auto g_568 = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, true, PanelTab::Music, true, true, false, 2);
+    assert(std::abs(g_480.local_body.width - 480.0f) < 0.01f);
+    assert(std::abs(g_480.local_body.height - 244.0f) < 0.01f);
+    assert(std::abs(g_568.local_body.width - 568.0f) < 0.01f);
+    assert(std::abs(g_568.local_body.height - 244.0f) < 0.01f);
+
+    assert(hit_test_local_dip(g_480, g_480.header_mode_hit.center_x(), g_480.header_mode_hit.center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::HeaderMode);
+    assert(hit_test_local_dip(g_480, g_480.header_pin_hit.center_x(), g_480.header_pin_hit.center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::HeaderPin);
+    assert(hit_test_local_dip(g_480, g_480.header_settings_hit.center_x(), g_480.header_settings_hit.center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::HeaderSettings);
+    assert(hit_test_local_dip(g_480, g_480.grid_cells[0].center_x(), g_480.grid_cells[0].center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::GridCell0);
+    assert(hit_test_local_dip(g_480, g_480.grid_cells[1].center_x(), g_480.grid_cells[1].center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::GridCell1);
+    // Unimplemented slots 2..7 do not produce clickable cells in Sprint 02
+    assert(hit_test_local_dip(g_480, g_480.grid_cells[2].center_x(), g_480.grid_cells[2].center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::Body);
+    // Music controls underneath grid are blocked while grid is open
+    assert(hit_test_local_dip(g_480, g_480.play_hit.center_x(), g_480.play_hit.center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::Body);
+
+    // 2. Navigation Grid state machine: M opens, arrows navigate, Enter selects, Esc closes topmost layer first, remembers last mode
+    AppState init{};
+    init.media = simulated_playlist()[0];
+    StateMachine sm(init);
+    sm.handle_event(AppEvent{.type = EventType::SummonFromKeyboard}, 100);
+    assert(sm.state().visual_state == VisualState::Expanded);
+    assert(!sm.state().mode_grid_open);
+
+    auto fx = sm.handle_event(AppEvent{.type = EventType::ToggleModeGrid}, 110);
+    assert(fx.grid_changed && fx.visual_changed && sm.state().mode_grid_open);
+    assert(sm.state().grid_focus_idx == 0);
+
+    fx = sm.handle_event(AppEvent{.type = EventType::GridNavigate, .delta = 1}, 120);
+    assert(fx.grid_changed && sm.state().grid_focus_idx == 1);
+
+    fx = sm.handle_event(AppEvent{.type = EventType::GridConfirmFocused}, 130);
+    assert(fx.mode_changed && !sm.state().mode_grid_open);
+    assert(sm.state().active_mode == PanelMode::Device);
+
+    // Unimplemented mode key (e.g. Focus = 2, Weather = 6) must NOT switch into dummy page
+    fx = sm.handle_event(AppEvent{.type = EventType::SelectMode, .mode = PanelMode::Focus}, 140);
+    assert(sm.state().active_mode == PanelMode::Device);
+    fx = sm.handle_event(AppEvent{.type = EventType::SelectMode, .mode = PanelMode::Weather}, 145);
+    assert(sm.state().active_mode == PanelMode::Device);
+
+    // Collapse & hover reopen remembers last mode (Device) during session
+    sm.handle_event(AppEvent{.type = EventType::EscapePressed}, 150);
+    assert(sm.state().visual_state == VisualState::CompactMusic);
+    sm.handle_event(AppEvent{.type = EventType::PointerHoverChanged, .flag = true}, 160);
+    assert(sm.state().visual_state == VisualState::Expanded);
+    assert(sm.state().active_mode == PanelMode::Device);
+
+    // Esc closes topmost layer first: grid -> inline volume -> panel
+    sm.handle_event(AppEvent{.type = EventType::SelectMode, .mode = PanelMode::Music}, 170);
+    sm.handle_event(AppEvent{.type = EventType::ToggleMusicVolumeClicked}, 180);
+    assert(sm.state().music_volume_open);
+    sm.handle_event(AppEvent{.type = EventType::ToggleModeGrid}, 190);
+    assert(sm.state().mode_grid_open);
+
+    sm.handle_event(AppEvent{.type = EventType::EscapePressed}, 200);
+    assert(!sm.state().mode_grid_open && sm.state().panel_open); // Layer 1 closed (grid)
+    sm.handle_event(AppEvent{.type = EventType::ToggleMusicVolumeClicked}, 210);
+    assert(sm.state().music_volume_open);
+    sm.handle_event(AppEvent{.type = EventType::EscapePressed}, 220);
+    assert(!sm.state().music_volume_open && sm.state().panel_open); // Layer 2 closed (volume)
+    sm.handle_event(AppEvent{.type = EventType::EscapePressed}, 230);
+    assert(!sm.state().panel_open); // Layer 3 closed (panel)
+
+    // 3. Pin toggle & unpin close scheduling
+    sm.handle_event(AppEvent{.type = EventType::PointerHoverChanged, .flag = true}, 300);
+    sm.handle_event(AppEvent{.type = EventType::TogglePinClicked}, 310);
+    assert(sm.state().panel_pinned);
+    sm.handle_event(AppEvent{.type = EventType::PointerHoverChanged, .flag = false}, 320);
+    assert(!sm.next_deadline_ms().has_value()); // Pinned stays open
+    sm.handle_event(AppEvent{.type = EventType::TogglePinClicked}, 330);
+    assert(!sm.state().panel_pinned && sm.next_deadline_ms().has_value()); // Unpinning outside schedules close
+
+    // 4. Multi-session S05-04 / S05-05: no auto-play/pause/volume/seek on switch, stale response rejected, session removal clears old data
+    AppState ms{};
+    ms.config.lyrics_enabled = true;
+    MediaTrack ta{};
+    ta.simulated = false;
+    ta.playing = true;
+    ta.session_id = L"spotify.exe";
+    ta.source_app = L"Spotify";
+    ta.title = L"Song A";
+    ta.artist = L"Artist A";
+    ta.duration_sec = 200;
+    ta.position_sec = 40;
+    MediaTrack tb{};
+    tb.simulated = false;
+    tb.playing = false; // Paused session must remain selectable
+    tb.session_id = L"edge.exe";
+    tb.source_app = L"Edge";
+    tb.title = L"Clip B";
+    tb.artist = L"Creator B";
+    tb.duration_sec = 120;
+    tb.position_sec = 10;
+
+    std::vector<MediaSessionInfo> two = {
+        {L"spotify.exe", L"Spotify", L"Song A", L"Artist A", true, true},
+        {L"edge.exe", L"Edge", L"Clip B", L"Creator B", false, true},
+    };
+    StateMachine msm(ms);
+    msm.handle_event(AppEvent{.type = EventType::RealMediaUpdated, .real_media = ta, .real_sessions = two}, 1000);
+    LyricsState lyr_a{};
+    lyr_a.status = LyricsStatus::Synced;
+    lyr_a.track_key = make_track_key(ta.session_id, ta.title, ta.artist);
+    lyr_a.lines = {{0, L"Lyric A"}};
+    msm.handle_event(AppEvent{.type = EventType::LyricsUpdated, .lyrics = lyr_a}, 1010);
+    assert(!msm.state().lyrics.lines.empty());
+
+    // Switching A -> B sends NO RemoteCmd and clears A's lyrics immediately
+    fx = msm.handle_event(AppEvent{.type = EventType::SessionNextClicked}, 1100);
+    assert(fx.remote_cmd == AppEffects::RemoteCmd::None);
+    assert(*msm.state().selected_session_id == L"edge.exe");
+    assert(msm.state().lyrics.lines.empty());
+    assert(fx.cancel_lyrics_fetch);
+
+    // Stale async response for A while B is still present is ignored without reverting selected_session_id
+    fx = msm.handle_event(AppEvent{.type = EventType::RealMediaUpdated, .real_media = ta, .real_sessions = two}, 1120);
+    assert(*msm.state().selected_session_id == L"edge.exe");
+    assert(msm.state().media->session_id == L"spotify.exe"); // Not overwritten until B arrives or stale ignored
+
+    // Arriving snapshot for B updates state to B
+    fx = msm.handle_event(AppEvent{.type = EventType::RealMediaUpdated, .real_media = tb, .real_sessions = two}, 1140);
+    assert(msm.state().media->session_id == L"edge.exe");
+    assert(msm.state().media->title == L"Clip B");
+
+    // B vanishes -> falls back to valid A, clears B data
+    std::vector<MediaSessionInfo> one = {two[0]};
+    fx = msm.handle_event(AppEvent{.type = EventType::RealMediaUpdated, .real_media = ta, .real_sessions = one}, 1200);
+    assert(*msm.state().selected_session_id == L"spotify.exe");
+    assert(msm.state().media->title == L"Song A");
+    assert(fx.cancel_lyrics_fetch);
+}
+
 } // namespace
 
 int main() {
@@ -980,6 +1132,7 @@ int main() {
     test_selat05_sprint01_spring_reversals_and_visible_hit_testing();
     test_monitor_centering_across_taskbar_edges();
     test_lrclib_consent_cancellation_and_structured_key();
-    std::cout << "All gogoisland_core_tests passed (14/14).\n";
+    test_selat05_sprint02_navigation_grid_header_and_multisession();
+    std::cout << "All gogoisland_core_tests passed (15/15).\n";
     return 0;
 }

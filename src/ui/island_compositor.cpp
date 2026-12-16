@@ -29,14 +29,10 @@ inline Color from_d2d_color(D2D1_COLOR_F c) {
     };
 }
 
-// The fillet path is authored once at the largest shoulder and scaled by the
-// compositor, so every state gets an analytic curve instead of a downscaled bitmap.
 constexpr float kFilletBaseDip = core::NOTCH_EXPANDED_SHOULDER_DIP;
 constexpr float kFilletOverlapDip = 2.0f;
 constexpr float kFilletWidthDip = kFilletBaseDip + kFilletOverlapDip;
 
-// CompositionPath accepts WinRT geometry sources, not raw D2D geometry, so
-// expose the immutable path through the WinRT/D2D interop interface.
 struct FilletGeometrySource
     : winrt::implements<FilletGeometrySource,
           winrt::Windows::Graphics::IGeometrySource2D,
@@ -116,6 +112,25 @@ CompositionPathGeometry make_fillet_geometry(
     return geometry;
 }
 
+core::OverlayGeometry compute_expanded_geom(
+    const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area) {
+    const bool lyrics_open = state.config.lyrics_enabled && state.media.has_value();
+    const bool multi_sess = (core::count_controllable_sessions(state.sessions) > 1);
+    const auto modes = core::available_modes();
+    return core::compute_geometry(
+        state.config.shape,
+        core::VisualState::Expanded,
+        state.config.scale,
+        work_area,
+        dpi_scale,
+        lyrics_open,
+        state.active_tab,
+        state.media.has_value(),
+        state.mode_grid_open,
+        multi_sess,
+        static_cast<int>(modes.size()));
+}
+
 } // namespace
 
 IslandCompositor::IslandCompositor(HWND hwnd, UINT settle_notify_msg)
@@ -159,7 +174,7 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     set_scalar_prop(L"CornerRadius", idle.corner_radius);
     set_scalar_prop(L"IsNotch", 1.0f);
     set_scalar_prop(L"TopGap", 0.0f);
-    set_scalar_prop(L"CenterX", 230.0f);
+    set_scalar_prop(L"CenterX", 280.0f);
     set_scalar_prop(L"Shoulder", idle.shoulder);
     set_scalar_prop(L"EarOpacity", 1.0f);
     set_scalar_prop(L"CoverX", 150.0f);
@@ -168,9 +183,9 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     set_scalar_prop(L"CoverRadius", 6.0f);
     set_scalar_prop(L"WaveX", 260.0f);
     set_scalar_prop(L"WaveY", 10.0f);
+    set_scalar_prop(L"WaveScale", 1.0f);
     set_scalar_prop(L"IdleY", idle.top_gap + (idle.height - 22.0f) * 0.5f);
 
-    // Soft floating OLED shadow stretched via NineGrid on GPU (only shown during Expanded)
     shadow_brush_ = compositor_.CreateNineGridBrush();
     shadow_brush_.SetInsets(32.0f, 32.0f, 32.0f, 32.0f);
     shadow_visual_ = compositor_.CreateSpriteVisual();
@@ -216,7 +231,7 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     idle_clock_.CenterPoint({54.0f, 11.0f, 0.0f});
     content_clip_.Children().InsertAtTop(idle_clock_);
 
-    // Compact HUD visual layer (Volume / Mute / Brightness)
+    // Compact HUD visual layer
     hud_group_ = compositor_.CreateContainerVisual();
     hud_group_.Opacity(0.0f);
     content_clip_.Children().InsertAtTop(hud_group_);
@@ -235,19 +250,35 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     hud_group_.Children().InsertAtTop(hud_bar_track_);
     hud_group_.Children().InsertAtTop(hud_text_);
 
+    expanded_group_ = compositor_.CreateContainerVisual();
+    expanded_group_.Opacity(0.0f);
+    content_clip_.Children().InsertAtTop(expanded_group_);
+
+    // Subtle internal Music glow (behind artwork & controls inside expanded_group_)
+    music_tab_container_ = compositor_.CreateContainerVisual();
+    expanded_group_.Children().InsertAtTop(music_tab_container_);
+
+    music_glow_visual_ = compositor_.CreateSpriteVisual();
+    music_tab_container_.Children().InsertAtTop(music_glow_visual_);
+
+    // Shared morphing cover + badge overlay + compact title + waveform above background glow
     cover_visual_ = compositor_.CreateSpriteVisual();
     cover_clip_ = compositor_.CreateRoundedRectangleGeometry();
     cover_visual_.Clip(compositor_.CreateGeometricClip(cover_clip_));
     cover_visual_.Opacity(0.0f);
     content_clip_.Children().InsertAtTop(cover_visual_);
 
+    app_badge_visual_ = compositor_.CreateSpriteVisual();
+    app_badge_visual_.Opacity(0.0f);
+    content_clip_.Children().InsertAtTop(app_badge_visual_);
+
     title_compact_ = compositor_.CreateSpriteVisual();
     title_compact_.Opacity(0.0f);
     content_clip_.Children().InsertAtTop(title_compact_);
 
-    // 5-bar rounded Apple pill equalizer
     wave_group_ = compositor_.CreateContainerVisual();
     wave_group_.Size({22.0f, 14.0f});
+    wave_group_.CenterPoint({0.0f, 7.0f, 0.0f});
     wave_group_.Opacity(0.0f);
     content_clip_.Children().InsertAtTop(wave_group_);
     for (int i = 0; i < 5; ++i) {
@@ -264,41 +295,61 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
         wave_bars_[i] = bar;
     }
 
-    expanded_group_ = compositor_.CreateContainerVisual();
-    expanded_group_.Opacity(0.0f);
-    content_clip_.Children().InsertAtTop(expanded_group_);
+    auto make_hover_pill = [&](float dim) {
+        auto g = compositor_.CreateEllipseGeometry();
+        g.Center({dim * 0.5f, dim * 0.5f});
+        g.Radius({dim * 0.5f - 0.5f, dim * 0.5f - 0.5f});
+        auto sh = compositor_.CreateSpriteShape(g);
+        sh.FillBrush(compositor_.CreateColorBrush(Color{32, 255, 255, 255}));
+        auto vis = compositor_.CreateShapeVisual();
+        vis.Size({dim, dim});
+        vis.CenterPoint({dim * 0.5f, dim * 0.5f, 0.0f});
+        vis.Opacity(0.0f);
+        vis.Scale({0.86f, 0.86f, 1.0f});
+        vis.Shapes().Append(sh);
+        return vis;
+    };
 
-    // Layer 1 inside Expanded: SegmentedControl tabs with sliding active pill
-    tabs_layer_ = compositor_.CreateContainerVisual();
-    tabs_layer_.Opacity(0.0f);
-    expanded_group_.Children().InsertAtTop(tabs_layer_);
+    // Selat 05 Stable Header Layer (topmost inside expanded_group_)
+    header_layer_ = compositor_.CreateContainerVisual();
+    header_layer_.Opacity(0.0f);
 
-    tabs_row_ = compositor_.CreateContainerVisual();
-    tabs_layer_.Children().InsertAtTop(tabs_row_);
+    header_mode_hover_geom_ = compositor_.CreateRoundedRectangleGeometry();
+    auto hm_sh = compositor_.CreateSpriteShape(header_mode_hover_geom_);
+    hm_sh.FillBrush(compositor_.CreateColorBrush(Color{26, 255, 255, 255}));
+    header_mode_hover_bg_ = compositor_.CreateShapeVisual();
+    header_mode_hover_bg_.Opacity(0.0f);
+    header_mode_hover_bg_.Shapes().Append(hm_sh);
+    header_mode_visual_ = compositor_.CreateSpriteVisual();
+    header_eyes_visual_ = compositor_.CreateSpriteVisual();
+    header_clock_visual_ = compositor_.CreateSpriteVisual();
+    header_pin_hover_bg_ = make_hover_pill(28.0f);
+    header_pin_visual_ = compositor_.CreateSpriteVisual();
+    header_settings_hover_bg_ = make_hover_pill(28.0f);
+    header_settings_visual_ = compositor_.CreateSpriteVisual();
 
-    active_tab_geom_ = compositor_.CreateRoundedRectangleGeometry();
-    active_tab_shape_ = compositor_.CreateSpriteShape(active_tab_geom_);
-    active_tab_pill_ = compositor_.CreateShapeVisual();
-    active_tab_pill_.Shapes().Append(active_tab_shape_);
-    tabs_row_.Children().InsertAtTop(active_tab_pill_);
+    header_layer_.Children().InsertAtTop(header_mode_hover_bg_);
+    header_layer_.Children().InsertAtTop(header_mode_visual_);
+    header_layer_.Children().InsertAtTop(header_eyes_visual_);
+    header_layer_.Children().InsertAtTop(header_clock_visual_);
+    header_layer_.Children().InsertAtTop(header_pin_hover_bg_);
+    header_layer_.Children().InsertAtTop(header_pin_visual_);
+    header_layer_.Children().InsertAtTop(header_settings_hover_bg_);
+    header_layer_.Children().InsertAtTop(header_settings_visual_);
 
-    for (int i = 0; i < 3; ++i) {
-        tab_visuals_[i] = compositor_.CreateSpriteVisual();
-        tabs_row_.Children().InsertAtTop(tab_visuals_[i]);
-    }
-
-    // Music tab content split into meta_layer_ and controls_layer_ for staggered waterfall
-    music_tab_container_ = compositor_.CreateContainerVisual();
-    expanded_group_.Children().InsertAtTop(music_tab_container_);
-
+    // Music Mode children
     meta_layer_ = compositor_.CreateContainerVisual();
     meta_layer_.Opacity(0.0f);
     music_tab_container_.Children().InsertAtTop(meta_layer_);
 
     title_expanded_ = compositor_.CreateSpriteVisual();
     artist_visual_ = compositor_.CreateSpriteVisual();
+    lyric_divider_visual_ = compositor_.CreateSpriteVisual();
+    lyric_divider_visual_.Brush(compositor_.CreateColorBrush(Color{26, 255, 255, 255}));
+    lyric_divider_visual_.Opacity(0.0f);
     lyric_line_visual_ = compositor_.CreateSpriteVisual();
     lyric_line_visual_.Opacity(0.0f);
+
     session_prev_visual_ = compositor_.CreateSpriteVisual();
     session_prev_visual_.Size({24.0f, 24.0f});
     session_prev_visual_.CenterPoint({12.0f, 12.0f, 0.0f});
@@ -307,16 +358,16 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     session_next_visual_.Size({24.0f, 24.0f});
     session_next_visual_.CenterPoint({12.0f, 12.0f, 0.0f});
     session_next_visual_.Opacity(0.0f);
+
     meta_layer_.Children().InsertAtTop(title_expanded_);
     meta_layer_.Children().InsertAtTop(artist_visual_);
+    meta_layer_.Children().InsertAtTop(lyric_divider_visual_);
     meta_layer_.Children().InsertAtTop(lyric_line_visual_);
     meta_layer_.Children().InsertAtTop(session_prev_visual_);
     meta_layer_.Children().InsertAtTop(session_next_visual_);
 
     controls_layer_ = compositor_.CreateContainerVisual();
     controls_layer_.Opacity(0.0f);
-    // Keep the transport row inside the moving bottom edge, including reversals.
-    // The parent applies a height gate independently of the child's tab fades.
     auto transport = compositor_.CreateContainerVisual();
     transport.RelativeSizeAdjustment({1.0f, 1.0f});
     music_tab_container_.Children().InsertAtTop(transport);
@@ -334,12 +385,11 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     seek_fill_.CenterPoint({0.0f, 0.0f, 0.0f});
     seek_track_.Children().InsertAtTop(seek_fill_);
 
-    // Seek thumb knob (pops in when hovering/scrubbing seekbar)
     seek_thumb_ = compositor_.CreateShapeVisual();
     seek_thumb_.Size({10.0f, 10.0f});
     seek_thumb_.CenterPoint({5.0f, 5.0f, 0.0f});
-    seek_thumb_.Scale({0.0f, 0.0f, 1.0f});
-    seek_thumb_.Opacity(0.0f);
+    seek_thumb_.Scale({1.0f, 1.0f, 1.0f});
+    seek_thumb_.Opacity(1.0f);
     auto thumb_geom = compositor_.CreateEllipseGeometry();
     thumb_geom.Center({5.0f, 5.0f});
     thumb_geom.Radius({4.5f, 4.5f});
@@ -350,41 +400,23 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     time_elapsed_ = compositor_.CreateSpriteVisual();
     time_duration_ = compositor_.CreateSpriteVisual();
 
-    auto make_hover_pill = [&](float dim) {
-        auto g = compositor_.CreateEllipseGeometry();
-        g.Center({dim * 0.5f, dim * 0.5f});
-        g.Radius({dim * 0.5f - 0.5f, dim * 0.5f - 0.5f});
-        auto sh = compositor_.CreateSpriteShape(g);
-        sh.FillBrush(compositor_.CreateColorBrush(Color{30, 255, 255, 255}));
-        auto vis = compositor_.CreateShapeVisual();
-        vis.Size({dim, dim});
-        vis.CenterPoint({dim * 0.5f, dim * 0.5f, 0.0f});
-        vis.Opacity(0.0f);
-        vis.Scale({0.86f, 0.86f, 1.0f});
-        vis.Shapes().Append(sh);
-        return vis;
-    };
-    prev_hover_bg_ = make_hover_pill(34.0f);
-    play_hover_bg_ = make_hover_pill(36.0f);
-    next_hover_bg_ = make_hover_pill(34.0f);
-    lyric_hover_bg_ = make_hover_pill(34.0f);
-    music_vol_hover_bg_ = make_hover_pill(34.0f);
+    prev_hover_bg_ = make_hover_pill(36.0f);
+    play_hover_bg_ = make_hover_pill(41.0f);
+    next_hover_bg_ = make_hover_pill(36.0f);
+    lyric_hover_bg_ = make_hover_pill(36.0f);
+    music_vol_hover_bg_ = make_hover_pill(36.0f);
 
     prev_visual_ = compositor_.CreateSpriteVisual();
     play_visual_ = compositor_.CreateSpriteVisual();
     next_visual_ = compositor_.CreateSpriteVisual();
     lyric_btn_visual_ = compositor_.CreateSpriteVisual();
-    lyric_btn_visual_.Size({34.0f, 34.0f});
-    lyric_btn_visual_.CenterPoint({17.0f, 17.0f, 0.0f});
     music_vol_btn_visual_ = compositor_.CreateSpriteVisual();
-    music_vol_btn_visual_.Size({34.0f, 34.0f});
-    music_vol_btn_visual_.CenterPoint({17.0f, 17.0f, 0.0f});
 
     music_vol_row_ = compositor_.CreateContainerVisual();
     music_vol_row_.Opacity(0.0f);
     music_vol_mute_btn_ = compositor_.CreateSpriteVisual();
-    music_vol_mute_btn_.Size({32.0f, 32.0f});
-    music_vol_mute_btn_.CenterPoint({16.0f, 16.0f, 0.0f});
+    music_vol_mute_btn_.Size({34.0f, 34.0f});
+    music_vol_mute_btn_.CenterPoint({17.0f, 17.0f, 0.0f});
     music_vol_track_ = compositor_.CreateSpriteVisual();
     music_vol_clip_ = compositor_.CreateRoundedRectangleGeometry();
     music_vol_track_.Clip(compositor_.CreateGeometricClip(music_vol_clip_));
@@ -417,10 +449,6 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     no_media_prompt_.Opacity(0.0f);
     expanded_group_.Children().InsertAtTop(no_media_prompt_);
 
-    placeholder_time_ = compositor_.CreateSpriteVisual();
-    placeholder_time_.Opacity(0.0f);
-    expanded_group_.Children().InsertAtTop(placeholder_time_);
-
     device_layer_ = compositor_.CreateContainerVisual();
     device_layer_.Opacity(0.0f);
     expanded_group_.Children().InsertAtTop(device_layer_);
@@ -440,6 +468,36 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     device_layer_.Children().InsertAtTop(device_info_visual_);
     device_layer_.Children().InsertAtTop(device_mute_btn_);
     device_layer_.Children().InsertAtTop(device_vol_track_);
+
+    // 4x2 Mode Grid Layer
+    grid_layer_ = compositor_.CreateContainerVisual();
+    grid_layer_.Opacity(0.0f);
+    expanded_group_.Children().InsertAtTop(grid_layer_);
+
+    for (size_t i = 0; i < core::MODE_COUNT; ++i) {
+        grid_hover_geoms_[i] = compositor_.CreateRoundedRectangleGeometry();
+        auto sh = compositor_.CreateSpriteShape(grid_hover_geoms_[i]);
+        sh.FillBrush(compositor_.CreateColorBrush(Color{26, 255, 255, 255}));
+        grid_hover_bgs_[i] = compositor_.CreateShapeVisual();
+        grid_hover_bgs_[i].Opacity(0.0f);
+        grid_hover_bgs_[i].Shapes().Append(sh);
+        grid_tile_visuals_[i] = compositor_.CreateSpriteVisual();
+        grid_layer_.Children().InsertAtTop(grid_hover_bgs_[i]);
+        grid_layer_.Children().InsertAtTop(grid_tile_visuals_[i]);
+    }
+
+    // Header sits above content and grid so it stays stable & unobstructed
+    expanded_group_.Children().InsertAtTop(header_layer_);
+
+    // Keyboard focus ring
+    focus_ring_geom_ = compositor_.CreateRoundedRectangleGeometry();
+    auto fsh = compositor_.CreateSpriteShape(focus_ring_geom_);
+    fsh.StrokeBrush(compositor_.CreateColorBrush(Color{245, 0x39, 0xBC, 0xFF}));
+    fsh.StrokeThickness(2.0f);
+    focus_ring_visual_ = compositor_.CreateShapeVisual();
+    focus_ring_visual_.Opacity(0.0f);
+    focus_ring_visual_.Shapes().Append(fsh);
+    expanded_group_.Children().InsertAtTop(focus_ring_visual_);
 
     sync_static_chrome_brushes(state);
 }
@@ -462,8 +520,6 @@ void IslandCompositor::bind_expressions() {
         make_expr(L"Vector2(p.CenterX - p.Width * 0.5, p.IsNotch > 0.5 ? -p.CornerRadius : p.TopGap)"));
     body_geom_.StartAnimation(L"CornerRadius", make_expr(L"Vector2(p.CornerRadius, p.CornerRadius)"));
 
-    // The 20 DIP fillet path overlaps the body by 2 DIP. Scale that overlap
-    // together with the radius so both tangents stay on the body edges.
     left_ear_.StartAnimation(L"Scale", make_expr(L"Vector3(p.Shoulder / 20.0, p.Shoulder / 20.0, 1.0)"));
     right_ear_.StartAnimation(L"Scale", make_expr(L"Vector3(p.Shoulder / 20.0, p.Shoulder / 20.0, 1.0)"));
     left_ear_.StartAnimation(L"Offset", make_expr(L"Vector3(p.CenterX - p.Width * 0.5 - p.Shoulder, 0.0, 0.0)"));
@@ -480,6 +536,13 @@ void IslandCompositor::bind_expressions() {
     cover_clip_.StartAnimation(L"CornerRadius", make_expr(L"Vector2(p.CoverRadius, p.CoverRadius)"));
 
     wave_group_.StartAnimation(L"Offset", make_expr(L"Vector3(p.WaveX, p.WaveY, 0.0)"));
+    wave_group_.StartAnimation(L"Scale", make_expr(L"Vector3(p.WaveScale, p.WaveScale, 1.0)"));
+
+    auto badge_op_expr = compositor_.CreateExpressionAnimation(L"exp.Opacity * mtc.Opacity * meta.Opacity");
+    badge_op_expr.SetReferenceParameter(L"exp", expanded_group_);
+    badge_op_expr.SetReferenceParameter(L"mtc", music_tab_container_);
+    badge_op_expr.SetReferenceParameter(L"meta", meta_layer_);
+    app_badge_visual_.StartAnimation(L"Opacity", badge_op_expr);
 }
 
 void IslandCompositor::sync_static_chrome_brushes(const core::AppState& state) {
@@ -488,7 +551,6 @@ void IslandCompositor::sync_static_chrome_brushes(const core::AppState& state) {
 
     shadow_brush_.Source(compositor_.CreateSurfaceBrush(r.shadow_atlas));
 
-    active_tab_shape_.FillBrush(compositor_.CreateColorBrush(from_d2d_color(pal.ctrl)));
     body_shape_.FillBrush(compositor_.CreateColorBrush(from_d2d_color(pal.bg)));
     if (state.high_contrast) {
         body_shape_.StrokeBrush(compositor_.CreateColorBrush(from_d2d_color(pal.rim)));
@@ -521,7 +583,6 @@ void IslandCompositor::sync_static_chrome_brushes(const core::AppState& state) {
     device_vol_track_.Brush(compositor_.CreateColorBrush(Color{42, 255, 255, 255}));
     music_vol_track_.Brush(compositor_.CreateColorBrush(Color{42, 255, 255, 255}));
     no_media_prompt_.Brush(compositor_.CreateSurfaceBrush(r.no_media_prompt));
-    placeholder_time_.Brush(compositor_.CreateSurfaceBrush(r.placeholder_time));
 }
 
 void IslandCompositor::SetDpiAndSurface(
@@ -536,7 +597,8 @@ void IslandCompositor::SetDpiAndSurface(
     body_shape_visual_.Size({sw, sh});
     content_clip_.Size({sw, sh});
     expanded_group_.Size({sw, sh});
-    tabs_layer_.Size({sw, sh});
+    header_layer_.Size({sw, sh});
+    grid_layer_.Size({sw, sh});
     music_tab_container_.Size({sw, sh});
     meta_layer_.Size({sw, sh});
     controls_layer_.Size({sw, sh});
@@ -556,7 +618,7 @@ void IslandCompositor::set_scalar_prop(const wchar_t* prop_name, float value) {
 void IslandCompositor::stop_all_animations() {
     static constexpr const wchar_t* kScalarProps[] = {
         L"Width", L"Height", L"CornerRadius", L"TopGap", L"Shoulder", L"EarOpacity",
-        L"CoverX", L"CoverY", L"CoverSize", L"CoverRadius", L"WaveX", L"WaveY", L"IdleY",
+        L"CoverX", L"CoverY", L"CoverSize", L"CoverRadius", L"WaveX", L"WaveY", L"WaveScale", L"IdleY",
     };
     for (const wchar_t* p : kScalarProps) {
         props_.StopAnimation(p);
@@ -575,19 +637,23 @@ void IslandCompositor::stop_all_animations() {
     wave_running_ = false;
     hud_group_.StopAnimation(L"Opacity");
     expanded_group_.StopAnimation(L"Opacity");
-    tabs_layer_.StopAnimation(L"Opacity");
-    tabs_layer_.StopAnimation(L"Offset");
-    tabs_layer_.StopAnimation(L"Scale");
-    active_tab_pill_.StopAnimation(L"Offset");
+    header_layer_.StopAnimation(L"Opacity");
+    grid_layer_.StopAnimation(L"Opacity");
+    grid_layer_.StopAnimation(L"Offset");
     meta_layer_.StopAnimation(L"Opacity");
     meta_layer_.StopAnimation(L"Offset");
     meta_layer_.StopAnimation(L"Scale");
     controls_layer_.StopAnimation(L"Opacity");
     controls_layer_.StopAnimation(L"Offset");
     controls_layer_.StopAnimation(L"Scale");
-    for (int i = 0; i < 3; ++i) {
-        tab_visuals_[i].StopAnimation(L"Opacity");
-    }
+    lyric_line_visual_.StopAnimation(L"Opacity");
+    lyric_line_visual_.StopAnimation(L"Offset");
+    session_prev_visual_.StopAnimation(L"Opacity");
+    session_next_visual_.StopAnimation(L"Opacity");
+    music_vol_row_.StopAnimation(L"Opacity");
+    seek_track_.StopAnimation(L"Opacity");
+    time_elapsed_.StopAnimation(L"Opacity");
+    time_duration_.StopAnimation(L"Opacity");
 }
 
 SpringScalarNaturalMotionAnimation IslandCompositor::make_scalar_spring(
@@ -625,128 +691,159 @@ void IslandCompositor::start_scalar_spring(
     props_.StartAnimation(prop_name, spring);
 }
 
-void IslandCompositor::sync_tab_visuals(
-    const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area, bool animate_pill) {
-    const auto g = core::compute_geometry(
-        state.config.shape, core::VisualState::Expanded, state.config.scale, work_area, dpi_scale,
-        state.config.lyrics_enabled && state.media.has_value(), state.active_tab, state.media.has_value());
+void IslandCompositor::sync_header_brushes_and_positions(
+    const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area) {
+    const auto g = compute_expanded_geom(state, dpi_scale, work_area);
     const auto& r = surfaces_->resources();
-
-    const core::RectDip rects[3] = {g.tab_music, g.tab_time, g.tab_device};
-    const core::PanelTab tabs[3] = {core::PanelTab::Music, core::PanelTab::Time, core::PanelTab::Device};
-    const int active_idx = (state.active_tab == core::PanelTab::Music) ? 0
-        : (state.active_tab == core::PanelTab::Time) ? 1 : 2;
-
     const float f = core::scale_factor(state.config.scale);
-    const float row_x = rects[0].x;
-    const float row_y = rects[0].y;
-    const float row_w = rects[2].right() - rects[0].x;
-    const float row_h = rects[0].height;
-    tabs_row_.Offset({row_x, row_y, 0.0f});
-    tabs_row_.Size({row_w, row_h});
 
-    const float pill_h = 24.0f * f;
-    const float local_pill_y = (row_h - pill_h) * 0.5f;
-    active_tab_pill_.Size({rects[0].width, pill_h});
-    active_tab_geom_.Size({rects[0].width, pill_h});
-    active_tab_geom_.CornerRadius({pill_h * 0.5f, pill_h * 0.5f});
+    const float pill_w = 118.0f * f;
+    const float pill_h = 28.0f * f;
+    const float pill_x = g.header_mode_hit.x;
+    const float pill_y = g.header_mode_hit.center_y() - pill_h * 0.5f;
 
-    const float local_pill_x = rects[active_idx].x - row_x;
-    const bool reduced = state.effective_reduced_motion();
-    if (animate_pill && !reduced && state.visual_state == core::VisualState::Expanded) {
-        auto slide = compositor_.CreateSpringVector3Animation();
-        slide.FinalValue(float3{local_pill_x, local_pill_y, 0.0f});
-        slide.DampingRatio(0.84f);
-        slide.Period(std::chrono::milliseconds(state.config.slow_motion ? 140 : 42));
-        active_tab_pill_.StartAnimation(L"Offset", slide);
-    } else {
-        active_tab_pill_.StopAnimation(L"Offset");
-        active_tab_pill_.Offset({local_pill_x, local_pill_y, 0.0f});
+    header_mode_hover_bg_.Size({pill_w, pill_h});
+    header_mode_hover_bg_.Offset({pill_x, pill_y, 0.0f});
+    header_mode_hover_geom_.Size({pill_w, pill_h});
+    header_mode_hover_geom_.CornerRadius({pill_h * 0.5f, pill_h * 0.5f});
+
+    header_mode_visual_.Size({pill_w, pill_h});
+    header_mode_visual_.Offset({pill_x, pill_y, 0.0f});
+    header_mode_visual_.CenterPoint({pill_w * 0.5f, pill_h * 0.5f, 0.0f});
+    if (r.header_mode_pill) header_mode_visual_.Brush(compositor_.CreateSurfaceBrush(r.header_mode_pill));
+
+    header_eyes_visual_.Size({g.header_eyes_rect.width, g.header_eyes_rect.height});
+    header_eyes_visual_.Offset({g.header_eyes_rect.x, g.header_eyes_rect.y, 0.0f});
+    if (r.header_eyes) header_eyes_visual_.Brush(compositor_.CreateSurfaceBrush(r.header_eyes));
+
+    header_clock_visual_.Size({g.header_clock_rect.width, g.header_clock_rect.height});
+    header_clock_visual_.Offset({g.header_clock_rect.x, g.header_clock_rect.y, 0.0f});
+    if (r.header_clock) header_clock_visual_.Brush(compositor_.CreateSurfaceBrush(r.header_clock));
+
+    const float btn_x_pin = g.header_pin_hit.center_x() - 14.0f;
+    const float btn_y_pin = g.header_pin_hit.center_y() - 14.0f;
+    header_pin_hover_bg_.Offset({btn_x_pin, btn_y_pin, 0.0f});
+    header_pin_visual_.Size({28.0f, 28.0f});
+    header_pin_visual_.CenterPoint({14.0f, 14.0f, 0.0f});
+    header_pin_visual_.Offset({btn_x_pin, btn_y_pin, 0.0f});
+    if (r.header_pin_on && r.header_pin_off) {
+        header_pin_visual_.Brush(compositor_.CreateSurfaceBrush(
+            state.panel_pinned ? r.header_pin_on : r.header_pin_off));
     }
 
-    for (int i = 0; i < 3; ++i) {
-        tab_visuals_[i].Size({rects[i].width, rects[i].height});
-        tab_visuals_[i].Offset({rects[i].x - row_x, 0.0f, 0.0f});
-        tab_visuals_[i].CenterPoint({rects[i].width * 0.5f, rects[i].height * 0.5f, 0.0f});
-        tab_visuals_[i].Brush(compositor_.CreateSurfaceBrush(r.tab_labels[i]));
+    const float btn_x_set = g.header_settings_hit.center_x() - 14.0f;
+    const float btn_y_set = g.header_settings_hit.center_y() - 14.0f;
+    header_settings_hover_bg_.Offset({btn_x_set, btn_y_set, 0.0f});
+    header_settings_visual_.Size({28.0f, 28.0f});
+    header_settings_visual_.CenterPoint({14.0f, 14.0f, 0.0f});
+    header_settings_visual_.Offset({btn_x_set, btn_y_set, 0.0f});
+    if (r.header_settings_icon) {
+        header_settings_visual_.Brush(compositor_.CreateSurfaceBrush(r.header_settings_icon));
+    }
+}
 
-        const float op = (state.active_tab == tabs[i]) ? 1.0f : 0.56f;
-        if (animate_pill && !reduced) {
-            auto f_anim = compositor_.CreateScalarKeyFrameAnimation();
-            f_anim.InsertKeyFrame(1.0f, op);
-            f_anim.Duration(std::chrono::milliseconds(140));
-            tab_visuals_[i].StartAnimation(L"Opacity", f_anim);
+void IslandCompositor::sync_grid_brushes_and_positions(
+    const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area) {
+    const auto g = compute_expanded_geom(state, dpi_scale, work_area);
+    const auto& r = surfaces_->resources();
+    const float f = core::scale_factor(state.config.scale);
+    const auto modes = core::available_modes();
+
+    for (size_t i = 0; i < core::MODE_COUNT; ++i) {
+        if (i < modes.size() && r.grid_tiles[i]) {
+            const auto& cell = g.grid_cells[i];
+            grid_hover_geoms_[i].Size({cell.width, cell.height});
+            grid_hover_geoms_[i].CornerRadius({19.0f * f, 19.0f * f});
+            grid_hover_bgs_[i].Size({cell.width, cell.height});
+            grid_hover_bgs_[i].Offset({cell.x, cell.y, 0.0f});
+
+            grid_tile_visuals_[i].Size({cell.width, cell.height});
+            grid_tile_visuals_[i].CenterPoint({cell.width * 0.5f, cell.height * 0.5f, 0.0f});
+            grid_tile_visuals_[i].Offset({cell.x, cell.y, 0.0f});
+            grid_tile_visuals_[i].Brush(compositor_.CreateSurfaceBrush(r.grid_tiles[i]));
+            grid_tile_visuals_[i].Opacity(1.0f);
         } else {
-            tab_visuals_[i].StopAnimation(L"Opacity");
-            tab_visuals_[i].Opacity(op);
+            grid_tile_visuals_[i].Opacity(0.0f);
+            grid_hover_bgs_[i].Opacity(0.0f);
         }
     }
+}
+
+void IslandCompositor::sync_content_visibility(
+    const core::AppState& state, const core::AppEffects& effects, float dpi_scale, const core::WorkAreaDip& work_area) {
+    const auto g = compute_expanded_geom(state, dpi_scale, work_area);
+    const float f = core::scale_factor(state.config.scale);
+    const bool exp = (state.visual_state == core::VisualState::Expanded);
+    const bool grid_open = exp && state.mode_grid_open;
+    const bool show_music_card = exp && !grid_open && (state.active_mode == core::PanelMode::Music) && state.media.has_value();
+    const bool show_empty = exp && !grid_open && (state.active_mode == core::PanelMode::Music) && !state.media.has_value();
+    const bool show_dev = exp && !grid_open && (state.active_mode == core::PanelMode::Device);
 
     const float card_w = g.local_body.width - 46.0f * f;
     const float card_h = 136.0f * f;
     const float card_x = g.local_body.x + 23.0f * f;
-    const float card_y = g.tab_music.bottom() + 14.0f * f;
+    const float card_y = g.local_body.y + 54.0f * f;
     no_media_prompt_.Size({card_w, card_h});
-    placeholder_time_.Size({card_w, card_h});
     device_layer_.Size({card_w, card_h});
 
-    const bool exp = (state.visual_state == core::VisualState::Expanded);
-    const bool show_music_card = (state.active_tab == core::PanelTab::Music) && state.media.has_value();
-    const float music_op = show_music_card ? 1.0f : 0.0f;
-    const float empty_op = (exp && state.active_tab == core::PanelTab::Music && !state.media.has_value()) ? 1.0f : 0.0f;
-    const float time_op = (exp && state.active_tab == core::PanelTab::Time) ? 1.0f : 0.0f;
-    const float dev_op = (exp && state.active_tab == core::PanelTab::Device) ? 1.0f : 0.0f;
+    const bool reduced = state.effective_reduced_motion();
+    const bool mode_or_grid_anim = (effects.mode_changed || effects.grid_changed || effects.tab_changed) && !reduced && exp;
 
-    if (animate_pill && !reduced && exp) {
-        auto ease = compositor_.CreateCubicBezierEasingFunction({0.22f, 1.0f}, {0.36f, 1.0f});
-        const int prev_idx = (last_tab_ == core::PanelTab::Music) ? 0 : (last_tab_ == core::PanelTab::Time) ? 1 : 2;
-        const float dir = (active_idx >= prev_idx) ? 1.0f : -1.0f;
-        auto fade_tab = [&](auto&& vis, float base_x, float base_y, float op) {
+    if (mode_or_grid_anim) {
+        auto ease = compositor_.CreateCubicBezierEasingFunction({0.18f, 0.86f}, {0.20f, 1.0f});
+        const int mul = state.config.slow_motion ? 4 : 1;
+        const float dir = (effects.mode_switch_dir != 0) ? static_cast<float>(effects.mode_switch_dir) : 0.0f;
+
+        auto anim_layer = [&](auto&& vis, float base_x, float base_y, bool show, bool is_grid) {
             auto fa = compositor_.CreateScalarKeyFrameAnimation();
-            fa.InsertKeyFrame(1.0f, op, ease);
-            fa.Duration(std::chrono::milliseconds(160));
+            fa.InsertKeyFrame(1.0f, show ? 1.0f : 0.0f, ease);
+            fa.Duration(std::chrono::milliseconds((show ? 260 : 120) * mul));
             vis.StartAnimation(L"Opacity", fa);
-            if (op > 0.5f && active_idx != prev_idx) {
+            if (show) {
                 auto sa = compositor_.CreateVector3KeyFrameAnimation();
-                sa.InsertKeyFrame(0.0f, float3{base_x + dir * 16.0f, base_y, 0.0f}, ease);
+                const float dx = is_grid ? 0.0f : (dir * 18.0f);
+                const float dy = is_grid ? 7.0f : 0.0f;
+                sa.InsertKeyFrame(0.0f, float3{base_x + dx, base_y + dy, 0.0f}, ease);
                 sa.InsertKeyFrame(1.0f, float3{base_x, base_y, 0.0f}, ease);
-                sa.Duration(std::chrono::milliseconds(200));
+                sa.Duration(std::chrono::milliseconds(280 * mul));
                 vis.StartAnimation(L"Offset", sa);
             } else {
                 vis.Offset({base_x, base_y, 0.0f});
             }
         };
-        fade_tab(music_tab_container_, 0.0f, 0.0f, music_op);
-        fade_tab(no_media_prompt_, card_x, card_y, empty_op);
-        fade_tab(placeholder_time_, card_x, card_y, time_op);
-        fade_tab(device_layer_, card_x, card_y, dev_op);
+
+        anim_layer(grid_layer_, 0.0f, 0.0f, grid_open, true);
+        anim_layer(music_tab_container_, 0.0f, 0.0f, show_music_card, false);
+        anim_layer(no_media_prompt_, card_x, card_y, show_empty, false);
+        anim_layer(device_layer_, card_x, card_y, show_dev, false);
     } else {
+        grid_layer_.Offset({0.0f, 0.0f, 0.0f});
+        grid_layer_.Opacity(grid_open ? 1.0f : 0.0f);
         music_tab_container_.Offset({0.0f, 0.0f, 0.0f});
-        music_tab_container_.Opacity(music_op);
+        music_tab_container_.Opacity(show_music_card ? 1.0f : 0.0f);
         no_media_prompt_.Offset({card_x, card_y, 0.0f});
-        no_media_prompt_.Opacity(empty_op);
-        placeholder_time_.Offset({card_x, card_y, 0.0f});
-        placeholder_time_.Opacity(time_op);
+        no_media_prompt_.Opacity(show_empty ? 1.0f : 0.0f);
         device_layer_.Offset({card_x, card_y, 0.0f});
-        device_layer_.Opacity(dev_op);
+        device_layer_.Opacity(show_dev ? 1.0f : 0.0f);
     }
 }
 
 void IslandCompositor::sync_device_and_hud_brushes(
-    const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area) {
+    const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area, bool animate_row_swap) {
     const auto& r = surfaces_->resources();
     const bool lyrics_open = state.config.lyrics_enabled && state.media.has_value();
+    const bool multi_sess = (core::count_controllable_sessions(state.sessions) > 1);
     const auto exp_g = core::compute_geometry(
         state.config.shape, core::VisualState::Expanded, state.config.scale, work_area, dpi_scale,
-        lyrics_open, core::PanelTab::Music, true);
+        lyrics_open, core::PanelTab::Music, true, false, multi_sess);
     const auto dev_g = core::compute_geometry(
         state.config.shape, core::VisualState::Expanded, state.config.scale, work_area, dpi_scale,
-        false, core::PanelTab::Device, false);
+        false, core::PanelTab::Device, false, false, false);
     const auto hud_g = core::compute_geometry(
         state.config.shape, core::VisualState::Hud, state.config.scale, work_area, dpi_scale);
     const float f = core::scale_factor(state.config.scale);
     const float card_x = dev_g.local_body.x + 23.0f * f;
-    const float card_y = dev_g.tab_music.bottom() + 14.0f * f;
+    const float card_y = dev_g.local_body.y + 54.0f * f;
     const float card_w = dev_g.local_body.width - 46.0f * f;
 
     device_info_visual_.Size({card_w, 136.0f * f});
@@ -761,8 +858,14 @@ void IslandCompositor::sync_device_and_hud_brushes(
     if (r.device_mute_icon && r.device_muted_icon) {
         auto spk = compositor_.CreateSurfaceBrush(state.device.muted ? r.device_muted_icon : r.device_mute_icon);
         device_mute_btn_.Brush(spk);
-        music_vol_btn_visual_.Brush(spk);
-        music_vol_mute_btn_.Brush(spk);
+    }
+    if (r.music_vol_icon_on && r.music_vol_icon_off) {
+        music_vol_btn_visual_.Brush(compositor_.CreateSurfaceBrush(
+            state.music_volume_open ? r.music_vol_icon_on : r.music_vol_icon_off));
+    }
+    if (r.device_mute_icon && r.device_muted_icon) {
+        music_vol_mute_btn_.Brush(compositor_.CreateSurfaceBrush(
+            state.device.muted ? r.device_muted_icon : r.device_mute_icon));
     }
 
     const float tr_x = dev_g.device_vol_track.x - card_x;
@@ -774,16 +877,21 @@ void IslandCompositor::sync_device_and_hud_brushes(
     device_vol_clip_.Size({tr_w, tr_h});
     device_vol_clip_.CornerRadius({tr_h * 0.5f, tr_h * 0.5f});
     device_vol_fill_.Size({tr_w, tr_h});
-    auto vol_fill_brush = compositor_.CreateColorBrush(
-        state.device.muted ? make_color(core::WARNING_AMBER) : make_color(core::FALLBACK_ACCENT));
-    device_vol_fill_.Brush(vol_fill_brush);
+    auto dev_fill_brush = compositor_.CreateColorBrush(
+        state.device.muted ? make_color(core::WARNING_AMBER) : make_color(core::mode_accent(core::PanelMode::Device)));
+    device_vol_fill_.Brush(dev_fill_brush);
     const float vol_ratio = state.device.audio_available
         ? std::clamp(static_cast<float>(state.device.volume_pct) / 100.0f, 0.0f, 1.0f)
         : 0.0f;
     device_vol_fill_.Scale({vol_ratio, 1.0f, 1.0f});
     device_vol_track_.Opacity(state.device.audio_available ? 1.0f : 0.25f);
 
-    // Inline Volume Slider row in Music Expanded (swaps cleanly with Seekbar row)
+    const core::Rgb music_acc = state.media.has_value() ? state.media->accent : core::FALLBACK_ACCENT;
+    auto mvol_brush = compositor_.CreateColorBrush(
+        state.device.muted ? make_color(core::WARNING_AMBER) : make_color(music_acc));
+
+    music_vol_mute_btn_.Size({exp_g.music_vol_mute_hit.width, exp_g.music_vol_mute_hit.height});
+    music_vol_mute_btn_.CenterPoint({exp_g.music_vol_mute_hit.width * 0.5f, exp_g.music_vol_mute_hit.height * 0.5f, 0.0f});
     music_vol_mute_btn_.Offset({exp_g.music_vol_mute_hit.x, exp_g.music_vol_mute_hit.y, 0.0f});
     const float mvw = exp_g.music_vol_track.width;
     const float mvh = exp_g.music_vol_track.height;
@@ -792,29 +900,19 @@ void IslandCompositor::sync_device_and_hud_brushes(
     music_vol_clip_.Size({mvw, mvh});
     music_vol_clip_.CornerRadius({mvh * 0.5f, mvh * 0.5f});
     music_vol_fill_.Size({mvw, mvh});
-    music_vol_fill_.Brush(vol_fill_brush);
+    music_vol_fill_.Brush(mvol_brush);
     music_vol_fill_.Scale({vol_ratio, 1.0f, 1.0f});
     music_vol_track_.Opacity(state.device.audio_available ? 1.0f : 0.25f);
     music_vol_pct_visual_.Offset({
-        std::round((exp_g.music_vol_track.right() + 8.0f * f) * dpi_scale) / dpi_scale,
+        std::round((exp_g.local_body.right() - 23.0f * f - 42.0f) * dpi_scale) / dpi_scale,
         std::round((exp_g.music_vol_track.center_y() - 8.0f) * dpi_scale) / dpi_scale,
         0.0f});
     if (r.music_vol_pct) {
         music_vol_pct_visual_.Brush(compositor_.CreateSurfaceBrush(r.music_vol_pct));
     }
 
-    const bool seek_avail = state.media.has_value() && state.media->can_seek && state.media->duration_sec > 0;
-    const bool show_vol_row = state.music_volume_open;
-    music_vol_row_.Opacity(show_vol_row ? 1.0f : 0.0f);
-    const float seek_vis = (!show_vol_row && seek_avail) ? 1.0f : 0.0f;
-    seek_track_.Opacity(seek_vis);
-    time_elapsed_.Opacity(seek_vis);
-    time_duration_.Opacity(seek_vis);
-    if (show_vol_row) {
-        seek_thumb_.Opacity(0.0f);
-    }
+    sync_seek_or_volume_row(state, animate_row_swap);
 
-    // Compact HUD layout inside Hud bounds
     hud_group_.Size({hud_g.local_body.width, hud_g.local_body.height});
     hud_group_.Offset({hud_g.local_body.x, hud_g.local_body.y, 0.0f});
     if (state.hud.has_value()) {
@@ -850,12 +948,24 @@ void IslandCompositor::sync_media_brushes_and_positions(
     const auto compact_g = core::compute_geometry(
         state.config.shape, core::VisualState::CompactMusic, state.config.scale, work_area, dpi_scale);
     const bool lyrics_open = state.config.lyrics_enabled && state.media.has_value();
+    const bool multi_sess = (core::count_controllable_sessions(state.sessions) > 1);
     const auto exp_g = core::compute_geometry(
         state.config.shape, core::VisualState::Expanded, state.config.scale, work_area, dpi_scale,
-        lyrics_open, core::PanelTab::Music, true);
+        lyrics_open, core::PanelTab::Music, true, false, multi_sess);
     const float f = core::scale_factor(state.config.scale);
 
+    if (r.music_glow) {
+        music_glow_visual_.Size({exp_g.music_glow_rect.width, exp_g.music_glow_rect.height});
+        music_glow_visual_.Offset({exp_g.music_glow_rect.x, exp_g.music_glow_rect.y, 0.0f});
+        music_glow_visual_.Brush(compositor_.CreateSurfaceBrush(r.music_glow));
+    }
+
     cover_visual_.Brush(compositor_.CreateSurfaceBrush(r.cover_art));
+    if (r.app_badge) {
+        app_badge_visual_.Size({exp_g.badge_rect.width, exp_g.badge_rect.height});
+        app_badge_visual_.Offset({exp_g.badge_rect.x, exp_g.badge_rect.y, 0.0f});
+        app_badge_visual_.Brush(compositor_.CreateSurfaceBrush(r.app_badge));
+    }
     title_compact_.Brush(compositor_.CreateSurfaceBrush(r.title_compact));
     title_expanded_.Brush(compositor_.CreateSurfaceBrush(r.title_expanded));
     artist_visual_.Brush(compositor_.CreateSurfaceBrush(r.artist_line));
@@ -865,6 +975,10 @@ void IslandCompositor::sync_media_brushes_and_positions(
     if (r.lyric_icon_on && r.lyric_icon_off) {
         lyric_btn_visual_.Brush(compositor_.CreateSurfaceBrush(
             state.config.lyrics_enabled ? r.lyric_icon_on : r.lyric_icon_off));
+    }
+    if (r.music_vol_icon_on && r.music_vol_icon_off) {
+        music_vol_btn_visual_.Brush(compositor_.CreateSurfaceBrush(
+            state.music_volume_open ? r.music_vol_icon_on : r.music_vol_icon_off));
     }
 
     auto accent_brush = compositor_.CreateColorBrush(make_color(track.accent));
@@ -887,9 +1001,9 @@ void IslandCompositor::sync_media_brushes_and_positions(
     title_expanded_.Size({snap_size_dip(exp_g.title_w), snap_size_dip(exp_g.title_h)});
     title_expanded_.Offset({snap_pos_dip(exp_g.title_x), snap_pos_dip(exp_g.title_y), 0.0f});
 
-    const float artist_w = std::max(80.0f, exp_g.title_w);
-    artist_visual_.Size({snap_size_dip(artist_w), snap_size_dip(18.0f)});
-    artist_visual_.Offset({snap_pos_dip(exp_g.title_x), snap_pos_dip(exp_g.title_y + 21.0f * f), 0.0f});
+    const float artist_w = std::max(60.0f, exp_g.title_w);
+    artist_visual_.Size({snap_size_dip(artist_w), snap_size_dip(18.0f * f)});
+    artist_visual_.Offset({snap_pos_dip(exp_g.title_x), snap_pos_dip(exp_g.title_y + 27.0f * f), 0.0f});
 
     seek_left_dip_ = exp_g.seek_track.x;
     seek_width_dip_ = exp_g.seek_track.width;
@@ -902,29 +1016,37 @@ void IslandCompositor::sync_media_brushes_and_positions(
     seek_clip_.CornerRadius({exp_g.seek_track.height * 0.5f, exp_g.seek_track.height * 0.5f});
     seek_fill_.Size({exp_g.seek_track.width, exp_g.seek_track.height});
 
-    // Inline timestamps left & right of seek_track on one tight iOS row
     time_elapsed_.Size({snap_size_dip(42.0f), snap_size_dip(16.0f)});
-    time_elapsed_.Offset({snap_pos_dip(exp_g.seek_track.x - 48.0f * f), snap_pos_dip(exp_g.seek_track.center_y() - 8.0f), 0.0f});
+    time_elapsed_.Offset({snap_pos_dip(exp_g.time_elapsed_x), snap_pos_dip(exp_g.time_y), 0.0f});
     time_duration_.Size({snap_size_dip(42.0f), snap_size_dip(16.0f)});
-    time_duration_.Offset({snap_pos_dip(exp_g.seek_track.right() + 6.0f * f), snap_pos_dip(exp_g.seek_track.center_y() - 8.0f), 0.0f});
+    time_duration_.Offset({snap_pos_dip(exp_g.time_duration_x), snap_pos_dip(exp_g.time_y), 0.0f});
 
-    lyric_line_visual_.Size({snap_size_dip(exp_g.lyric_rect.width), snap_size_dip(exp_g.lyric_rect.height)});
-    lyric_line_visual_.Offset({snap_pos_dip(exp_g.lyric_rect.x), snap_pos_dip(exp_g.lyric_rect.y), 0.0f});
-    lyric_line_visual_.Opacity(lyrics_open ? 1.0f : 0.0f);
+    if (lyrics_open) {
+        lyric_divider_visual_.Size({1.0f, std::max(10.0f, exp_g.lyric_divider.height)});
+        lyric_divider_visual_.Offset({snap_pos_dip(exp_g.lyric_divider.x), snap_pos_dip(exp_g.lyric_divider.y), 0.0f});
+        lyric_divider_visual_.Opacity(1.0f);
 
-    lyric_hover_bg_.Offset({exp_g.lyric_hit.x, exp_g.lyric_hit.y, 0.0f});
+        lyric_line_visual_.Size({snap_size_dip(exp_g.lyric_rect.width), snap_size_dip(exp_g.lyric_rect.height)});
+        lyric_line_visual_.Offset({snap_pos_dip(exp_g.lyric_rect.x), snap_pos_dip(exp_g.lyric_rect.y), 0.0f});
+        lyric_line_visual_.Opacity(1.0f);
+    } else {
+        lyric_divider_visual_.Opacity(0.0f);
+        lyric_line_visual_.Opacity(0.0f);
+    }
+
+    lyric_hover_bg_.Offset({exp_g.lyric_hit.center_x() - 18.0f, exp_g.lyric_hit.center_y() - 18.0f, 0.0f});
     lyric_btn_visual_.Size({exp_g.lyric_hit.width, exp_g.lyric_hit.height});
     lyric_btn_visual_.Offset({exp_g.lyric_hit.x, exp_g.lyric_hit.y, 0.0f});
     lyric_btn_visual_.CenterPoint({exp_g.lyric_hit.width * 0.5f, exp_g.lyric_hit.height * 0.5f, 0.0f});
 
-    music_vol_hover_bg_.Offset({exp_g.music_vol_hit.x, exp_g.music_vol_hit.y, 0.0f});
+    music_vol_hover_bg_.Offset({exp_g.music_vol_hit.center_x() - 18.0f, exp_g.music_vol_hit.center_y() - 18.0f, 0.0f});
     music_vol_btn_visual_.Size({exp_g.music_vol_hit.width, exp_g.music_vol_hit.height});
     music_vol_btn_visual_.Offset({exp_g.music_vol_hit.x, exp_g.music_vol_hit.y, 0.0f});
     music_vol_btn_visual_.CenterPoint({exp_g.music_vol_hit.width * 0.5f, exp_g.music_vol_hit.height * 0.5f, 0.0f});
 
-    prev_hover_bg_.Offset({exp_g.prev_hit.x, exp_g.prev_hit.y, 0.0f});
-    play_hover_bg_.Offset({exp_g.play_hit.x, exp_g.play_hit.y, 0.0f});
-    next_hover_bg_.Offset({exp_g.next_hit.x, exp_g.next_hit.y, 0.0f});
+    prev_hover_bg_.Offset({exp_g.prev_hit.center_x() - 18.0f, exp_g.prev_hit.center_y() - 18.0f, 0.0f});
+    play_hover_bg_.Offset({exp_g.play_hit.center_x() - 20.5f, exp_g.play_hit.center_y() - 20.5f, 0.0f});
+    next_hover_bg_.Offset({exp_g.next_hit.center_x() - 18.0f, exp_g.next_hit.center_y() - 18.0f, 0.0f});
 
     prev_visual_.Size({exp_g.prev_hit.width, exp_g.prev_hit.height});
     prev_visual_.Offset({exp_g.prev_hit.x, exp_g.prev_hit.y, 0.0f});
@@ -938,26 +1060,74 @@ void IslandCompositor::sync_media_brushes_and_positions(
     next_visual_.Offset({exp_g.next_hit.x, exp_g.next_hit.y, 0.0f});
     next_visual_.CenterPoint({exp_g.next_hit.width * 0.5f, exp_g.next_hit.height * 0.5f, 0.0f});
 
-    // Capability gating (GI-03): dim unsupported transport buttons & hide seekbar when stream cannot seek
     prev_visual_.Opacity(track.can_prev ? 1.0f : 0.28f);
     play_visual_.Opacity(track.can_play_pause ? 1.0f : 0.28f);
     next_visual_.Opacity(track.can_next ? 1.0f : 0.28f);
-    const float seek_vis = (!state.music_volume_open && track.can_seek && track.duration_sec > 0) ? 1.0f : 0.0f;
-    seek_track_.Opacity(seek_vis);
-    time_elapsed_.Opacity(seek_vis);
-    time_duration_.Opacity(seek_vis);
 
-    const bool multi_sess = (state.sessions.size() > 1);
-    session_prev_visual_.Offset({
-        exp_g.session_prev_hit.x + (exp_g.session_prev_hit.width - 24.0f) * 0.5f,
-        exp_g.session_prev_hit.y + (exp_g.session_prev_hit.height - 24.0f) * 0.5f,
-        0.0f});
-    session_next_visual_.Offset({
-        exp_g.session_next_hit.x + (exp_g.session_next_hit.width - 24.0f) * 0.5f,
-        exp_g.session_next_hit.y + (exp_g.session_next_hit.height - 24.0f) * 0.5f,
-        0.0f});
-    session_prev_visual_.Opacity(multi_sess ? 1.0f : 0.0f);
-    session_next_visual_.Opacity(multi_sess ? 1.0f : 0.0f);
+    if (multi_sess) {
+        session_prev_visual_.Offset({
+            exp_g.session_prev_hit.x + (exp_g.session_prev_hit.width - 24.0f) * 0.5f,
+            exp_g.session_prev_hit.y + (exp_g.session_prev_hit.height - 24.0f) * 0.5f,
+            0.0f});
+        session_next_visual_.Offset({
+            exp_g.session_next_hit.x + (exp_g.session_next_hit.width - 24.0f) * 0.5f,
+            exp_g.session_next_hit.y + (exp_g.session_next_hit.height - 24.0f) * 0.5f,
+            0.0f});
+    }
+    sync_session_arrows_visibility(state, false);
+    sync_seek_or_volume_row(state, false);
+}
+
+void IslandCompositor::sync_seek_or_volume_row(const core::AppState& state, bool animate_row_swap) {
+    const bool seek_avail = state.media.has_value() && state.media->can_seek && state.media->duration_sec > 0;
+    const bool show_vol_row = state.music_volume_open;
+    const float vol_op = show_vol_row ? 1.0f : 0.0f;
+    const float seek_vis = (!show_vol_row && seek_avail) ? 1.0f : 0.0f;
+
+    if (animate_row_swap && !state.effective_reduced_motion()) {
+        auto ease = compositor_.CreateCubicBezierEasingFunction({0.22f, 1.0f}, {0.36f, 1.0f});
+        const int dur = state.config.slow_motion ? 520 : 160;
+        auto fade_to = [&](auto&& vis, float target) {
+            auto fa = compositor_.CreateScalarKeyFrameAnimation();
+            fa.InsertKeyFrame(1.0f, target, ease);
+            fa.Duration(std::chrono::milliseconds(dur));
+            vis.StartAnimation(L"Opacity", fa);
+        };
+        fade_to(music_vol_row_, vol_op);
+        fade_to(seek_track_, seek_vis);
+        fade_to(seek_thumb_, seek_vis);
+        fade_to(time_elapsed_, seek_vis);
+        fade_to(time_duration_, seek_vis);
+    } else {
+        music_vol_row_.Opacity(vol_op);
+        seek_track_.Opacity(seek_vis);
+        seek_thumb_.Opacity(seek_vis);
+        time_elapsed_.Opacity(seek_vis);
+        time_duration_.Opacity(seek_vis);
+    }
+}
+
+void IslandCompositor::sync_session_arrows_visibility(const core::AppState& state, bool animate) {
+    const bool multi_sess = (core::count_controllable_sessions(state.sessions) > 1);
+    const bool show = multi_sess &&
+        (state.visual_state == core::VisualState::Expanded) &&
+        !state.mode_grid_open &&
+        (state.active_mode == core::PanelMode::Music) &&
+        state.media.has_value() &&
+        (state.hover_inside || state.panel_pinned);
+    const float op = show ? 1.0f : 0.0f;
+    if (animate && !state.effective_reduced_motion()) {
+        auto anim = compositor_.CreateScalarKeyFrameAnimation();
+        anim.InsertKeyFrame(1.0f, op);
+        anim.Duration(std::chrono::milliseconds(160));
+        session_prev_visual_.StartAnimation(L"Opacity", anim);
+        session_next_visual_.StartAnimation(L"Opacity", anim);
+    } else {
+        session_prev_visual_.StopAnimation(L"Opacity");
+        session_next_visual_.StopAnimation(L"Opacity");
+        session_prev_visual_.Opacity(op);
+        session_next_visual_.Opacity(op);
+    }
 }
 
 void IslandCompositor::reset_hover_visuals() {
@@ -965,6 +1135,16 @@ void IslandCompositor::reset_hover_visuals() {
         return;
     }
     hovered_zone_ = core::HitZone::Outside;
+    header_mode_hover_bg_.Opacity(0.0f);
+    header_pin_hover_bg_.Opacity(0.0f);
+    header_settings_hover_bg_.Opacity(0.0f);
+    header_mode_visual_.Scale({1.0f, 1.0f, 1.0f});
+    header_pin_visual_.Scale({1.0f, 1.0f, 1.0f});
+    header_settings_visual_.Scale({1.0f, 1.0f, 1.0f});
+    for (size_t i = 0; i < core::MODE_COUNT; ++i) {
+        grid_hover_bgs_[i].Opacity(0.0f);
+        grid_tile_visuals_[i].Scale({1.0f, 1.0f, 1.0f});
+    }
     lyric_hover_bg_.Opacity(0.0f);
     prev_hover_bg_.Opacity(0.0f);
     play_hover_bg_.Opacity(0.0f);
@@ -980,7 +1160,6 @@ void IslandCompositor::reset_hover_visuals() {
     session_prev_visual_.Scale({1.0f, 1.0f, 1.0f});
     session_next_visual_.Scale({1.0f, 1.0f, 1.0f});
     seek_track_.Scale({1.0f, 1.0f, 1.0f});
-    seek_thumb_.Opacity(0.0f);
 }
 
 void IslandCompositor::sync_playback_progress(
@@ -1043,6 +1222,47 @@ void IslandCompositor::set_wave_animation(bool playing, bool compact_visible, bo
     }
 }
 
+void IslandCompositor::sync_focus_ring(
+    const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area) {
+    if (keyboard_focus_zone_ == core::HitZone::Outside ||
+        state.visual_state != core::VisualState::Expanded ||
+        state.mode_grid_open) {
+        focus_ring_visual_.Opacity(0.0f);
+        return;
+    }
+    const auto g = compute_expanded_geom(state, dpi_scale, work_area);
+    core::RectDip rc{};
+    float rad = 10.0f;
+    switch (keyboard_focus_zone_) {
+        case core::HitZone::HeaderMode: rc = g.header_mode_hit; rad = 14.0f; break;
+        case core::HitZone::HeaderPin: rc = g.header_pin_hit; rad = 16.0f; break;
+        case core::HitZone::HeaderSettings: rc = g.header_settings_hit; rad = 16.0f; break;
+        case core::HitZone::SessionPrev: rc = g.session_prev_hit; rad = 16.0f; break;
+        case core::HitZone::SessionNext: rc = g.session_next_hit; rad = 16.0f; break;
+        case core::HitZone::MusicLyric: rc = g.lyric_hit; rad = 18.0f; break;
+        case core::HitZone::Prev: rc = g.prev_hit; rad = 18.0f; break;
+        case core::HitZone::PlayPause: rc = g.play_hit; rad = 20.5f; break;
+        case core::HitZone::Next: rc = g.next_hit; rad = 18.0f; break;
+        case core::HitZone::MusicVolume: rc = g.music_vol_hit; rad = 18.0f; break;
+        case core::HitZone::DeviceMute:
+            rc = (state.active_mode == core::PanelMode::Device) ? g.device_mute_hit : g.music_vol_mute_hit;
+            rad = 16.0f;
+            break;
+        default:
+            focus_ring_visual_.Opacity(0.0f);
+            return;
+    }
+    if (rc.width <= 0.0f || rc.height <= 0.0f) {
+        focus_ring_visual_.Opacity(0.0f);
+        return;
+    }
+    focus_ring_visual_.Size({rc.width, rc.height});
+    focus_ring_visual_.Offset({rc.x, rc.y, 0.0f});
+    focus_ring_geom_.Size({rc.width, rc.height});
+    focus_ring_geom_.CornerRadius({rad, rad});
+    focus_ring_visual_.Opacity(1.0f);
+}
+
 uint64_t IslandCompositor::ApplyState(
     const core::AppState& state,
     const core::AppEffects& effects,
@@ -1061,10 +1281,11 @@ uint64_t IslandCompositor::ApplyState(
     const bool reduced = state.effective_reduced_motion();
     const bool immediate = effects.immediate || reduced;
     const bool slow_motion = state.config.slow_motion;
-    const bool show_music_hero = state.media.has_value() && (compact || (expanded && state.active_tab == core::PanelTab::Music)) && !hidden && !hud_active;
+    const bool show_music_hero = state.media.has_value() &&
+        (compact || (expanded && !state.mode_grid_open && state.active_mode == core::PanelMode::Music)) &&
+        !hidden && !hud_active;
 
     if (hidden && !effects.visual_changed && !effects.theme_changed) {
-        // Already hidden (lock / screen-off / fullscreen / tray-pause / hide-when-idle): do zero GPU work.
         if (wave_running_) {
             set_wave_animation(false, false, true, false);
         }
@@ -1072,24 +1293,40 @@ uint64_t IslandCompositor::ApplyState(
     }
 
     const bool shape_or_scale_changed = (last_shape_ != state.config.shape || last_scale_ != state.config.scale);
+    bool lyric_line_changed = false;
+
     if (effects.theme_changed || shape_or_scale_changed) {
         surfaces_->rebuild_chrome_and_tabs(dpi_scale, state);
+        surfaces_->rebuild_header_surfaces(state, dpi_scale);
+        surfaces_->rebuild_grid_surfaces(state, dpi_scale);
         surfaces_->rebuild_media_surfaces(state, dpi_scale);
         surfaces_->rebuild_device_surfaces(state, dpi_scale);
         surfaces_->rebuild_hud_surfaces(state, dpi_scale);
         surfaces_->update_idle_status(state, dpi_scale);
-        surfaces_->update_lyric_surface(state, dpi_scale);
+        lyric_line_changed = surfaces_->update_lyric_surface(state, dpi_scale);
         surfaces_->update_music_volume_label(state, dpi_scale);
         sync_static_chrome_brushes(state);
+        sync_header_brushes_and_positions(state, dpi_scale, work_area);
+        sync_grid_brushes_and_positions(state, dpi_scale, work_area);
         sync_media_brushes_and_positions(state, dpi_scale, work_area);
-        sync_device_and_hud_brushes(state, dpi_scale, work_area);
+        sync_device_and_hud_brushes(state, dpi_scale, work_area, false);
     } else {
         if (effects.clock_changed) {
             surfaces_->update_idle_status(state, dpi_scale);
+            surfaces_->rebuild_header_surfaces(state, dpi_scale);
+            sync_header_brushes_and_positions(state, dpi_scale, work_area);
+        }
+        if (effects.header_changed || effects.mode_changed || effects.grid_changed || effects.track_changed) {
+            surfaces_->rebuild_header_surfaces(state, dpi_scale);
+            sync_header_brushes_and_positions(state, dpi_scale, work_area);
+        }
+        if (effects.grid_changed || effects.mode_changed || effects.device_changed || effects.track_changed) {
+            surfaces_->rebuild_grid_surfaces(state, dpi_scale);
+            sync_grid_brushes_and_positions(state, dpi_scale, work_area);
         }
         if (effects.track_changed || effects.lyrics_changed) {
-            if (effects.track_changed) surfaces_->rebuild_media_surfaces(state, dpi_scale);
-            surfaces_->update_lyric_surface(state, dpi_scale);
+            surfaces_->rebuild_media_surfaces(state, dpi_scale);
+            lyric_line_changed = surfaces_->update_lyric_surface(state, dpi_scale);
             sync_media_brushes_and_positions(state, dpi_scale, work_area);
         }
         if (effects.device_changed || effects.hud_changed) {
@@ -1098,44 +1335,75 @@ uint64_t IslandCompositor::ApplyState(
                 surfaces_->update_music_volume_label(state, dpi_scale);
             }
             if (effects.hud_changed) surfaces_->rebuild_hud_surfaces(state, dpi_scale);
-            sync_device_and_hud_brushes(state, dpi_scale, work_area);
+            const bool vol_row_toggled = (last_music_vol_open_ != state.music_volume_open);
+            sync_device_and_hud_brushes(state, dpi_scale, work_area, vol_row_toggled);
         }
     }
 
-    const bool tab_only_switch = effects.tab_changed && !effects.visual_changed;
-    if (effects.visual_changed || effects.tab_changed || effects.theme_changed || effects.track_changed || shape_or_scale_changed) {
-        sync_tab_visuals(state, dpi_scale, work_area, effects.tab_changed);
+    if (effects.visual_changed || effects.tab_changed || effects.mode_changed || effects.grid_changed ||
+        effects.theme_changed || effects.track_changed || shape_or_scale_changed) {
+        sync_content_visibility(state, effects, dpi_scale, work_area);
     }
 
-    sync_playback_progress(state, dpi_scale, expanded && state.active_tab == core::PanelTab::Music);
+    // Animate lyric line rise + fade ONLY when the active lyric line/text actually changed (MOTION_SPEC 180-320ms, 7 DIP rise)
+    if (lyric_line_changed && show_music_hero && state.config.lyrics_enabled && !immediate) {
+        const auto exp_g = compute_expanded_geom(state, dpi_scale, work_area);
+        const float lx = std::round(exp_g.lyric_rect.x * dpi_scale) / dpi_scale;
+        const float ly = std::round(exp_g.lyric_rect.y * dpi_scale) / dpi_scale;
+        auto ease = compositor_.CreateCubicBezierEasingFunction({0.20f, 0.75f}, {0.20f, 1.0f});
+        const int mul = slow_motion ? 4 : 1;
+
+        auto fa = compositor_.CreateScalarKeyFrameAnimation();
+        fa.InsertKeyFrame(0.0f, 0.0f, ease);
+        fa.InsertKeyFrame(1.0f, 1.0f, ease);
+        fa.Duration(std::chrono::milliseconds(240 * mul));
+        lyric_line_visual_.StartAnimation(L"Opacity", fa);
+
+        auto sa = compositor_.CreateVector3KeyFrameAnimation();
+        sa.InsertKeyFrame(0.0f, float3{lx, ly + 7.0f, 0.0f}, ease);
+        sa.InsertKeyFrame(1.0f, float3{lx, ly, 0.0f}, ease);
+        sa.Duration(std::chrono::milliseconds(240 * mul));
+        lyric_line_visual_.StartAnimation(L"Offset", sa);
+    }
+
+    sync_playback_progress(state, dpi_scale, expanded && !state.mode_grid_open && state.active_mode == core::PanelMode::Music);
+    sync_session_arrows_visibility(state, !immediate);
+    sync_focus_ring(state, dpi_scale, work_area);
 
     const bool playing = state.media.has_value() && state.media->playing;
     const bool trigger_wave = playing && show_music_hero &&
         (effects.track_changed || (effects.visual_changed && expanded) || (!last_playing_ && playing));
 
-    // Directional vinyl card slide when switching Prev / Next track
-    if (effects.track_changed && track_switch_dir != 0 && !immediate) {
-        auto ease = compositor_.CreateCubicBezierEasingFunction({0.22f, 1.0f}, {0.36f, 1.0f});
+    // Directional slide on session switch (38 DIP) or track Prev/Next (20 DIP)
+    const int slide_px = (effects.session_switch_dir != 0) ? (effects.session_switch_dir * 38)
+        : (track_switch_dir != 0) ? (track_switch_dir * 20)
+        : 0;
+    if (effects.track_changed && slide_px != 0 && !immediate) {
+        auto ease = compositor_.CreateCubicBezierEasingFunction({0.18f, 0.86f}, {0.20f, 1.0f});
         const int mul = slow_motion ? 4 : 1;
+        const int dur_ms = (effects.session_switch_dir != 0) ? 290 : 180;
         auto fade = compositor_.CreateScalarKeyFrameAnimation();
-        fade.InsertKeyFrame(0.0f, 0.25f, ease);
+        fade.InsertKeyFrame(0.0f, 0.18f, ease);
         fade.InsertKeyFrame(1.0f, 1.0f, ease);
-        fade.Duration(std::chrono::milliseconds(160 * mul));
+        fade.Duration(std::chrono::milliseconds(dur_ms * mul));
         cover_visual_.StartAnimation(L"Opacity", fade);
 
         auto slide_meta = compositor_.CreateVector3KeyFrameAnimation();
-        slide_meta.InsertKeyFrame(0.0f, float3{track_switch_dir * 20.0f, 0.0f, 0.0f}, ease);
+        slide_meta.InsertKeyFrame(0.0f, float3{static_cast<float>(slide_px), 0.0f, 0.0f}, ease);
         slide_meta.InsertKeyFrame(1.0f, float3{0.0f, 0.0f, 0.0f}, ease);
-        slide_meta.Duration(std::chrono::milliseconds(180 * mul));
+        slide_meta.Duration(std::chrono::milliseconds(dur_ms * mul));
         meta_layer_.StartAnimation(L"Offset", slide_meta);
         title_compact_.StartAnimation(L"Opacity", fade);
     }
 
-    if (!effects.visual_changed && !effects.track_changed && !effects.tab_changed && !effects.theme_changed && !effects.hud_changed) {
+    if (!effects.visual_changed && !effects.track_changed && !effects.tab_changed &&
+        !effects.mode_changed && !effects.grid_changed && !effects.theme_changed && !effects.hud_changed) {
         set_wave_animation(playing, show_music_hero, reduced, trigger_wave);
         last_playing_ = playing;
         last_reduced_motion_ = reduced;
-        if (effects.playback_ticked || effects.clock_changed || effects.device_changed || effects.lyrics_changed) {
+        last_music_vol_open_ = state.music_volume_open;
+        if (effects.playback_ticked || effects.clock_changed || effects.device_changed ||
+            effects.lyrics_changed || effects.header_changed || effects.grid_changed) {
             ++commits_;
         }
         return anim_gen_;
@@ -1145,9 +1413,12 @@ uint64_t IslandCompositor::ApplyState(
         stop_all_animations();
     }
 
+    const bool shell_only_resize = (effects.tab_changed || effects.mode_changed || effects.grid_changed) &&
+        (last_visual_ == core::VisualState::Expanded) && expanded;
+
     const uint64_t gen = ++anim_gen_;
     CompositionScopedBatch batch{nullptr};
-    if (!immediate && settle_notify_msg_ != 0 && !tab_only_switch) {
+    if (!immediate && settle_notify_msg_ != 0 && !shell_only_resize) {
         batch = compositor_.CreateScopedBatch(CompositionBatchTypes::Animation);
         batch.Completed([hwnd = hwnd_, msg = settle_notify_msg_, gen](auto&&, auto&&) {
             if (hwnd && IsWindow(hwnd)) {
@@ -1157,20 +1428,21 @@ uint64_t IslandCompositor::ApplyState(
         ++anim_batches_;
     }
 
-    const bool lyrics_open = expanded && state.active_tab == core::PanelTab::Music &&
+    const bool lyrics_open = expanded && !state.mode_grid_open && state.active_mode == core::PanelMode::Music &&
         state.config.lyrics_enabled && state.media.has_value();
     const core::VisualState geom_state = hidden
         ? ((state.media.has_value() && state.media->playing) ? core::VisualState::CompactMusic : core::VisualState::Idle)
         : state.visual_state;
+    const bool multi_sess = (core::count_controllable_sessions(state.sessions) > 1);
     const auto g = core::compute_geometry(
         state.config.shape, geom_state, state.config.scale, work_area, dpi_scale,
-        lyrics_open, state.active_tab, state.media.has_value());
+        lyrics_open || (expanded && state.mode_grid_open && state.active_mode == core::PanelMode::Music && state.config.lyrics_enabled && state.media.has_value()),
+        state.active_tab, state.media.has_value(), state.mode_grid_open, multi_sess);
     const auto& m = g.metrics;
     if (expanded) props_.InsertScalar(L"PanelHeight", m.height);
 
-    // Selat 05 MOTION_SPEC springs shared directly with core::ShellMotionModel
-    const bool is_opening = expanded && !tab_only_switch;
-    const bool is_closing = !expanded && !tab_only_switch;
+    const bool is_opening = expanded && !shell_only_resize;
+    const bool is_closing = !expanded && !shell_only_resize;
     const auto w_tune = is_opening ? core::SELAT05_MOTION.open_width
         : is_closing ? core::SELAT05_MOTION.close_width
         : core::SELAT05_MOTION.tab_resize;
@@ -1194,7 +1466,7 @@ uint64_t IslandCompositor::ApplyState(
     const float idle_y = m.top_gap + (m.height - 22.0f) * 0.5f;
     start_scalar_spring(L"IdleY", idle_y, core::SELAT05_MOTION.auxiliary, slow_motion, immediate);
 
-    const auto cov_g = (expanded && state.active_tab == core::PanelTab::Music && state.media.has_value())
+    const auto cov_g = show_music_hero
         ? g
         : core::compute_geometry(state.config.shape, core::VisualState::CompactMusic, state.config.scale, work_area, dpi_scale);
     start_scalar_spring(L"CoverX", cov_g.cover_x, w_tune, slow_motion, immediate);
@@ -1202,16 +1474,18 @@ uint64_t IslandCompositor::ApplyState(
     start_scalar_spring(L"CoverSize", cov_g.cover_size, h_tune, slow_motion, immediate);
     start_scalar_spring(L"CoverRadius", cov_g.cover_radius, {0.86f, 50}, slow_motion, immediate);
 
-    // Persistent connected waveform position: Compact right pill <-> Expanded song row right (clear of '>' arrow)
-    const float f = core::scale_factor(state.config.scale);
-    const float wave_x = (expanded && state.active_tab == core::PanelTab::Music && state.media.has_value())
-        ? (g.session_next_hit.x - 32.0f * f)
+    const float wave_x = (expanded && !state.mode_grid_open && state.active_mode == core::PanelMode::Music && state.media.has_value())
+        ? g.music_wave_x
         : cov_g.compact_wave_x;
-    const float wave_y = (expanded && state.active_tab == core::PanelTab::Music && state.media.has_value())
-        ? (g.cover_y + 15.0f * f)
+    const float wave_y = (expanded && !state.mode_grid_open && state.active_mode == core::PanelMode::Music && state.media.has_value())
+        ? g.music_wave_y
         : (cov_g.local_body.y + cov_g.local_body.height * 0.5f - 7.0f);
+    const float wave_sc = (expanded && !state.mode_grid_open && state.active_mode == core::PanelMode::Music && state.media.has_value())
+        ? g.music_wave_scale
+        : 1.0f;
     start_scalar_spring(L"WaveX", wave_x, w_tune, slow_motion, immediate);
     start_scalar_spring(L"WaveY", wave_y, h_tune, slow_motion, immediate);
+    start_scalar_spring(L"WaveScale", wave_sc, core::SELAT05_MOTION.tab_resize, slow_motion, immediate);
 
     const float root_op = hidden ? 0.0f : 1.0f;
     const float idle_op = (idle && !hidden) ? 1.0f : 0.0f;
@@ -1223,7 +1497,7 @@ uint64_t IslandCompositor::ApplyState(
 
     const int mul = slow_motion ? 4 : 1;
     expanded_group_.CenterPoint({g.local_body.x + g.local_body.width * 0.5f, g.local_body.y + 20.0f, 0.0f});
-    tabs_layer_.CenterPoint({g.local_body.x + g.local_body.width * 0.5f, g.tab_music.center_y(), 0.0f});
+    header_layer_.CenterPoint({g.local_body.x + g.local_body.width * 0.5f, g.header_mode_hit.center_y(), 0.0f});
     meta_layer_.CenterPoint({g.cover_x + 90.0f, g.cover_y + 24.0f, 0.0f});
     controls_layer_.CenterPoint({g.local_body.x + g.local_body.width * 0.5f, g.play_hit.center_y(), 0.0f});
 
@@ -1238,9 +1512,7 @@ uint64_t IslandCompositor::ApplyState(
         wave_group_.Opacity(hero_op);
         hud_group_.Opacity(hud_op);
         expanded_group_.Opacity(exp_op);
-        tabs_layer_.Opacity(exp_op);
-        tabs_layer_.Offset({0.0f, 0.0f, 0.0f});
-        tabs_layer_.Scale(float3{1.0f, 1.0f, 1.0f});
+        header_layer_.Opacity(exp_op);
         meta_layer_.Opacity(hero_op);
         meta_layer_.Offset({0.0f, 0.0f, 0.0f});
         meta_layer_.Scale(float3{1.0f, 1.0f, 1.0f});
@@ -1278,9 +1550,7 @@ uint64_t IslandCompositor::ApplyState(
 
         if (expanded) {
             expanded_group_.Opacity(1.0f);
-
-            if (!tab_only_switch) {
-                // Compact title glides gracefully outward as it crossfades into expanded metadata
+            if (!shell_only_resize) {
                 animate_op(title_compact_, 0.0f, 0, 95, ease_out);
                 if (state.media.has_value()) {
                     animate_vec3(title_compact_, L"Offset",
@@ -1289,16 +1559,11 @@ uint64_t IslandCompositor::ApplyState(
                         0, 130, ease_out, false);
                 }
 
-                // Keep current offsets on interrupted closes. The shell already clips the content.
-                animate_op(tabs_layer_, 1.0f, 0, 145, ease_out);
-                animate_vec3(tabs_layer_, L"Offset", float3{}, float3{0.0f, 0.0f, 0.0f}, 0, 145, ease_out, false);
-                animate_vec3(tabs_layer_, L"Scale", float3{}, float3{1.0f, 1.0f, 1.0f}, 0, 145, ease_out, false);
-
+                animate_op(header_layer_, 1.0f, 0, 145, ease_out);
                 animate_op(meta_layer_, hero_op, 12, 145, ease_out);
                 animate_vec3(meta_layer_, L"Offset", float3{}, float3{0.0f, 0.0f, 0.0f}, 12, 155, ease_out, false);
                 animate_vec3(meta_layer_, L"Scale", float3{}, float3{1.0f, 1.0f, 1.0f}, 12, 155, ease_out, false);
 
-                // The height gate handles clearance. Keep the local motion inside the panel.
                 animate_op(controls_layer_, hero_op, 24, 145, ease_out);
                 animate_vec3(controls_layer_, L"Offset", float3{}, float3{0.0f, 0.0f, 0.0f}, 24, 155, ease_out, false);
                 animate_vec3(controls_layer_, L"Scale", float3{}, float3{1.0f, 1.0f, 1.0f}, 24, 155, ease_out, false);
@@ -1307,7 +1572,6 @@ uint64_t IslandCompositor::ApplyState(
                 animate_op(controls_layer_, hero_op, 0, 150, ease_out);
             }
         } else {
-            // Reverse cascade tuck: dim controls & text cleanly while preserving artwork until compact
             reset_hover_visuals();
 
             animate_op(controls_layer_, 0.0f, 0, 85, ease_in);
@@ -1317,14 +1581,13 @@ uint64_t IslandCompositor::ApplyState(
             animate_op(meta_layer_, 0.0f, 10, 95, ease_in);
             animate_vec3(meta_layer_, L"Offset", float3{}, float3{-10.0f, -12.0f, 0.0f}, 10, 105, ease_in, false);
 
-            animate_op(tabs_layer_, 0.0f, 10, 90, ease_in);
-            animate_vec3(tabs_layer_, L"Offset", float3{}, float3{0.0f, -6.0f, 0.0f}, 10, 95, ease_in, false);
+            animate_op(header_layer_, 0.0f, 10, 90, ease_in);
+            animate_op(grid_layer_, 0.0f, 0, 90, ease_in);
 
             animate_op(title_compact_, compact_op, 90, 140, ease_out);
             if (compact && playing) {
                 const float sx = std::round(cov_g.title_x * dpi_scale) / dpi_scale;
                 const float sy = std::round(cov_g.title_y * dpi_scale) / dpi_scale;
-                // use_from=false preserves current mid-flight Offset on fast reversals
                 animate_vec3(title_compact_, L"Offset", float3{}, float3{sx, sy, 0.0f}, 85, 145, ease_out, false);
             }
         }
@@ -1338,10 +1601,12 @@ uint64_t IslandCompositor::ApplyState(
     last_visual_ = state.visual_state;
     last_shape_ = state.config.shape;
     last_scale_ = state.config.scale;
-    last_tab_ = state.active_tab;
+    last_mode_ = state.active_mode;
+    last_grid_open_ = state.mode_grid_open;
     last_playing_ = playing;
     last_reduced_motion_ = reduced;
     last_slow_motion_ = state.config.slow_motion;
+    last_music_vol_open_ = state.music_volume_open;
     ++commits_;
     return gen;
 }
@@ -1370,6 +1635,22 @@ void IslandCompositor::SetHoveredZone(core::HitZone zone, bool force) {
         spring_scale(pill, active ? 1.0f : 0.88f);
     };
 
+    fade_pill(header_mode_hover_bg_, zone == core::HitZone::HeaderMode);
+    fade_pill(header_pin_hover_bg_, zone == core::HitZone::HeaderPin);
+    fade_pill(header_settings_hover_bg_, zone == core::HitZone::HeaderSettings);
+    spring_scale(header_pin_visual_, (zone == core::HitZone::HeaderPin) ? 1.06f : 1.0f);
+    spring_scale(header_settings_visual_, (zone == core::HitZone::HeaderSettings) ? 1.06f : 1.0f);
+
+    const int g_idx = core::grid_cell_index(zone);
+    for (int i = 0; i < static_cast<int>(core::MODE_COUNT); ++i) {
+        const bool active = (g_idx == i);
+        auto fa = compositor_.CreateScalarKeyFrameAnimation();
+        fa.InsertKeyFrame(1.0f, active ? 1.0f : 0.0f);
+        fa.Duration(std::chrono::milliseconds(95));
+        grid_hover_bgs_[i].StartAnimation(L"Opacity", fa);
+        spring_scale(grid_tile_visuals_[i], active ? 1.03f : 1.0f);
+    }
+
     fade_pill(lyric_hover_bg_, zone == core::HitZone::MusicLyric);
     fade_pill(prev_hover_bg_, zone == core::HitZone::Prev);
     fade_pill(play_hover_bg_, zone == core::HitZone::PlayPause);
@@ -1393,13 +1674,16 @@ void IslandCompositor::SetHoveredZone(core::HitZone zone, bool force) {
         s.Period(std::chrono::milliseconds(28));
         seek_track_.StartAnimation(L"Scale", s);
     }
-    {
-        auto fa = compositor_.CreateScalarKeyFrameAnimation();
-        fa.InsertKeyFrame(1.0f, over_seek ? 1.0f : 0.0f);
-        fa.Duration(std::chrono::milliseconds(100));
-        seek_thumb_.StartAnimation(L"Opacity", fa);
-        spring_scale(seek_thumb_, over_seek ? 1.0f : 0.25f);
+    ++commits_;
+}
+
+void IslandCompositor::SetKeyboardFocusZone(
+    core::HitZone zone, const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area) {
+    if (keyboard_focus_zone_ == zone) {
+        return;
     }
+    keyboard_focus_zone_ = zone;
+    sync_focus_ring(state, dpi_scale, work_area);
     ++commits_;
 }
 
@@ -1408,44 +1692,61 @@ void IslandCompositor::BounceZone(core::HitZone zone, bool pressed_down) {
 
     SpriteVisual target{nullptr};
     float rest = 1.0f;
-    switch (zone) {
-        case core::HitZone::Prev:
-            target = prev_visual_;
-            rest = (hovered_zone_ == core::HitZone::Prev) ? 1.06f : 1.0f;
-            break;
-        case core::HitZone::PlayPause:
-            target = play_visual_;
-            rest = (hovered_zone_ == core::HitZone::PlayPause) ? 1.06f : 1.0f;
-            break;
-        case core::HitZone::Next:
-            target = next_visual_;
-            rest = (hovered_zone_ == core::HitZone::Next) ? 1.06f : 1.0f;
-            break;
-        case core::HitZone::TabMusic: target = tab_visuals_[0]; break;
-        case core::HitZone::TabTime: target = tab_visuals_[1]; break;
-        case core::HitZone::TabDevice: target = tab_visuals_[2]; break;
-        case core::HitZone::DeviceMute:
-            target = (hovered_zone_ == core::HitZone::DeviceMute) ? music_vol_mute_btn_ : device_mute_btn_;
-            rest = 1.06f;
-            break;
-        case core::HitZone::MusicLyric:
-            target = lyric_btn_visual_;
-            rest = (hovered_zone_ == core::HitZone::MusicLyric) ? 1.06f : 1.0f;
-            break;
-        case core::HitZone::MusicVolume:
-            target = music_vol_btn_visual_;
-            rest = (hovered_zone_ == core::HitZone::MusicVolume) ? 1.06f : 1.0f;
-            break;
-        case core::HitZone::SessionPrev:
-            target = session_prev_visual_;
-            rest = (hovered_zone_ == core::HitZone::SessionPrev) ? 1.12f : 1.0f;
-            break;
-        case core::HitZone::SessionNext:
-        case core::HitZone::SessionCycle:
-            target = session_next_visual_;
-            rest = (hovered_zone_ == core::HitZone::SessionNext) ? 1.12f : 1.0f;
-            break;
-        default: return;
+    if (core::is_grid_cell_zone(zone)) {
+        const int idx = core::grid_cell_index(zone);
+        if (idx >= 0 && idx < static_cast<int>(core::MODE_COUNT)) {
+            target = grid_tile_visuals_[idx];
+            rest = (hovered_zone_ == zone) ? 1.03f : 1.0f;
+        }
+    } else {
+        switch (zone) {
+            case core::HitZone::HeaderMode:
+                target = header_mode_visual_;
+                rest = 1.0f;
+                break;
+            case core::HitZone::HeaderPin:
+                target = header_pin_visual_;
+                rest = (hovered_zone_ == core::HitZone::HeaderPin) ? 1.06f : 1.0f;
+                break;
+            case core::HitZone::HeaderSettings:
+                target = header_settings_visual_;
+                rest = (hovered_zone_ == core::HitZone::HeaderSettings) ? 1.06f : 1.0f;
+                break;
+            case core::HitZone::Prev:
+                target = prev_visual_;
+                rest = (hovered_zone_ == core::HitZone::Prev) ? 1.06f : 1.0f;
+                break;
+            case core::HitZone::PlayPause:
+                target = play_visual_;
+                rest = (hovered_zone_ == core::HitZone::PlayPause) ? 1.06f : 1.0f;
+                break;
+            case core::HitZone::Next:
+                target = next_visual_;
+                rest = (hovered_zone_ == core::HitZone::Next) ? 1.06f : 1.0f;
+                break;
+            case core::HitZone::DeviceMute:
+                target = (hovered_zone_ == core::HitZone::DeviceMute) ? music_vol_mute_btn_ : device_mute_btn_;
+                rest = 1.06f;
+                break;
+            case core::HitZone::MusicLyric:
+                target = lyric_btn_visual_;
+                rest = (hovered_zone_ == core::HitZone::MusicLyric) ? 1.06f : 1.0f;
+                break;
+            case core::HitZone::MusicVolume:
+                target = music_vol_btn_visual_;
+                rest = (hovered_zone_ == core::HitZone::MusicVolume) ? 1.06f : 1.0f;
+                break;
+            case core::HitZone::SessionPrev:
+                target = session_prev_visual_;
+                rest = (hovered_zone_ == core::HitZone::SessionPrev) ? 1.12f : 1.0f;
+                break;
+            case core::HitZone::SessionNext:
+            case core::HitZone::SessionCycle:
+                target = session_next_visual_;
+                rest = (hovered_zone_ == core::HitZone::SessionNext) ? 1.12f : 1.0f;
+                break;
+            default: return;
+        }
     }
     if (!target) return;
 
@@ -1453,7 +1754,7 @@ void IslandCompositor::BounceZone(core::HitZone zone, bool pressed_down) {
     auto anim = compositor_.CreateVector3KeyFrameAnimation();
     const float end_s = pressed_down ? 0.96f : rest;
     anim.InsertKeyFrame(1.0f, float3{end_s, end_s, 1.0f}, ease);
-    anim.Duration(std::chrono::milliseconds(90)); // DESIGN_SYSTEM.md: 90ms press feedback, 96% icon scale
+    anim.Duration(std::chrono::milliseconds(90));
     target.StartAnimation(L"Scale", anim);
     ++commits_;
 }

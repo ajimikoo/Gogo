@@ -66,7 +66,9 @@ struct AppController {
     int pending_track_dir = 0;
     uint64_t expected_collapse_gen = 0;
     uint64_t suppress_dev_hud_until_ms = 0;
+    uint64_t last_wheel_mode_ms = 0;
     uint64_t msg_wakeups = 0;
+    core::HitZone keyboard_focus_zone = core::HitZone::Outside;
     std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
 
     explicit AppController(core::AppState initial_state)
@@ -86,12 +88,15 @@ struct AppController {
         const auto& st = sm.state();
         const bool lyrics_open =
             (st.visual_state == core::VisualState::Expanded) &&
-            (st.active_tab == core::PanelTab::Music) &&
+            (st.active_mode == core::PanelMode::Music) &&
             st.config.lyrics_enabled &&
             st.media.has_value();
+        const bool multi_sess = (core::count_controllable_sessions(st.sessions) > 1);
+        const auto modes = core::available_modes();
         return core::compute_geometry(
             st.config.shape, st.visual_state, st.config.scale, mon.work_area, mon.dpi_scale,
-            lyrics_open, st.active_tab, st.media.has_value());
+            lyrics_open, st.active_tab, st.media.has_value(), st.mode_grid_open,
+            multi_sess, static_cast<int>(modes.size()));
     }
 
     core::OverlayGeometry current_visible_geom() const {
@@ -104,8 +109,9 @@ struct AppController {
         const auto visible_g = motion.live_contour_geometry(target_g, t);
         const bool clickable = motion.controls_clickable(target_g, t, st.panel_open);
         return core::hit_test_local_dip(
-            target_g, lx, ly, st.active_tab, st.sessions.size() > 1, st.music_volume_open,
-            &visible_g, clickable);
+            target_g, lx, ly, st.active_tab, core::count_controllable_sessions(st.sessions) > 1,
+            st.music_volume_open, &visible_g, clickable, st.mode_grid_open,
+            static_cast<int>(core::available_modes().size()), st.media.has_value());
     }
 
     void update_hotkey();

@@ -19,6 +19,7 @@ public:
 
 private:
     VisualState resolve_visual_state() const;
+    void apply_mode_selection(PanelMode mode, AppEffects& fx, uint64_t now_ms, bool from_grid);
     void sync_visual_and_effects(VisualState prev, AppEffects& effects, uint64_t now_ms);
     void sync_projected_position(uint64_t now_ms);
     void refresh_lyrics_for_track(AppEffects& effects, uint64_t now_ms);

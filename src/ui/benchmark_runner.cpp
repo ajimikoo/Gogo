@@ -414,13 +414,15 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
     snap_now("film_expand_370ms");
     capture("cpp_notch_expanded_lightbg");
 
-    // Multi-session < > arrows + Lyrics ON + Inline Music Volume row
+    // Multi-session < > arrows + Lyrics ON + Inline Music Volume row + Mode Grid
     {
         core::MediaTrack sim = ctrl.sm.state().playlist[0];
         sim.playing = true;
+        sim.session_id = L"spotify.exe";
+        sim.source_app = L"Spotify";
         std::vector<core::MediaSessionInfo> two_sessions = {
-            {L"spotify.exe", L"Spotify", sim.title, sim.artist, true},
-            {L"youtube.exe", L"YouTube", L"Video", L"Creator", false},
+            {L"spotify.exe", L"Spotify", sim.title, sim.artist, true, true},
+            {L"youtube.exe", L"YouTube", L"Video", L"Creator", false, true},
         };
         ctrl.dispatch(core::AppEvent{
             .type = core::EventType::RealMediaUpdated,
@@ -439,9 +441,19 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
         ctrl.dispatch(core::AppEvent{.type = core::EventType::RealDeviceUpdated, .device = mdev});
         ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleMusicVolumeClicked});
         capture("cpp_notch_music_volume");
-
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleLyricsClicked});
         ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleMusicVolumeClicked});
+
+        // Grid preserving 568 wide width
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+        capture("cpp_notch_mode_grid_wide");
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+
+        // Grid preserving 480 width
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleLyricsClicked});
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+        capture("cpp_notch_mode_grid");
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+
         ctrl.dispatch(core::AppEvent{.type = core::EventType::RealMediaUpdated});
         if (!ctrl.sm.state().media.has_value()) {
             ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleSimulatedMedia});
@@ -457,13 +469,10 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
     snap_now("film_reverse_reopen_90ms");
     capture("cpp_notch_reopened");
 
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = core::PanelTab::Time});
-    capture("cpp_notch_time_tab");
-
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = core::PanelTab::Device});
+    ctrl.dispatch(core::AppEvent{.type = core::EventType::SelectMode, .mode = core::PanelMode::Device});
     capture("cpp_notch_device_tab");
 
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = core::PanelTab::Music});
+    ctrl.dispatch(core::AppEvent{.type = core::EventType::SelectMode, .mode = core::PanelMode::Music});
     set_hover(false);
 
     core::DeviceStatus hud_dev = ctrl.sm.state().device;

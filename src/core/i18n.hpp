@@ -8,6 +8,13 @@ struct UiStrings {
     const wchar_t* tab_music;
     const wchar_t* tab_time;
     const wchar_t* tab_device;
+    const wchar_t* all_modes_title;
+    const wchar_t* mode_names[8];
+    const wchar_t* mode_no_media_short;
+    const wchar_t* mode_audio_short;
+    const wchar_t* header_pin;
+    const wchar_t* header_unpin;
+    const wchar_t* header_settings;
     const wchar_t* no_media_prompt;
     const wchar_t* simulated_badge;
     const wchar_t* time_placeholder_title;
@@ -49,6 +56,13 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Musik",
         L"Waktu",
         L"Perangkat",
+        L"Semua mode",
+        {L"Musik", L"Fokus", L"Hari Ini", L"Baki", L"Pesan", L"Cuaca", L"Perangkat", L"Sistem"},
+        L"Siap",
+        L"Audio",
+        L"Sematkan",
+        L"Lepas sematan",
+        L"Pengaturan",
         L"Putar musik dari aplikasi favoritmu",
         L"Simulasi lokal",
         L"Timer & Stopwatch · M3",
@@ -88,6 +102,13 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Music",
         L"Time",
         L"Device",
+        L"All modes",
+        {L"Music", L"Focus", L"Today", L"Shelf", L"Messages", L"Weather", L"Device", L"System"},
+        L"Ready",
+        L"Audio",
+        L"Pin",
+        L"Unpin",
+        L"Settings",
         L"Play music in your favorite app",
         L"Local simulation",
         L"Timer & Stopwatch · M3",

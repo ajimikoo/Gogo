@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 namespace gogo::platform {
@@ -234,9 +235,11 @@ struct GsmtcBridge::Impl {
 
     struct SessionEntry {
         std::wstring id;
+        std::wstring aumid;
         GlobalSystemMediaTransportControlsSession session{nullptr};
     };
     std::vector<SessionEntry> session_entries;
+    std::unordered_map<std::wstring, int> aumid_seq_;
 
     void unhook_active_session() {
         if (active_session) {
@@ -392,30 +395,59 @@ void GsmtcBridge::worker_loop() {
 
         try {
             auto sessions_view = impl_->manager.GetSessions();
+            const auto prev_entries = std::move(impl_->session_entries);
             impl_->session_entries.clear();
             std::vector<core::MediaSessionInfo> info_list;
 
-            std::vector<std::wstring> raw_ids;
+            auto uid_in_use = [&](const std::wstring& candidate) {
+                for (const auto& e : impl_->session_entries) {
+                    if (e.id == candidate) return true;
+                }
+                return false;
+            };
+
             const uint32_t count = sessions_view.Size();
             for (uint32_t i = 0; i < count; ++i) {
                 auto s = sessions_view.GetAt(i);
                 std::wstring aumid{s.SourceAppUserModelId()};
-                int dup_count = 0;
-                for (const auto& prev : raw_ids) {
-                    if (prev == aumid) ++dup_count;
+                auto pb = s.GetPlaybackInfo();
+                const auto status = pb.PlaybackStatus();
+                if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed) {
+                    continue;
                 }
-                raw_ids.push_back(aumid);
-                std::wstring uid = (dup_count == 0) ? aumid : (aumid + L"#" + std::to_wstring(dup_count + 1));
+                const auto ctrls = pb.Controls();
+                const bool controllable = ctrls.IsPlayPauseToggleEnabled() ||
+                    ctrls.IsPlayEnabled() || ctrls.IsPauseEnabled() ||
+                    ctrls.IsNextEnabled() || ctrls.IsPreviousEnabled() ||
+                    ctrls.IsPlaybackPositionEnabled();
+                if (!controllable) {
+                    continue;
+                }
 
-                impl_->session_entries.push_back(Impl::SessionEntry{uid, s});
+                // Preserve stable session ID across refreshes for the same COM session object
+                // so closing session #1 from the same app does not rename session #2.
+                std::wstring uid;
+                for (const auto& prev : prev_entries) {
+                    if (prev.session == s && prev.aumid == aumid && !uid_in_use(prev.id)) {
+                        uid = prev.id;
+                        break;
+                    }
+                }
+                if (uid.empty()) {
+                    int& seq = impl_->aumid_seq_[aumid];
+                    do {
+                        ++seq;
+                        uid = (seq == 1) ? aumid : (aumid + L"#" + std::to_wstring(seq));
+                    } while (uid_in_use(uid));
+                }
+
+                impl_->session_entries.push_back(Impl::SessionEntry{uid, aumid, s});
 
                 core::MediaSessionInfo mi{};
                 mi.id = uid;
                 mi.app_name = friendly_app_name(aumid);
-                try {
-                    auto pb = s.GetPlaybackInfo();
-                    mi.playing = (pb.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-                } catch (...) {}
+                mi.playing = (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+                mi.controllable = controllable;
                 info_list.push_back(std::move(mi));
             }
 
@@ -438,13 +470,20 @@ void GsmtcBridge::worker_loop() {
                 }
             }
 
+            if (!chosen && pref.has_value()) {
+                // Preferred session disappeared: clear stale preferred_session_id_ and cached artwork
+                std::lock_guard<std::mutex> lk(mu_);
+                if (preferred_session_id_ == pref) {
+                    preferred_session_id_.reset();
+                }
+            }
+
             if (!chosen) {
                 try {
                     auto sys_cur = impl_->manager.GetCurrentSession();
                     if (sys_cur) {
-                        std::wstring cur_aumid{sys_cur.SourceAppUserModelId()};
                         for (const auto& e : impl_->session_entries) {
-                            if (e.session == sys_cur || e.id == cur_aumid) {
+                            if (e.session == sys_cur) {
                                 chosen = e.session;
                                 chosen_id = e.id;
                                 break;
@@ -531,7 +570,7 @@ void GsmtcBridge::worker_loop() {
             track.can_seek = ctrls.IsPlaybackPositionEnabled() && (track.duration_sec > 0);
 
             const bool dirty_props = props_dirty_.exchange(false);
-            const std::wstring cache_key = chosen_id + L"|" + track.title + L"|" + track.artist;
+            const std::wstring cache_key = core::make_track_key(chosen_id, track.title, track.artist);
             const bool track_key_changed = (cache_key != impl_->cached_key);
             if (track_key_changed) {
                 if (!impl_->cached_key.empty() && impl_->cached_thumb_hash != 0) {

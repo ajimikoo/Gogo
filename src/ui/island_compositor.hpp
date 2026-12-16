@@ -31,6 +31,7 @@ public:
         core::ShellStart start = {});
 
     void SetHoveredZone(core::HitZone zone, bool force = false);
+    void SetKeyboardFocusZone(core::HitZone zone, const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area);
     void BounceZone(core::HitZone zone, bool pressed_down = false);
     void ScrubPlaybackLive(const core::AppState& state, float dpi_scale, bool update_text);
     uint64_t commit_count() const { return commits_; }
@@ -41,10 +42,15 @@ private:
     void build_visual_tree(const core::AppState& state);
     void bind_expressions();
     void sync_static_chrome_brushes(const core::AppState& state);
+    void sync_header_brushes_and_positions(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area);
+    void sync_grid_brushes_and_positions(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area);
     void sync_media_brushes_and_positions(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area);
-    void sync_device_and_hud_brushes(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area);
-    void sync_tab_visuals(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area, bool animate_pill);
+    void sync_device_and_hud_brushes(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area, bool animate_row_swap);
+    void sync_seek_or_volume_row(const core::AppState& state, bool animate_row_swap);
+    void sync_content_visibility(const core::AppState& state, const core::AppEffects& effects, float dpi_scale, const core::WorkAreaDip& work_area);
     void sync_playback_progress(const core::AppState& state, float dpi_scale, bool update_text_surface);
+    void sync_session_arrows_visibility(const core::AppState& state, bool animate);
+    void sync_focus_ring(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area);
     void set_wave_animation(bool playing, bool compact_visible, bool reduced_motion, bool trigger_pulse);
     void reset_hover_visuals();
     void stop_all_animations();
@@ -106,20 +112,38 @@ private:
     winrt::Windows::UI::Composition::ContainerVisual wave_group_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual wave_bars_[5]{nullptr, nullptr, nullptr, nullptr, nullptr};
 
-    // Expanded staggered layers
     winrt::Windows::UI::Composition::ContainerVisual expanded_group_{nullptr};
 
-    winrt::Windows::UI::Composition::ContainerVisual tabs_layer_{nullptr};
-    winrt::Windows::UI::Composition::ContainerVisual tabs_row_{nullptr};
-    winrt::Windows::UI::Composition::ShapeVisual active_tab_pill_{nullptr};
-    winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry active_tab_geom_{nullptr};
-    winrt::Windows::UI::Composition::CompositionSpriteShape active_tab_shape_{nullptr};
-    winrt::Windows::UI::Composition::SpriteVisual tab_visuals_[3]{nullptr, nullptr, nullptr};
+    // Selat 05 Stable Header
+    winrt::Windows::UI::Composition::ContainerVisual header_layer_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual header_mode_hover_bg_{nullptr};
+    winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry header_mode_hover_geom_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual header_mode_visual_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual header_eyes_visual_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual header_clock_visual_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual header_pin_hover_bg_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual header_pin_visual_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual header_settings_hover_bg_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual header_settings_visual_{nullptr};
 
+    // Selat 05 4x2 Mode Grid
+    winrt::Windows::UI::Composition::ContainerVisual grid_layer_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual grid_hover_bgs_[core::MODE_COUNT]{
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry grid_hover_geoms_[core::MODE_COUNT]{
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual grid_tile_visuals_[core::MODE_COUNT]{
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+
+    // Music Mode
     winrt::Windows::UI::Composition::ContainerVisual music_tab_container_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual music_glow_visual_{nullptr};
     winrt::Windows::UI::Composition::ContainerVisual meta_layer_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual app_badge_visual_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual title_expanded_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual artist_visual_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual lyric_divider_visual_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual lyric_line_visual_{nullptr};
 
     winrt::Windows::UI::Composition::ContainerVisual controls_layer_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual seek_track_{nullptr};
@@ -138,7 +162,6 @@ private:
     winrt::Windows::UI::Composition::SpriteVisual session_prev_visual_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual session_next_visual_{nullptr};
 
-    winrt::Windows::UI::Composition::SpriteVisual lyric_line_visual_{nullptr};
     winrt::Windows::UI::Composition::ShapeVisual lyric_hover_bg_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual lyric_btn_visual_{nullptr};
     winrt::Windows::UI::Composition::ShapeVisual music_vol_hover_bg_{nullptr};
@@ -152,7 +175,6 @@ private:
     winrt::Windows::UI::Composition::SpriteVisual music_vol_pct_visual_{nullptr};
 
     winrt::Windows::UI::Composition::SpriteVisual no_media_prompt_{nullptr};
-    winrt::Windows::UI::Composition::SpriteVisual placeholder_time_{nullptr};
 
     winrt::Windows::UI::Composition::ContainerVisual device_layer_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual device_mute_btn_{nullptr};
@@ -160,6 +182,10 @@ private:
     winrt::Windows::UI::Composition::SpriteVisual device_vol_fill_{nullptr};
     winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry device_vol_clip_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual device_info_visual_{nullptr};
+
+    // Keyboard focus indicator ring
+    winrt::Windows::UI::Composition::ShapeVisual focus_ring_visual_{nullptr};
+    winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry focus_ring_geom_{nullptr};
 
     winrt::Windows::UI::Composition::ContainerVisual hud_group_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual hud_icon_{nullptr};
@@ -175,13 +201,16 @@ private:
     float seek_ratio_ = 0.0f;
     bool wave_running_ = false;
     core::HitZone hovered_zone_ = core::HitZone::Outside;
+    core::HitZone keyboard_focus_zone_ = core::HitZone::Outside;
     core::VisualState last_visual_ = core::VisualState::Idle;
     core::OverlayShape last_shape_ = core::OverlayShape::Notch;
     core::PanelScale last_scale_ = core::PanelScale::Standard;
-    core::PanelTab last_tab_ = core::PanelTab::Music;
+    core::PanelMode last_mode_ = core::PanelMode::Music;
+    bool last_grid_open_ = false;
     bool last_playing_ = false;
     bool last_reduced_motion_ = false;
     bool last_slow_motion_ = false;
+    bool last_music_vol_open_ = false;
 };
 
 } // namespace gogo::ui

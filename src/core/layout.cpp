@@ -44,17 +44,22 @@ StateMetricsDip base_metrics_dip(
     OverlayShape shape,
     VisualState state,
     PanelScale scale,
-    bool /*lyrics_open*/,
+    bool lyrics_open,
     PanelTab active_tab,
-    bool has_media) {
+    bool has_media,
+    bool mode_grid_open) {
     if (state == VisualState::Hidden) {
         return StateMetricsDip{};
     }
     const float f = scale_factor(scale);
     if (state == VisualState::Expanded) {
-        const auto variant = (active_tab == PanelTab::Music && has_media)
-            ? PanelLayoutVariant::Music
-            : PanelLayoutVariant::General;
+        const bool is_wide = (active_tab == PanelTab::Music && has_media && lyrics_open);
+        PanelLayoutVariant variant = PanelLayoutVariant::General;
+        if (mode_grid_open) {
+            variant = is_wide ? PanelLayoutVariant::GridWide : PanelLayoutVariant::Grid;
+        } else if (active_tab == PanelTab::Music && has_media) {
+            variant = lyrics_open ? PanelLayoutVariant::MusicWideLyrics : PanelLayoutVariant::Music;
+        }
         return expanded_metrics_dip(shape, variant, scale);
     }
 
@@ -96,11 +101,9 @@ StateMetricsDip base_metrics_dip(
 }
 
 RectDip max_surface_bounds_dip(OverlayShape /*shape*/, PanelScale scale, WorkAreaDip work_area) {
-    // Shape-independent max bounds reserve up to S02 GridWide (568x244) + shoulders + overshoot headroom
-    // while preserving an invariant horizontal center across all states and shapes.
     const auto wide_notch = expanded_metrics_dip(OverlayShape::Notch, PanelLayoutVariant::GridWide, scale);
     const auto wide_caps = expanded_metrics_dip(OverlayShape::Capsule, PanelLayoutVariant::GridWide, scale);
-    const float pad = 28.0f; // Extra headroom for <=2% spring overshoot & soft shadow
+    const float pad = 28.0f;
     const float max_w = std::max(wide_notch.width + wide_notch.shoulder * 2.0f, wide_caps.width);
     const float max_h = std::max(wide_notch.height + wide_notch.top_gap, wide_caps.height + wide_caps.top_gap);
     const float total_w = std::min(
@@ -132,11 +135,16 @@ OverlayGeometry compute_geometry(
     float dpi_scale,
     bool lyrics_open,
     PanelTab active_tab,
-    bool has_media) {
+    bool has_media,
+    bool mode_grid_open,
+    bool has_multi_sessions,
+    int visible_grid_count) {
     OverlayGeometry g{};
     g.shape = shape;
     g.state = state;
     g.dpi_scale = dpi_scale;
+    g.mode_grid_open = mode_grid_open;
+    g.has_multi_sessions = has_multi_sessions;
     g.surface_dip = max_surface_bounds_dip(shape, scale, work_area);
     g.surface_px = dip_to_px_rect(g.surface_dip, dpi_scale);
 
@@ -146,7 +154,7 @@ OverlayGeometry compute_geometry(
     }
 
     g.visible = true;
-    const auto m = base_metrics_dip(shape, state, scale, lyrics_open, active_tab, has_media);
+    const auto m = base_metrics_dip(shape, state, scale, lyrics_open, active_tab, has_media, mode_grid_open);
     g.metrics = m;
 
     const float max_body_w = std::max(96.0f, work_area.width - SCREEN_MARGIN_DIP * 2.0f - m.shoulder * 2.0f);
@@ -179,7 +187,6 @@ OverlayGeometry compute_geometry(
         const float inset = (capsule ? 10.0f : 9.0f) * f;
         g.cover_radius = (capsule ? 9.0f : 6.0f) * f;
         g.cover_x = lx + inset;
-        // The drawn bars are fixed-size DIPs even when the panel is scaled.
         g.compact_wave_x = lx + body_w - inset - WAVE_WIDTH_DIP;
         g.cover_y = ly + (body_h - g.cover_size) * 0.5f;
 
@@ -190,97 +197,43 @@ OverlayGeometry compute_geometry(
     }
 
     if (state == VisualState::Expanded) {
-        // Slim centered segmented switcher with >= 32 DIP minimum click targets on all scales
-        const float tab_gap = 6.0f * f;
-        const float tab_y = ly + 10.0f * f;
-        const float tab_h = std::max(MIN_BUTTON_TARGET_DIP, 32.0f * f);
-        const float tab_w = std::min(88.0f * f, std::max(60.0f * f, (body_w - 64.0f * f - tab_gap * 2.0f) / 3.0f));
-        const float tabs_total_w = tab_w * 3.0f + tab_gap * 2.0f;
-        const float tabs_x0 = g.local_body.center_x() - tabs_total_w * 0.5f;
-
-        g.tab_music = RectDip{tabs_x0, tab_y, tab_w, tab_h};
-        g.tab_time = RectDip{g.tab_music.right() + tab_gap, tab_y, tab_w, tab_h};
-        g.tab_device = RectDip{g.tab_time.right() + tab_gap, tab_y, tab_w, tab_h};
-
-        // Hero cover, title & symmetric session arrows (>= 32x32 DIP even at Small 0.9x)
-        const float sess_s = std::max(MIN_BUTTON_TARGET_DIP, 34.0f * f);
-        g.cover_size = 56.0f * f;
-        g.cover_radius = 12.0f * f;
-        g.cover_y = g.tab_music.bottom() + 8.0f * f;
-        const float sess_y = g.cover_y + (g.cover_size - sess_s) * 0.5f;
-
-        g.session_prev_hit = RectDip{lx + 10.0f * f, sess_y, sess_s, sess_s};
-        g.session_next_hit = RectDip{lx + body_w - 10.0f * f - sess_s, sess_y, sess_s, sess_s};
-        g.cover_x = std::max(lx + 48.0f * f, g.session_prev_hit.right() + 6.0f);
-
-        g.title_x = g.cover_x + g.cover_size + 14.0f * f;
-        g.title_y = g.cover_y + 4.0f * f;
-        g.title_h = 22.0f * f;
-        g.title_w = std::max(60.0f, (g.session_next_hit.x - 46.0f * f) - g.title_x);
-
-        const float lyric_y = std::max(g.cover_y + g.cover_size, g.title_y + g.title_h + 20.0f * f) + 6.0f * f;
-        g.lyric_rect = RectDip{lx + 36.0f * f, lyric_y, std::max(80.0f, body_w - 72.0f * f), 20.0f * f};
-
-        // Bottom transport row (explicit >= 32x32 DIP hit rects at all scales, no overlap)
-        const float pp = std::max(MIN_BUTTON_TARGET_DIP, 38.0f * f);
-        const float side = std::max(MIN_BUTTON_TARGET_DIP, 34.0f * f);
-        const float btn_cy = ly + body_h - 14.0f * f - pp * 0.5f;
+        const float pad_h = std::min(23.0f * f, std::max(12.0f, body_w * 0.05f));
+        const float pad_top = 11.0f * f;
+        const float pad_bot = 17.0f * f;
         const float cx = g.local_body.center_x();
-        const float side_edge_pad = std::min(26.0f * f, std::max(14.0f, body_w * 0.055f));
-        const float max_tr_gap = std::max(8.0f, (body_w - side_edge_pad * 2.0f - side * 4.0f - pp - 16.0f) * 0.5f);
-        const float tr_gap = std::min(24.0f * f, max_tr_gap);
 
-        g.lyric_hit = RectDip{lx + side_edge_pad, btn_cy - side * 0.5f, side, side};
-        g.play_hit = RectDip{cx - pp * 0.5f, btn_cy - pp * 0.5f, pp, pp};
-        g.prev_hit = RectDip{g.play_hit.x - tr_gap - side, btn_cy - side * 0.5f, side, side};
-        g.next_hit = RectDip{g.play_hit.right() + tr_gap, btn_cy - side * 0.5f, side, side};
-        g.music_vol_hit = RectDip{lx + body_w - side_edge_pad - side, btn_cy - side * 0.5f, side, side};
-        g.session_hit = g.session_next_hit;
+        // Selat 05 Stable Header: Left mode opener, Center Laguna eyes, Right clock + Pin + Settings
+        const float hdr_cy = ly + pad_top + 15.5f * f;
+        const float hdr_h = std::max(MIN_BUTTON_TARGET_DIP, 32.0f * f);
+        const float hdr_y = hdr_cy - hdr_h * 0.5f;
+        const float mode_w = std::clamp(118.0f * f, 88.0f, body_w * 0.34f);
+        g.header_mode_hit = RectDip{lx + pad_h - 4.0f * f, hdr_y, mode_w, hdr_h};
 
-        // Seekbar / Inline volume row placed cleanly above bottom transport row with >= 32 DIP height
-        const float seek_bottom_limit = std::min(g.play_hit.y, g.prev_hit.y) - 4.0f * f;
-        const float seek_cy = seek_bottom_limit - MIN_BUTTON_TARGET_DIP * 0.5f;
-        const float side_time_pad = std::min(84.0f * f, std::max(64.0f, body_w * 0.175f));
-        const float track_w = std::max(60.0f, body_w - side_time_pad * 2.0f);
-        g.seek_track = RectDip{lx + side_time_pad, seek_cy - 2.0f * f, track_w, 4.0f * f};
-        g.seek_hit = RectDip{g.seek_track.x - 4.0f * f, seek_cy - MIN_BUTTON_TARGET_DIP * 0.5f, track_w + 8.0f * f, MIN_BUTTON_TARGET_DIP};
+        const float eyes_w = 24.0f * f;
+        g.header_eyes_rect = RectDip{cx - eyes_w * 0.5f, hdr_cy - 11.0f * f, eyes_w, 22.0f * f};
 
-        const float mv_mute_x = lx + std::min(38.0f * f, side_edge_pad + 8.0f);
-        g.music_vol_mute_hit = RectDip{mv_mute_x, seek_cy - side * 0.5f, side, side};
-        const float mv_tr_x = g.music_vol_mute_hit.right() + 10.0f * f;
-        const float mv_tr_right = lx + body_w - std::min(80.0f * f, side_edge_pad + 48.0f);
-        const float mv_tr_w = std::max(60.0f, mv_tr_right - mv_tr_x);
-        g.music_vol_track = RectDip{mv_tr_x, seek_cy - 3.0f * f, mv_tr_w, 6.0f * f};
-        g.music_vol_track_hit = RectDip{g.music_vol_track.x - 4.0f * f, seek_cy - MIN_BUTTON_TARGET_DIP * 0.5f, mv_tr_w + 8.0f * f, MIN_BUTTON_TARGET_DIP};
+        const float hdr_btn_w = std::max(MIN_BUTTON_TARGET_DIP, 32.0f * f);
+        const float hdr_gap = 4.0f * f;
+        g.header_settings_hit = RectDip{lx + body_w - pad_h + 4.0f * f - hdr_btn_w, hdr_y, hdr_btn_w, hdr_h};
+        g.header_pin_hit = RectDip{g.header_settings_hit.x - hdr_gap - hdr_btn_w, hdr_y, hdr_btn_w, hdr_h};
+        const float clk_w = 46.0f * f;
+        g.header_clock_rect = RectDip{g.header_pin_hit.x - 4.0f * f - clk_w, hdr_cy - 9.0f * f, clk_w, 18.0f * f};
 
-        // Device tab interactive targets (>= 32x32 DIP with clear separation)
-        const float card_x = lx + 23.0f * f;
-        const float card_y = g.tab_music.bottom() + 14.0f * f;
-        const float card_w = body_w - 46.0f * f;
-        g.device_mute_hit = RectDip{card_x, card_y + 10.0f * f, side, side};
-        const float dv_x = g.device_mute_hit.right() + 10.0f * f;
-        const float dv_w = std::max(60.0f, (card_x + card_w - 72.0f * f) - dv_x);
-        g.device_vol_track = RectDip{dv_x, g.device_mute_hit.center_y() - 3.0f * f, dv_w, 6.0f * f};
-        g.device_vol_hit = RectDip{dv_x - 4.0f * f, g.device_mute_hit.center_y() - MIN_BUTTON_TARGET_DIP * 0.5f, dv_w + 8.0f * f, MIN_BUTTON_TARGET_DIP};
+        // Keep legacy tab rects non-overlapping in case external callers inspect them
+        g.tab_music = g.header_mode_hit;
+        g.tab_time = g.header_pin_hit;
+        g.tab_device = g.header_settings_hit;
 
-        // Prepared Sprint 02 wide-music & 4x2 mode grid helper metrics
-        const auto wide_m = expanded_metrics_dip(shape, PanelLayoutVariant::MusicWideLyrics, scale);
-        const float w_left_edge = g.surface_dip.width * 0.5f - wide_m.width * 0.5f;
-        const float pad_h = 23.0f * f;
-        const float col_top = ly + 50.0f * f;
-        const float left_col_w = (wide_m.width - pad_h * 2.0f) * 0.50f;
-        g.wide_music_left_col = RectDip{w_left_edge + pad_h, col_top, left_col_w, 84.0f * f};
-        g.wide_music_right_col = RectDip{g.wide_music_left_col.right() + 18.0f * f, col_top, (w_left_edge + wide_m.width - pad_h) - (g.wide_music_left_col.right() + 18.0f * f), 84.0f * f};
-
-        const auto grid_m = expanded_metrics_dip(shape, PanelLayoutVariant::Grid, scale);
-        const float gx0 = g.surface_dip.width * 0.5f - grid_m.width * 0.5f + pad_h;
+        // 4 x 2 Navigation Grid (S05-03)
         const float gy0 = ly + 48.0f * f;
-        const float grid_w = grid_m.width - pad_h * 2.0f;
-        const float grid_h = 177.0f * f;
+        const float grid_w = std::max(160.0f, body_w - pad_h * 2.0f);
+        const float grid_h = std::max(96.0f, body_h - 48.0f * f - pad_bot);
         const float cell_gx = 6.0f * f;
         const float cell_gy = 4.0f * f;
         const float cell_w = (grid_w - cell_gx * 3.0f) * 0.25f;
         const float cell_h = (grid_h - cell_gy) * 0.5f;
+        const float gx0 = lx + pad_h;
+        (void)visible_grid_count;
         for (int i = 0; i < 8; ++i) {
             const int col = i % 4;
             const int row = i / 4;
@@ -291,6 +244,117 @@ OverlayGeometry compute_geometry(
                 cell_h,
             };
         }
+
+        // Music Expanded (480x232 single-column or 568x232 wide lyrics)
+        const float music_top = std::max(g.header_mode_hit.bottom() + 4.0f * f, ly + 50.0f * f);
+        g.cover_size = 78.0f * f;
+        g.cover_radius = 16.0f * f;
+        g.cover_y = music_top + 2.0f * f;
+
+        const float sess_w = std::max(MIN_BUTTON_TARGET_DIP, 32.0f * f);
+        const float sess_h = std::max(MIN_BUTTON_TARGET_DIP, 44.0f * f);
+        const float sess_y = g.cover_y + (g.cover_size - sess_h) * 0.5f;
+        if (has_multi_sessions) {
+            g.session_prev_hit = RectDip{lx + 6.0f * f, sess_y, sess_w, sess_h};
+            g.session_next_hit = RectDip{lx + body_w - 6.0f * f - sess_w, sess_y, sess_w, sess_h};
+            g.cover_x = std::max(lx + pad_h + 23.0f * f, g.session_prev_hit.right() + 6.0f * f);
+        } else {
+            g.session_prev_hit = RectDip{};
+            g.session_next_hit = RectDip{};
+            g.cover_x = lx + pad_h;
+        }
+        const float badge_s = 23.0f * f;
+        g.badge_rect = RectDip{
+            g.cover_x + g.cover_size - badge_s + 5.0f * f,
+            g.cover_y + g.cover_size - badge_s + 3.0f * f,
+            badge_s,
+            badge_s,
+        };
+
+        const float right_edge = has_multi_sessions
+            ? (g.session_next_hit.x - 6.0f * f)
+            : (lx + body_w - pad_h);
+
+        g.music_glow_rect = RectDip{lx, ly, std::min(body_w, 290.0f * f), body_h};
+
+        if (lyrics_open) {
+            const float div_x = cx;
+            g.lyric_divider = RectDip{div_x, music_top + 2.0f * f, 1.0f, 80.0f * f};
+            const float lyric_x = div_x + 15.0f * f;
+            g.lyric_rect = RectDip{lyric_x, music_top, std::max(80.0f, right_edge - lyric_x), 84.0f * f};
+
+            g.title_x = g.cover_x + g.cover_size + 16.0f * f;
+            g.title_y = g.cover_y + 4.0f * f;
+            g.title_h = 26.0f * f;
+            g.title_w = std::max(56.0f, (div_x - 10.0f * f) - g.title_x);
+            g.music_wave_x = g.title_x;
+            g.music_wave_y = g.title_y + 52.0f * f;
+            g.music_wave_scale = 1.0f;
+
+            g.wide_music_left_col = RectDip{g.cover_x, music_top, (div_x - 8.0f * f) - g.cover_x, 84.0f * f};
+            g.wide_music_right_col = g.lyric_rect;
+        } else {
+            g.lyric_divider = RectDip{};
+            g.lyric_rect = RectDip{};
+            g.music_wave_scale = 1.30f;
+            const float scaled_wave_w = WAVE_WIDTH_DIP * g.music_wave_scale;
+            g.music_wave_x = right_edge - scaled_wave_w - 8.0f * f;
+            g.music_wave_y = g.cover_y + (g.cover_size - 14.0f) * 0.5f;
+
+            g.title_x = g.cover_x + g.cover_size + 16.0f * f;
+            g.title_y = g.cover_y + 14.0f * f;
+            g.title_h = 26.0f * f;
+            g.title_w = std::max(60.0f, (g.music_wave_x - 12.0f * f) - g.title_x);
+
+            g.wide_music_left_col = RectDip{g.cover_x, music_top, right_edge - g.cover_x, 84.0f * f};
+            g.wide_music_right_col = RectDip{};
+        }
+
+        // Bottom transport row: Play/Pause (41x41), Prev/Next (36x36), Lyrics (36x36), Volume (36x36)
+        const float pp = std::max(MIN_BUTTON_TARGET_DIP, 41.0f * f);
+        const float side = std::max(MIN_BUTTON_TARGET_DIP, 36.0f * f);
+        const float btn_cy = ly + body_h - pad_bot - pp * 0.5f;
+        const float max_tr_gap = std::max(8.0f, (body_w - pad_h * 2.0f - side * 4.0f - pp - 16.0f) * 0.5f);
+        const float tr_gap = std::min(17.0f * f, max_tr_gap);
+
+        g.lyric_hit = RectDip{lx + pad_h, btn_cy - side * 0.5f, side, side};
+        g.play_hit = RectDip{cx - pp * 0.5f, btn_cy - pp * 0.5f, pp, pp};
+        g.prev_hit = RectDip{g.play_hit.x - tr_gap - side, btn_cy - side * 0.5f, side, side};
+        g.next_hit = RectDip{g.play_hit.right() + tr_gap, btn_cy - side * 0.5f, side, side};
+        g.music_vol_hit = RectDip{lx + body_w - pad_h - side, btn_cy - side * 0.5f, side, side};
+        g.session_hit = g.session_next_hit;
+
+        // Seekbar / Inline Volume row (zero overlap with cover/badge above and transport below)
+        const float seek_bottom_limit = std::min(g.play_hit.y, g.prev_hit.y) - 4.0f * f;
+        const float seek_cy = seek_bottom_limit - MIN_BUTTON_TARGET_DIP * 0.5f;
+        const float time_w = 40.0f * f;
+        const float time_gap = 8.0f * f;
+        g.time_elapsed_x = lx + pad_h;
+        g.time_duration_x = lx + body_w - pad_h - time_w;
+        g.time_y = seek_cy - 8.0f;
+
+        const float seek_x = g.time_elapsed_x + time_w + time_gap;
+        const float seek_r = g.time_duration_x - time_gap;
+        const float track_w = std::max(60.0f, seek_r - seek_x);
+        g.seek_track = RectDip{seek_x, seek_cy - 2.0f * f, track_w, 4.0f * f};
+        g.seek_hit = RectDip{g.seek_track.x - 4.0f * f, seek_cy - MIN_BUTTON_TARGET_DIP * 0.5f, track_w + 8.0f * f, MIN_BUTTON_TARGET_DIP};
+
+        g.music_vol_mute_hit = RectDip{lx + pad_h, seek_cy - MIN_BUTTON_TARGET_DIP * 0.5f, side, MIN_BUTTON_TARGET_DIP};
+        const float mv_tr_x = g.music_vol_mute_hit.right() + 10.0f * f;
+        const float mv_tr_right = lx + body_w - pad_h - 42.0f * f;
+        const float mv_tr_w = std::max(60.0f, mv_tr_right - mv_tr_x);
+        g.music_vol_track = RectDip{mv_tr_x, seek_cy - 2.0f * f, mv_tr_w, 4.0f * f};
+        g.music_vol_track_hit = RectDip{g.music_vol_track.x - 4.0f * f, seek_cy - MIN_BUTTON_TARGET_DIP * 0.5f, mv_tr_w + 8.0f * f, MIN_BUTTON_TARGET_DIP};
+
+        // Device mode interactive targets
+        const float card_x = lx + pad_h;
+        const float card_y = ly + 54.0f * f;
+        const float card_w = body_w - pad_h * 2.0f;
+        g.device_mute_hit = RectDip{card_x + 12.0f * f, card_y + 92.0f * f, side, std::max(MIN_BUTTON_TARGET_DIP, side)};
+        const float dv_x = g.device_mute_hit.right() + 10.0f * f;
+        const float dv_w = std::max(60.0f, (card_x + card_w - 58.0f * f) - dv_x);
+        g.device_vol_track = RectDip{dv_x, g.device_mute_hit.center_y() - 2.5f * f, dv_w, 5.0f * f};
+        g.device_vol_hit = RectDip{dv_x - 4.0f * f, g.device_mute_hit.center_y() - MIN_BUTTON_TARGET_DIP * 0.5f, dv_w + 8.0f * f, MIN_BUTTON_TARGET_DIP};
     }
 
     return g;
@@ -325,7 +389,6 @@ bool point_in_surface_contour(const OverlayGeometry& g, float px, float py) {
     if (g.shape == OverlayShape::Capsule) {
         return point_in_rounded_rect(px, py, g.local_body, g.metrics.corner_radius);
     }
-    // Notch: square top corners flush at y = local_body.y, rounded bottom corners, + symmetric tangent shoulders
     if (py < g.local_body.y || py > g.local_body.bottom()) {
         return false;
     }
@@ -363,16 +426,30 @@ HitZone hit_test_local_dip(
     bool has_multi_sessions,
     bool music_volume_open,
     const OverlayGeometry* visible_contour,
-    bool controls_clickable) {
+    bool controls_clickable,
+    bool mode_grid_open,
+    int visible_grid_count,
+    bool has_media) {
     const OverlayGeometry& contour = visible_contour ? *visible_contour : g;
     if (!point_in_surface_contour(contour, px, py)) {
         return HitZone::Outside;
     }
     if (g.state == VisualState::Expanded && controls_clickable) {
-        if (g.tab_music.contains(px, py)) return HitZone::TabMusic;
-        if (g.tab_time.contains(px, py)) return HitZone::TabTime;
-        if (g.tab_device.contains(px, py)) return HitZone::TabDevice;
-        if (active_tab == PanelTab::Music) {
+        if (g.header_mode_hit.contains(px, py)) return HitZone::HeaderMode;
+        if (g.header_pin_hit.contains(px, py)) return HitZone::HeaderPin;
+        if (g.header_settings_hit.contains(px, py)) return HitZone::HeaderSettings;
+
+        if (mode_grid_open) {
+            const int n = std::clamp(visible_grid_count, 0, 8);
+            for (int i = 0; i < n; ++i) {
+                if (g.grid_cells[i].contains(px, py)) {
+                    return grid_zone_for_index(i);
+                }
+            }
+            return HitZone::Body;
+        }
+
+        if (active_tab == PanelTab::Music && has_media) {
             if (has_multi_sessions) {
                 if (g.session_prev_hit.contains(px, py)) return HitZone::SessionPrev;
                 if (g.session_next_hit.contains(px, py)) return HitZone::SessionNext;

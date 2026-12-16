@@ -78,12 +78,12 @@ void AppController::update_accessible_label() {
     std::wstring name = L"GogoIsland";
     if (st.visual_state == core::VisualState::Expanded) {
         name += L" - ";
-        if (st.active_tab == core::PanelTab::Music && st.media.has_value()) {
+        if (st.mode_grid_open) {
+            name += s.all_modes_title;
+        } else if (st.active_mode == core::PanelMode::Music && st.media.has_value()) {
             name += st.media->title + L" - " + st.media->artist;
-        } else if (st.active_tab == core::PanelTab::Time) {
-            name += s.tab_time;
         } else {
-            name += s.tab_device;
+            name += s.mode_names[static_cast<size_t>(st.active_mode)];
         }
     } else if (st.visual_state == core::VisualState::Hud && st.hud.has_value()) {
         name += (st.hud->kind == core::HudKind::Brightness) ? L" Brightness" : L" Volume";
@@ -96,12 +96,14 @@ void AppController::position_window(bool immediate) {
     mon = platform::query_monitor_info_by_device(hwnd, st.config.monitor_device);
     const bool lyrics_open =
         (st.visual_state == core::VisualState::Expanded) &&
-        (st.active_tab == core::PanelTab::Music) &&
+        (st.active_mode == core::PanelMode::Music) &&
         st.config.lyrics_enabled &&
         st.media.has_value();
+    const bool multi_sess = (core::count_controllable_sessions(st.sessions) > 1);
     const auto exp_g = core::compute_geometry(
         st.config.shape, core::VisualState::Expanded, st.config.scale, mon.work_area, mon.dpi_scale,
-        lyrics_open, st.active_tab, st.media.has_value());
+        lyrics_open, st.active_tab, st.media.has_value(), st.mode_grid_open,
+        multi_sess, static_cast<int>(core::available_modes().size()));
 
     SetWindowPos(
         hwnd, HWND_TOPMOST,
@@ -194,7 +196,8 @@ void AppController::sync_timers() {
     // Only tick visible Expanded Music progress timer; Compact/Idle/Hidden use 0 playback timers
     const bool need_playback_timer =
         (st.visual_state == core::VisualState::Expanded) &&
-        (st.active_tab == core::PanelTab::Music) &&
+        !st.mode_grid_open &&
+        (st.active_mode == core::PanelMode::Music) &&
         st.media.has_value() &&
         st.media->playing &&
         st.media->can_seek &&
@@ -205,7 +208,8 @@ void AppController::sync_timers() {
         KillTimer(hwnd, TIMER_PLAYBACK);
     }
 
-    if (st.visual_state == core::VisualState::Idle && !st.config.show_mascot) {
+    if ((st.visual_state == core::VisualState::Idle && !st.config.show_mascot) ||
+        st.visual_state == core::VisualState::Expanded) {
         SYSTEMTIME lt{};
         GetLocalTime(&lt);
         const UINT ms = static_cast<UINT>(std::max(1, 60 - static_cast<int>(lt.wSecond))) * 1000u;
@@ -216,7 +220,8 @@ void AppController::sync_timers() {
 
     bool armed_lyric_timer = false;
     if (st.visual_state == core::VisualState::Expanded &&
-        st.active_tab == core::PanelTab::Music &&
+        !st.mode_grid_open &&
+        st.active_mode == core::PanelMode::Music &&
         st.config.lyrics_enabled &&
         st.media.has_value() &&
         st.media->playing &&
@@ -310,11 +315,23 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
         settings_writer->request_save(st.config);
     }
 
+    if (fx.open_settings && settings_win) {
+        settings_win->open_or_focus(st);
+    }
+    if (st.visual_state != core::VisualState::Expanded || st.mode_grid_open) {
+        keyboard_focus_zone = core::HitZone::Outside;
+        if (compositor) {
+            compositor->SetKeyboardFocusZone(core::HitZone::Outside, st, mon.dpi_scale, mon.work_area);
+        }
+    }
+
     const bool was_scale_change = (fx.immediate && fx.monitor_changed) ||
         (fx.immediate && fx.visual_changed && (fx.theme_changed || fx.monitor_changed));
     if (was_scale_change || (fx.immediate && fx.visual_changed && !st.effective_reduced_motion() && fx.save_config)) {
         position_window(true);
-    } else if (compositor && (fx.visual_changed || fx.track_changed || fx.playback_ticked || fx.lyrics_changed || fx.clock_changed || fx.tab_changed || fx.theme_changed || fx.hud_changed || fx.device_changed)) {
+    } else if (compositor && (fx.visual_changed || fx.track_changed || fx.playback_ticked || fx.lyrics_changed ||
+                              fx.clock_changed || fx.tab_changed || fx.mode_changed || fx.grid_changed ||
+                              fx.header_changed || fx.theme_changed || fx.hud_changed || fx.device_changed)) {
         const bool reduced = st.effective_reduced_motion();
         const bool imm = fx.immediate || reduced;
         const bool starting_collapse =
@@ -333,11 +350,14 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
             SetTimer(hwnd, TIMER_COLLAPSE_REGION, st.config.slow_motion ? 1400u : 380u, nullptr);
         }
 
-        if (fx.visual_changed || fx.tab_changed || fx.theme_changed || fx.track_changed || fx.hud_changed) {
+        if (fx.visual_changed || fx.tab_changed || fx.mode_changed || fx.grid_changed ||
+            fx.theme_changed || fx.track_changed || fx.hud_changed) {
             const auto target_g = current_geom();
-            const bool tab_only = fx.tab_changed && !fx.visual_changed;
-            const bool expanding = (st.visual_state == core::VisualState::Expanded) && !tab_only;
-            const bool collapsing = (st.visual_state != core::VisualState::Expanded) && !tab_only;
+            const bool shell_resize = (fx.tab_changed || fx.mode_changed || fx.grid_changed) &&
+                (prev_visual == core::VisualState::Expanded) &&
+                (st.visual_state == core::VisualState::Expanded);
+            const bool expanding = (st.visual_state == core::VisualState::Expanded) && !shell_resize;
+            const bool collapsing = (st.visual_state != core::VisualState::Expanded) && !shell_resize;
             motion.retarget(
                 target_g.metrics,
                 st.config.shape,
@@ -357,7 +377,7 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
         }
     }
 
-    if (fx.visual_changed || fx.tab_changed || fx.track_changed) {
+    if (fx.visual_changed || fx.tab_changed || fx.mode_changed || fx.grid_changed || fx.track_changed) {
         update_accessible_label();
     }
 
@@ -493,7 +513,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 SetCapture(hwnd);
                 const float ratio = std::clamp((lx - g.music_vol_track.x) / g.music_vol_track.width, 0.0f, 1.0f);
                 ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeRatio, .ratio = ratio});
-            } else if (ctrl->compositor && (z == core::HitZone::Prev || z == core::HitZone::PlayPause || z == core::HitZone::Next ||
+            } else if (ctrl->compositor && (z == core::HitZone::HeaderMode || z == core::HitZone::HeaderPin ||
+                       z == core::HitZone::HeaderSettings || core::is_grid_cell_zone(z) ||
+                       z == core::HitZone::Prev || z == core::HitZone::PlayPause || z == core::HitZone::Next ||
                        z == core::HitZone::DeviceMute || z == core::HitZone::SessionCycle ||
                        z == core::HitZone::SessionPrev || z == core::HitZone::SessionNext ||
                        z == core::HitZone::MusicLyric || z == core::HitZone::MusicVolume)) {
@@ -535,15 +557,32 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             if (z != core::HitZone::Outside && z != core::HitZone::Body && ctrl->compositor) {
                 ctrl->compositor->BounceZone(z, false);
             }
+            if (core::is_grid_cell_zone(z)) {
+                const int idx = core::grid_cell_index(z);
+                const auto modes = core::available_modes();
+                if (idx >= 0 && static_cast<size_t>(idx) < modes.size()) {
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectMode, .mode = modes[static_cast<size_t>(idx)]});
+                }
+                return 0;
+            }
             switch (z) {
+                case core::HitZone::HeaderMode:
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+                    break;
+                case core::HitZone::HeaderPin:
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::TogglePinClicked});
+                    break;
+                case core::HitZone::HeaderSettings:
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SettingsClicked});
+                    break;
                 case core::HitZone::TabMusic:
-                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = core::PanelTab::Music});
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectMode, .mode = core::PanelMode::Music});
                     break;
                 case core::HitZone::TabTime:
-                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = core::PanelTab::Time});
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectMode, .mode = core::PanelMode::Focus});
                     break;
                 case core::HitZone::TabDevice:
-                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = core::PanelTab::Device});
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectMode, .mode = core::PanelMode::Device});
                     break;
                 case core::HitZone::PlayPause:
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::PlayPauseClicked});
@@ -595,6 +634,17 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeDelta, .delta = delta_pct});
                 return 0;
             }
+            if (hz != core::HitZone::Outside && hz != core::HitZone::SeekBar &&
+                ctrl->sm.state().visual_state == core::VisualState::Expanded &&
+                !ctrl->sm.state().mode_grid_open) {
+                const uint64_t now = ctrl->now_ms();
+                if (now - ctrl->last_wheel_mode_ms >= 320ULL) {
+                    ctrl->last_wheel_mode_ms = now;
+                    const int step = (GET_WHEEL_DELTA_WPARAM(wparam) < 0) ? 1 : -1;
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::CycleModeStep, .delta = step});
+                }
+                return 0;
+            }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
 
@@ -621,51 +671,167 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             }
             return 0;
 
-        case WM_KEYDOWN:
+        case WM_KEYDOWN: {
+            const auto& st = ctrl->sm.state();
+            if (wparam >= '1' && wparam <= '8') {
+                const auto mode = static_cast<core::PanelMode>(wparam - '1');
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectMode, .mode = mode});
+                return 0;
+            }
             switch (wparam) {
                 case VK_ESCAPE:
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
                     return 0;
-                case VK_SPACE:
+                case 'M':
+                    if (GetKeyState(VK_CONTROL) < 0) {
+                        ctrl->dispatch(core::AppEvent{
+                            .type = core::EventType::SetSlowMotion,
+                            .flag = !st.config.slow_motion,
+                        });
+                    } else {
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid, .flag = true});
+                    }
+                    return 0;
                 case VK_RETURN:
-                    if (ctrl->sm.state().visual_state == core::VisualState::Expanded &&
-                        ctrl->sm.state().active_tab == core::PanelTab::Music) {
+                    if (st.mode_grid_open) {
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::GridConfirmFocused});
+                        return 0;
+                    }
+                    if (st.visual_state == core::VisualState::Expanded &&
+                        ctrl->keyboard_focus_zone != core::HitZone::Outside) {
+                        switch (ctrl->keyboard_focus_zone) {
+                            case core::HitZone::HeaderMode:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+                                return 0;
+                            case core::HitZone::HeaderPin:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::TogglePinClicked});
+                                return 0;
+                            case core::HitZone::HeaderSettings:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::SettingsClicked});
+                                return 0;
+                            case core::HitZone::SessionPrev:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::SessionPrevClicked});
+                                return 0;
+                            case core::HitZone::SessionNext:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::SessionNextClicked});
+                                return 0;
+                            case core::HitZone::MusicLyric:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::ToggleLyricsClicked});
+                                return 0;
+                            case core::HitZone::Prev:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::PrevTrackClicked});
+                                return 0;
+                            case core::HitZone::PlayPause:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::PlayPauseClicked});
+                                return 0;
+                            case core::HitZone::Next:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::NextTrackClicked});
+                                return 0;
+                            case core::HitZone::MusicVolume:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::ToggleMusicVolumeClicked});
+                                return 0;
+                            case core::HitZone::DeviceMute:
+                                ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceMuteToggleClicked});
+                                return 0;
+                            default:
+                                break;
+                        }
+                    }
+                    [[fallthrough]];
+                case VK_SPACE:
+                    if (st.mode_grid_open) {
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::GridConfirmFocused});
+                        return 0;
+                    }
+                    if (st.visual_state == core::VisualState::Expanded &&
+                        st.active_mode == core::PanelMode::Music && st.media.has_value()) {
                         ctrl->dispatch(core::AppEvent{.type = core::EventType::PlayPauseClicked});
                         if (ctrl->compositor) ctrl->compositor->BounceZone(core::HitZone::PlayPause);
                         return 0;
                     }
                     break;
                 case VK_TAB: {
-                    const auto next = (ctrl->sm.state().active_tab == core::PanelTab::Music) ? core::PanelTab::Time
-                        : (ctrl->sm.state().active_tab == core::PanelTab::Time) ? core::PanelTab::Device
-                        : core::PanelTab::Music;
-                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = next});
+                    if (st.visual_state != core::VisualState::Expanded) break;
+                    if (st.mode_grid_open) {
+                        const bool rev = (GetKeyState(VK_SHIFT) < 0);
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::GridNavigate, .delta = rev ? -1 : 1});
+                        return 0;
+                    }
+                    std::vector<core::HitZone> order = {
+                        core::HitZone::HeaderMode, core::HitZone::HeaderPin, core::HitZone::HeaderSettings
+                    };
+                    if (st.active_mode == core::PanelMode::Music && st.media.has_value()) {
+                        if (core::count_controllable_sessions(st.sessions) > 1) {
+                            order.push_back(core::HitZone::SessionPrev);
+                        }
+                        order.push_back(core::HitZone::MusicLyric);
+                        order.push_back(core::HitZone::Prev);
+                        order.push_back(core::HitZone::PlayPause);
+                        order.push_back(core::HitZone::Next);
+                        order.push_back(core::HitZone::MusicVolume);
+                        if (st.music_volume_open) {
+                            order.push_back(core::HitZone::DeviceMute);
+                        }
+                        if (core::count_controllable_sessions(st.sessions) > 1) {
+                            order.push_back(core::HitZone::SessionNext);
+                        }
+                    } else if (st.active_mode == core::PanelMode::Device) {
+                        order.push_back(core::HitZone::DeviceMute);
+                    }
+                    const bool rev = (GetKeyState(VK_SHIFT) < 0);
+                    auto it = std::find(order.begin(), order.end(), ctrl->keyboard_focus_zone);
+                    size_t next_i = 0;
+                    if (it != order.end()) {
+                        const size_t cur = static_cast<size_t>(it - order.begin());
+                        next_i = rev ? ((cur + order.size() - 1) % order.size()) : ((cur + 1) % order.size());
+                    } else if (rev && !order.empty()) {
+                        next_i = order.size() - 1;
+                    }
+                    ctrl->keyboard_focus_zone = order[next_i];
+                    if (ctrl->compositor) {
+                        ctrl->compositor->SetKeyboardFocusZone(ctrl->keyboard_focus_zone, st, ctrl->mon.dpi_scale, ctrl->mon.work_area);
+                    }
                     return 0;
                 }
                 case VK_LEFT:
-                    ctrl->dispatch(core::AppEvent{.type = core::EventType::PrevTrackClicked});
+                    if (st.mode_grid_open) {
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::GridNavigate, .delta = -1});
+                    } else if (st.active_mode == core::PanelMode::Music && st.media.has_value()) {
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::PrevTrackClicked});
+                    }
                     return 0;
                 case VK_RIGHT:
-                    ctrl->dispatch(core::AppEvent{.type = core::EventType::NextTrackClicked});
+                    if (st.mode_grid_open) {
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::GridNavigate, .delta = 1});
+                    } else if (st.active_mode == core::PanelMode::Music && st.media.has_value()) {
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::NextTrackClicked});
+                    }
                     return 0;
+                case VK_UP:
+                    if (st.mode_grid_open) {
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::GridNavigate, .delta = -4});
+                        return 0;
+                    }
+                    break;
+                case VK_DOWN:
+                    if (st.mode_grid_open) {
+                        ctrl->dispatch(core::AppEvent{.type = core::EventType::GridNavigate, .delta = 4});
+                        return 0;
+                    }
+                    break;
                 case 'S':
                     ctrl->dispatch(core::AppEvent{
                         .type = core::EventType::SetShape,
-                        .shape = (ctrl->sm.state().config.shape == core::OverlayShape::Notch)
+                        .shape = (st.config.shape == core::OverlayShape::Notch)
                             ? core::OverlayShape::Capsule
                             : core::OverlayShape::Notch,
-                    });
-                    return 0;
-                case 'M':
-                    ctrl->dispatch(core::AppEvent{
-                        .type = core::EventType::SetSlowMotion,
-                        .flag = !ctrl->sm.state().config.slow_motion,
                     });
                     return 0;
                 default:
                     break;
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
 
         case WM_ACTIVATE:
             if (LOWORD(wparam) == WA_INACTIVE && ctrl->sm.state().panel_pinned) {

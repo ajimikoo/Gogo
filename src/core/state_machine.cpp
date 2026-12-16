@@ -6,6 +6,11 @@
 namespace gogo::core {
 
 StateMachine::StateMachine(AppState initial) : state_(std::move(initial)) {
+    if (!is_mode_implemented(state_.active_mode)) {
+        state_.active_mode = PanelMode::Music;
+    }
+    state_.active_tab = tab_from_mode(state_.active_mode);
+    state_.grid_focus_idx = available_mode_grid_index(state_.active_mode);
     if (state_.media.has_value() && state_.media->anchor_mono_ms == 0) {
         state_.media->anchor_position_sec = state_.media->position_sec;
     }
@@ -94,11 +99,41 @@ void StateMachine::refresh_lyrics_for_track(AppEffects& effects, uint64_t now_ms
     }
 }
 
+void StateMachine::apply_mode_selection(PanelMode mode, AppEffects& fx, uint64_t now_ms, bool from_grid) {
+    if (!is_mode_implemented(mode)) {
+        return;
+    }
+    const bool was_grid = state_.mode_grid_open;
+    state_.mode_grid_open = false;
+    state_.grid_keyboard_focus = false;
+    state_.music_volume_open = false;
+    state_.grid_focus_idx = available_mode_grid_index(mode);
+
+    if (state_.active_mode != mode) {
+        fx.mode_switch_dir = from_grid ? 0
+            : (static_cast<int>(mode) > static_cast<int>(state_.active_mode) ? 1 : -1);
+        state_.active_mode = mode;
+        state_.active_tab = tab_from_mode(mode);
+        if (mode == PanelMode::Music) {
+            sync_projected_position(now_ms);
+        }
+        fx.mode_changed = true;
+        fx.tab_changed = true;
+        fx.visual_changed = true;
+        fx.header_changed = true;
+    } else if (was_grid) {
+        fx.grid_changed = true;
+        fx.visual_changed = true;
+        fx.header_changed = true;
+    }
+}
+
 void StateMachine::sync_visual_and_effects(VisualState prev, AppEffects& effects, uint64_t) {
     const VisualState next = resolve_visual_state();
     state_.visual_state = next;
     if (next != VisualState::Expanded) {
         state_.music_volume_open = false;
+        state_.mode_grid_open = false;
     }
     if (prev != next) {
         effects.visual_changed = true;
@@ -346,8 +381,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                     state_.panel_open = true;
                     state_.panel_pinned = false;
                     state_.hud.reset();
-                    if (state_.media.has_value()) {
-                        state_.active_tab = PanelTab::Music;
+                    if (state_.media.has_value() && state_.active_mode == PanelMode::Music) {
                         sync_projected_position(now_ms);
                     }
                 }
@@ -365,12 +399,14 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             if (state_.panel_open) {
                 state_.panel_open = false;
                 state_.panel_pinned = false;
+                state_.mode_grid_open = false;
+                state_.grid_keyboard_focus = false;
+                state_.music_volume_open = false;
                 fx.restore_previous_focus = true;
             } else {
                 state_.panel_open = true;
                 state_.panel_pinned = true;
-                if (state_.media.has_value()) {
-                    state_.active_tab = PanelTab::Music;
+                if (state_.media.has_value() && state_.active_mode == PanelMode::Music) {
                     sync_projected_position(now_ms);
                 }
                 fx.take_focus = true;
@@ -380,11 +416,21 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
         case EventType::EscapePressed:
             hover_leave_deadline_ms_.reset();
             if (state_.panel_open) {
-                const bool was_pinned = state_.panel_pinned;
-                state_.panel_open = false;
-                state_.panel_pinned = false;
-                state_.music_volume_open = false;
-                fx.restore_previous_focus = was_pinned;
+                if (state_.mode_grid_open) {
+                    state_.mode_grid_open = false;
+                    state_.grid_keyboard_focus = false;
+                    fx.grid_changed = true;
+                    fx.visual_changed = true;
+                    fx.header_changed = true;
+                } else if (state_.music_volume_open) {
+                    state_.music_volume_open = false;
+                    fx.device_changed = true;
+                } else {
+                    const bool was_pinned = state_.panel_pinned;
+                    state_.panel_open = false;
+                    state_.panel_pinned = false;
+                    fx.restore_previous_focus = was_pinned;
+                }
             }
             break;
 
@@ -393,41 +439,138 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             if (state_.panel_open) {
                 state_.panel_open = false;
                 state_.panel_pinned = false;
+                state_.mode_grid_open = false;
+                state_.grid_keyboard_focus = false;
                 state_.music_volume_open = false;
             }
             break;
 
         case EventType::SelectTab:
-            if (state_.active_tab != ev.tab) {
-                state_.active_tab = ev.tab;
-                state_.music_volume_open = false;
-                if (ev.tab == PanelTab::Music) {
-                    sync_projected_position(now_ms);
-                }
-                fx.tab_changed = true;
+            apply_mode_selection(mode_from_tab(ev.tab), fx, now_ms, false);
+            break;
+
+        case EventType::SelectMode:
+            apply_mode_selection(ev.mode, fx, now_ms, state_.mode_grid_open);
+            break;
+
+        case EventType::ToggleModeGrid:
+            if (state_.tray_paused || state_.fullscreen_suppressed || state_.session_locked || state_.screen_off) {
+                break;
             }
+            hover_leave_deadline_ms_.reset();
+            if (!state_.panel_open) {
+                state_.panel_open = true;
+                state_.panel_pinned = true;
+                state_.hud.reset();
+                fx.take_focus = true;
+            }
+            state_.mode_grid_open = !state_.mode_grid_open;
+            if (state_.mode_grid_open) {
+                state_.music_volume_open = false;
+                state_.grid_focus_idx = available_mode_grid_index(state_.active_mode);
+                state_.grid_keyboard_focus = ev.flag;
+            } else {
+                state_.grid_keyboard_focus = false;
+            }
+            fx.grid_changed = true;
+            fx.visual_changed = true;
+            fx.header_changed = true;
+            break;
+
+        case EventType::GridNavigate:
+            if (state_.mode_grid_open) {
+                const auto modes = available_modes();
+                const int count = static_cast<int>(modes.size());
+                if (count > 0) {
+                    const int cur = std::clamp(state_.grid_focus_idx, 0, count - 1);
+                    const int step = (ev.delta == 4 || ev.delta == -4)
+                        ? ((count <= 4) ? ((ev.delta > 0) ? 1 : -1) : ev.delta)
+                        : ((ev.delta >= 0) ? 1 : -1);
+                    const int next = ((cur + step) % count + count) % count;
+                    if (next != state_.grid_focus_idx || !state_.grid_keyboard_focus) {
+                        state_.grid_focus_idx = next;
+                        state_.grid_keyboard_focus = true;
+                        fx.grid_changed = true;
+                    }
+                }
+            }
+            break;
+
+        case EventType::GridConfirmFocused:
+            if (state_.mode_grid_open) {
+                const auto modes = available_modes();
+                if (!modes.empty()) {
+                    const int idx = std::clamp(state_.grid_focus_idx, 0, static_cast<int>(modes.size()) - 1);
+                    apply_mode_selection(modes[static_cast<size_t>(idx)], fx, now_ms, true);
+                }
+            }
+            break;
+
+        case EventType::CycleModeStep:
+            if (state_.panel_open && !state_.mode_grid_open) {
+                const auto modes = available_modes();
+                if (modes.size() > 1) {
+                    const int count = static_cast<int>(modes.size());
+                    const int cur = available_mode_grid_index(state_.active_mode);
+                    const int step = (ev.delta >= 0) ? 1 : -1;
+                    const int next = ((cur + step) % count + count) % count;
+                    apply_mode_selection(modes[static_cast<size_t>(next)], fx, now_ms, false);
+                    fx.mode_switch_dir = step;
+                }
+            }
+            break;
+
+        case EventType::TogglePinClicked:
+            if (state_.panel_open) {
+                state_.panel_pinned = !state_.panel_pinned;
+                if (state_.panel_pinned) {
+                    hover_leave_deadline_ms_.reset();
+                } else if (!state_.hover_inside) {
+                    hover_leave_deadline_ms_ = now_ms + HOVER_CLOSE_MS;
+                }
+                fx.header_changed = true;
+            }
+            break;
+
+        case EventType::SettingsClicked:
+            fx.open_settings = true;
             break;
 
         case EventType::SessionPrevClicked:
         case EventType::SessionNextClicked:
-        case EventType::CycleMediaSession:
-            if (state_.sessions.size() > 1) {
-                size_t cur_idx = 0;
-                for (size_t i = 0; i < state_.sessions.size(); ++i) {
+        case EventType::CycleMediaSession: {
+            std::vector<size_t> ctrl_indices;
+            ctrl_indices.reserve(state_.sessions.size());
+            for (size_t i = 0; i < state_.sessions.size(); ++i) {
+                if (state_.sessions[i].controllable) {
+                    ctrl_indices.push_back(i);
+                }
+            }
+            if (ctrl_indices.size() > 1) {
+                size_t cur_pos = 0;
+                for (size_t k = 0; k < ctrl_indices.size(); ++k) {
+                    const size_t idx = ctrl_indices[k];
                     if (state_.selected_session_id.has_value() &&
-                        state_.sessions[i].id == *state_.selected_session_id) {
-                        cur_idx = i;
+                        state_.sessions[idx].id == *state_.selected_session_id) {
+                        cur_pos = k;
                         break;
                     }
                 }
-                const size_t n = state_.sessions.size();
-                const size_t next_idx = (ev.type == EventType::SessionPrevClicked)
-                    ? ((cur_idx + n - 1) % n)
-                    : ((cur_idx + 1) % n);
-                state_.selected_session_id = state_.sessions[next_idx].id;
+                const size_t n = ctrl_indices.size();
+                const size_t next_pos = (ev.type == EventType::SessionPrevClicked)
+                    ? ((cur_pos + n - 1) % n)
+                    : ((cur_pos + 1) % n);
+                const size_t target_idx = ctrl_indices[next_pos];
+                state_.selected_session_id = state_.sessions[target_idx].id;
+                state_.lyrics = LyricsState{};
+                state_.active_lyric_idx = -1;
+                fx.cancel_lyrics_fetch = true;
+                fx.lyrics_changed = true;
                 fx.track_changed = true;
+                fx.session_switch_dir = (ev.type == EventType::SessionPrevClicked) ? -1 : 1;
             }
             break;
+        }
 
         case EventType::ToggleLyricsClicked:
             state_.config.lyrics_enabled = !state_.config.lyrics_enabled;
@@ -497,11 +640,32 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             break;
 
         case EventType::RealMediaUpdated: {
-            const bool prev_multi = (state_.sessions.size() > 1);
+            const bool prev_multi = (count_controllable_sessions(state_.sessions) > 1);
             state_.sessions = ev.real_sessions;
-            const bool next_multi = (state_.sessions.size() > 1);
+            const bool next_multi = (count_controllable_sessions(state_.sessions) > 1);
             if (ev.real_media.has_value()) {
+                // Guard against stale async GSMTC responses from a previously selected session
+                // when the user just switched to another still-present session.
+                if (state_.selected_session_id.has_value() &&
+                    *state_.selected_session_id != ev.real_media->session_id) {
+                    bool selected_still_present = false;
+                    for (const auto& s : state_.sessions) {
+                        if (s.id == *state_.selected_session_id) {
+                            selected_still_present = true;
+                            break;
+                        }
+                    }
+                    if (selected_still_present) {
+                        if (prev_multi != next_multi) {
+                            fx.track_changed = true;
+                        }
+                        break;
+                    }
+                }
+
                 const bool prev_real = state_.media.has_value();
+                const bool session_switched = prev_real &&
+                    (state_.media->session_id != ev.real_media->session_id || state_.media->simulated);
                 const bool meta_same = prev_real &&
                     !state_.media->simulated &&
                     state_.media->session_id == ev.real_media->session_id &&
@@ -519,6 +683,11 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 }
                 sync_projected_position(now_ms);
                 state_.selected_session_id = ev.real_media->session_id;
+                if (session_switched) {
+                    state_.lyrics = LyricsState{};
+                    state_.active_lyric_idx = -1;
+                    fx.cancel_lyrics_fetch = true;
+                }
                 if (same_track) {
                     fx.playback_ticked = true;
                     if (prev_multi != next_multi) {
@@ -529,12 +698,16 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                     }
                 } else {
                     fx.track_changed = true;
+                    if (!prev_real) {
+                        fx.visual_changed = true;
+                    }
                     if (!meta_same && state_.config.lyrics_enabled) {
                         refresh_lyrics_for_track(fx, now_ms);
                     } else if (state_.config.lyrics_enabled && prev_lyric_idx != state_.active_lyric_idx) {
                         fx.lyrics_changed = true;
                     }
                 }
+                fx.grid_changed = true;
                 fx.sync_tray = true;
             } else if (state_.media.has_value() && !state_.media->simulated) {
                 state_.media.reset();
@@ -544,6 +717,8 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 fx.track_changed = true;
                 fx.lyrics_changed = true;
                 fx.cancel_lyrics_fetch = true;
+                fx.grid_changed = true;
+                fx.visual_changed = true;
                 fx.sync_tray = true;
             }
             break;
@@ -563,6 +738,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
 
             if (audio_changed || bright_changed || bat_changed || prev_dev.output_name != ev.device.output_name) {
                 fx.device_changed = true;
+                fx.grid_changed = true;
                 if (bat_changed) fx.clock_changed = true;
             }
 
@@ -698,6 +874,8 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 state_.media->anchor_mono_ms = now_ms;
             }
             fx.track_changed = true;
+            fx.visual_changed = true;
+            fx.grid_changed = true;
             fx.sync_tray = true;
             refresh_lyrics_for_track(fx, now_ms);
             break;
@@ -709,6 +887,8 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 state_.active_lyric_idx = -1;
                 fx.track_changed = true;
                 fx.lyrics_changed = true;
+                fx.visual_changed = true;
+                fx.grid_changed = true;
                 fx.cancel_lyrics_fetch = true;
                 fx.sync_tray = true;
             }

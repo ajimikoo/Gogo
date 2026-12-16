@@ -17,9 +17,9 @@ inline constexpr float MIN_BUTTON_TARGET_DIP = 32.0f;
 enum class PanelLayoutVariant {
     General = 0,          // 480 x 218 DIP
     Music = 1,            // 480 x 232 DIP
-    MusicWideLyrics = 2,  // 568 x 232 DIP (S02 metric prepared)
-    Grid = 3,             // 480 x 244 DIP (S02 metric prepared)
-    GridWide = 4,         // 568 x 244 DIP (S02 metric prepared)
+    MusicWideLyrics = 2,  // 568 x 232 DIP
+    Grid = 3,             // 480 x 244 DIP
+    GridWide = 4,         // 568 x 244 DIP
 };
 
 struct WorkAreaDip {
@@ -73,6 +73,17 @@ struct StateMetricsDip {
 enum class HitZone {
     Outside,
     Body,
+    HeaderMode,
+    HeaderPin,
+    HeaderSettings,
+    GridCell0,
+    GridCell1,
+    GridCell2,
+    GridCell3,
+    GridCell4,
+    GridCell5,
+    GridCell6,
+    GridCell7,
     TabMusic,
     TabTime,
     TabDevice,
@@ -90,12 +101,30 @@ enum class HitZone {
     DeviceVolumeBar,
 };
 
+inline constexpr bool is_grid_cell_zone(HitZone z) {
+    return z >= HitZone::GridCell0 && z <= HitZone::GridCell7;
+}
+
+inline constexpr int grid_cell_index(HitZone z) {
+    return is_grid_cell_zone(z)
+        ? (static_cast<int>(z) - static_cast<int>(HitZone::GridCell0))
+        : -1;
+}
+
+inline constexpr HitZone grid_zone_for_index(int idx) {
+    return (idx >= 0 && idx < 8)
+        ? static_cast<HitZone>(static_cast<int>(HitZone::GridCell0) + idx)
+        : HitZone::Outside;
+}
+
 struct OverlayGeometry {
     float compact_wave_x = 0.0f;
     OverlayShape shape = OverlayShape::Notch;
     VisualState state = VisualState::Idle;
     float dpi_scale = 1.0f;
     bool visible = true;
+    bool mode_grid_open = false;
+    bool has_multi_sessions = false;
 
     RectDip surface_dip{};
     RectPx surface_px{};
@@ -110,11 +139,26 @@ struct OverlayGeometry {
     float cover_y = 0.0f;
     float cover_size = 0.0f;
     float cover_radius = 0.0f;
+    RectDip badge_rect{};
 
     float title_x = 0.0f;
     float title_y = 0.0f;
     float title_w = 0.0f;
     float title_h = 0.0f;
+
+    float music_wave_x = 0.0f;
+    float music_wave_y = 0.0f;
+    float music_wave_scale = 1.0f;
+
+    float time_elapsed_x = 0.0f;
+    float time_duration_x = 0.0f;
+    float time_y = 0.0f;
+
+    RectDip header_mode_hit{};
+    RectDip header_eyes_rect{};
+    RectDip header_clock_rect{};
+    RectDip header_pin_hit{};
+    RectDip header_settings_hit{};
 
     RectDip tab_music{};
     RectDip tab_time{};
@@ -128,6 +172,8 @@ struct OverlayGeometry {
     RectDip session_next_hit{};
     RectDip lyric_hit{};
     RectDip lyric_rect{};
+    RectDip lyric_divider{};
+    RectDip music_glow_rect{};
     RectDip music_vol_hit{};
     RectDip music_vol_mute_hit{};
     RectDip music_vol_track{};
@@ -137,7 +183,6 @@ struct OverlayGeometry {
     RectDip device_vol_track{};
     RectDip device_vol_hit{};
 
-    // Prepared Sprint 02 wide Music & 4x2 Mode Grid geometry helpers (unused until S02)
     RectDip wide_music_left_col{};
     RectDip wide_music_right_col{};
     RectDip grid_cells[8]{};
@@ -150,7 +195,8 @@ StateMetricsDip base_metrics_dip(
     PanelScale scale,
     bool lyrics_open = false,
     PanelTab active_tab = PanelTab::Music,
-    bool has_media = true);
+    bool has_media = true,
+    bool mode_grid_open = false);
 RectDip max_surface_bounds_dip(OverlayShape shape, PanelScale scale, WorkAreaDip work_area);
 RectPx dip_to_px_rect(RectDip r, float dpi_scale);
 OverlayGeometry compute_geometry(
@@ -161,7 +207,10 @@ OverlayGeometry compute_geometry(
     float dpi_scale,
     bool lyrics_open = false,
     PanelTab active_tab = PanelTab::Music,
-    bool has_media = true);
+    bool has_media = true,
+    bool mode_grid_open = false,
+    bool has_multi_sessions = false,
+    int visible_grid_count = 2);
 bool point_in_rounded_rect(float px, float py, RectDip r, float radius);
 bool point_in_surface_contour(const OverlayGeometry& g, float px, float py);
 HitZone hit_test_local_dip(
@@ -172,6 +221,9 @@ HitZone hit_test_local_dip(
     bool has_multi_sessions = false,
     bool music_volume_open = false,
     const OverlayGeometry* visible_contour = nullptr,
-    bool controls_clickable = true);
+    bool controls_clickable = true,
+    bool mode_grid_open = false,
+    int visible_grid_count = 2,
+    bool has_media = true);
 
 } // namespace gogo::core

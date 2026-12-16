@@ -42,11 +42,6 @@ enum class PanelTab {
     Device = 2,
 };
 
-enum class Language {
-    Id = 0,
-    En = 1,
-};
-
 struct Rgb {
     uint8_t r = 0;
     uint8_t g = 0;
@@ -55,13 +50,106 @@ struct Rgb {
     bool operator==(const Rgb&) const = default;
 };
 
+enum class PanelMode : uint8_t {
+    Music = 0,
+    Focus = 1,
+    Today = 2,
+    Shelf = 3,
+    Messages = 4,
+    Weather = 5,
+    Device = 6,
+    System = 7,
+};
+
+inline constexpr size_t MODE_COUNT = 8;
+
+struct ModeDescriptor {
+    PanelMode mode = PanelMode::Music;
+    Rgb accent{};
+    bool implemented = false;
+};
+
+inline constexpr ModeDescriptor kModeCatalog[MODE_COUNT] = {
+    {PanelMode::Music, Rgb{0xFF, 0x95, 0x85}, true},
+    {PanelMode::Focus, Rgb{0xFF, 0xAC, 0x42}, false},
+    {PanelMode::Today, Rgb{0xFF, 0x64, 0x5E}, false},
+    {PanelMode::Shelf, Rgb{0x6A, 0xC9, 0xFF}, false},
+    {PanelMode::Messages, Rgb{0x54, 0xE4, 0x87}, false},
+    {PanelMode::Weather, Rgb{0x73, 0xCA, 0xFF}, false},
+    {PanelMode::Device, Rgb{0x5B, 0xEF, 0xB1}, true},
+    {PanelMode::System, Rgb{0xBA, 0x9D, 0xFF}, false},
+};
+
+inline constexpr bool is_mode_implemented(PanelMode mode) {
+    const auto idx = static_cast<size_t>(mode);
+    return idx < MODE_COUNT && kModeCatalog[idx].implemented;
+}
+
+inline std::vector<PanelMode> available_modes() {
+    std::vector<PanelMode> out;
+    out.reserve(MODE_COUNT);
+    for (const auto& d : kModeCatalog) {
+        if (d.implemented) {
+            out.push_back(d.mode);
+        }
+    }
+    return out;
+}
+
+inline int available_mode_grid_index(PanelMode mode) {
+    int idx = 0;
+    for (const auto& d : kModeCatalog) {
+        if (!d.implemented) continue;
+        if (d.mode == mode) return idx;
+        ++idx;
+    }
+    return 0;
+}
+
+inline constexpr Rgb mode_accent(PanelMode mode) {
+    const auto idx = static_cast<size_t>(mode);
+    return (idx < MODE_COUNT) ? kModeCatalog[idx].accent : Rgb{0xFF, 0x95, 0x85};
+}
+
+inline constexpr PanelMode mode_from_tab(PanelTab tab) {
+    switch (tab) {
+        case PanelTab::Device: return PanelMode::Device;
+        case PanelTab::Time: return PanelMode::Focus;
+        case PanelTab::Music:
+        default: return PanelMode::Music;
+    }
+}
+
+inline constexpr PanelTab tab_from_mode(PanelMode mode) {
+    switch (mode) {
+        case PanelMode::Device: return PanelTab::Device;
+        case PanelMode::Focus: return PanelTab::Time;
+        case PanelMode::Music:
+        default: return PanelTab::Music;
+    }
+}
+
+enum class Language {
+    Id = 0,
+    En = 1,
+};
+
 struct MediaSessionInfo {
     std::wstring id;
     std::wstring app_name;
     std::wstring title;
     std::wstring artist;
     bool playing = false;
+    bool controllable = true;
 };
+
+inline size_t count_controllable_sessions(const std::vector<MediaSessionInfo>& sessions) {
+    size_t c = 0;
+    for (const auto& s : sessions) {
+        if (s.controllable) ++c;
+    }
+    return c;
+}
 
 struct MediaTrack {
     std::wstring title;
@@ -315,6 +403,10 @@ struct AppState {
     AppConfig config{};
     VisualState visual_state = VisualState::Idle;
     PanelTab active_tab = PanelTab::Music;
+    PanelMode active_mode = PanelMode::Music;
+    bool mode_grid_open = false;
+    bool grid_keyboard_focus = false;
+    int grid_focus_idx = 0;
     std::optional<MediaTrack> media;
     std::vector<MediaSessionInfo> sessions;
     std::optional<std::wstring> selected_session_id;
@@ -373,6 +465,13 @@ enum class EventType {
     EscapePressed,
     ClickedOutside,
     SelectTab,
+    SelectMode,
+    ToggleModeGrid,
+    GridNavigate,
+    GridConfirmFocused,
+    CycleModeStep,
+    TogglePinClicked,
+    SettingsClicked,
     CycleMediaSession,
     SessionPrevClicked,
     SessionNextClicked,
@@ -402,6 +501,7 @@ struct AppEvent {
     OverlayShape shape = OverlayShape::Notch;
     PanelScale scale = PanelScale::Standard;
     PanelTab tab = PanelTab::Music;
+    PanelMode mode = PanelMode::Music;
     Language language = Language::Id;
     bool flag = false;
     float ratio = 0.0f;
@@ -426,6 +526,12 @@ struct AppEffects {
     bool lyrics_allow_online = false;
     bool clock_changed = false;
     bool tab_changed = false;
+    bool mode_changed = false;
+    bool grid_changed = false;
+    bool header_changed = false;
+    bool open_settings = false;
+    int mode_switch_dir = 0;
+    int session_switch_dir = 0;
     bool theme_changed = false;
     bool hud_changed = false;
     bool device_changed = false;
