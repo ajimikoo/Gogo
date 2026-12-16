@@ -45,7 +45,8 @@ StateMetricsDip base_metrics_dip(
     PanelTab active_tab,
     bool has_media,
     bool mode_grid_open,
-    int visible_grid_count) {
+    int visible_grid_count,
+    float compact_width_override_dip) {
     if (state == VisualState::Hidden) {
         return StateMetricsDip{};
     }
@@ -82,9 +83,12 @@ StateMetricsDip base_metrics_dip(
         case VisualState::Hidden:
             break;
     }
+    const float w_scaled = (state == VisualState::CompactMusic && compact_width_override_dip > 0.0f)
+        ? std::clamp(compact_width_override_dip, COMPACT_LYRICS_MIN_WIDTH_DIP * f, COMPACT_LYRICS_MAX_WIDTH_DIP * f)
+        : (w * f);
     if (shape == OverlayShape::Notch) {
         return StateMetricsDip{
-            w * f,
+            w_scaled,
             h * f,
             r * f,
             NOTCH_SHOULDER_DIP * f,
@@ -92,7 +96,7 @@ StateMetricsDip base_metrics_dip(
         };
     }
     return StateMetricsDip{
-        w * f,
+        w_scaled,
         h * f,
         r * f,
         0.0f,
@@ -138,7 +142,8 @@ OverlayGeometry compute_geometry(
     bool has_media,
     bool mode_grid_open,
     bool has_multi_sessions,
-    int visible_grid_count) {
+    int visible_grid_count,
+    float compact_width_override_dip) {
     OverlayGeometry g{};
     g.shape = shape;
     g.state = state;
@@ -154,7 +159,7 @@ OverlayGeometry compute_geometry(
     }
 
     g.visible = true;
-    const auto m = base_metrics_dip(shape, state, scale, lyrics_open, active_tab, has_media, mode_grid_open, visible_grid_count);
+    const auto m = base_metrics_dip(shape, state, scale, lyrics_open, active_tab, has_media, mode_grid_open, visible_grid_count, compact_width_override_dip);
     g.metrics = m;
 
     const float max_body_w = std::max(96.0f, work_area.width - SCREEN_MARGIN_DIP * 2.0f - m.shoulder * 2.0f);
@@ -193,7 +198,7 @@ OverlayGeometry compute_geometry(
         g.title_x = g.cover_x + g.cover_size + 8.0f * f;
         g.title_h = 20.0f * f;
         g.title_y = ly + (body_h - g.title_h) * 0.5f;
-        g.title_w = std::max(24.0f, (lx + body_w - 36.0f * f) - g.title_x);
+        g.title_w = std::max(24.0f, (g.compact_wave_x - 8.0f * f) - g.title_x);
     }
 
     if (state == VisualState::Expanded) {

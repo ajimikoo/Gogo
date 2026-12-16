@@ -90,6 +90,8 @@ public:
     bool update_lyric_surface(const core::AppState& state, float dpi_scale);
     void update_music_volume_label(const core::AppState& state, float dpi_scale);
     void check_or_recover_device(float dpi_scale, const core::AppState& state);
+    float measure_compact_width_dip(const core::AppState& state) const;
+    bool update_compact_title_surface(const core::AppState& state, float dpi_scale);
 
     SurfaceResources& resources() { return res_; }
     const SurfaceResources& resources() const { return res_; }
@@ -135,6 +137,9 @@ private:
     float cached_exp_title_w_ = 0.0f;
     std::wstring cached_exp_title_;
     std::wstring cached_exp_artist_;
+    float cached_compact_title_w_ = 0.0f;
+    std::wstring cached_compact_title_;
+    bool cached_compact_hc_ = false;
     bool cached_exp_text_hc_ = false;
     core::Rgb cached_media_btn_accent_{};
     bool cached_media_btn_muted_ = false;

@@ -11,6 +11,8 @@ inline constexpr float WAVE_PITCH_DIP = 4.2f;
 inline constexpr float WAVE_WIDTH_DIP = 4 * WAVE_PITCH_DIP + WAVE_BAR_WIDTH_DIP;
 inline constexpr float NOTCH_SHOULDER_DIP = 10.0f;
 inline constexpr float NOTCH_EXPANDED_SHOULDER_DIP = 16.0f;
+inline constexpr float COMPACT_LYRICS_MIN_WIDTH_DIP = 156.0f;
+inline constexpr float COMPACT_LYRICS_MAX_WIDTH_DIP = 392.0f;
 inline constexpr float CAPSULE_TOP_GAP_DIP = 10.0f;
 inline constexpr float MIN_BUTTON_TARGET_DIP = 32.0f;
 
@@ -196,7 +198,8 @@ StateMetricsDip base_metrics_dip(
     PanelTab active_tab = PanelTab::Music,
     bool has_media = true,
     bool mode_grid_open = false,
-    int visible_grid_count = 2);
+    int visible_grid_count = 2,
+    float compact_width_override_dip = 0.0f);
 RectDip max_surface_bounds_dip(OverlayShape shape, PanelScale scale, WorkAreaDip work_area);
 RectPx dip_to_px_rect(RectDip r, float dpi_scale);
 OverlayGeometry compute_geometry(
@@ -210,7 +213,8 @@ OverlayGeometry compute_geometry(
     bool has_media = true,
     bool mode_grid_open = false,
     bool has_multi_sessions = false,
-    int visible_grid_count = 2);
+    int visible_grid_count = 2,
+    float compact_width_override_dip = 0.0f);
 bool point_in_rounded_rect(float px, float py, RectDip r, float radius);
 bool point_in_surface_contour(const OverlayGeometry& g, float px, float py);
 HitZone hit_test_local_dip(

@@ -556,6 +556,35 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
         fixture = ctrl.sm.state();
         present("lyrics_restored");
 
+        // Dynamic Compact Lyrics snapshots (long & short lines)
+        fixture.panel_open = false;
+        fixture.visual_state = core::VisualState::CompactMusic;
+        fixture.lyrics.lines = {{0, L"Ombak"}, {1000, L"Angin membawa nada dari pelabuhan"}};
+        fixture.lyrics.status = core::LyricsStatus::Synced;
+        fixture.active_lyric_idx = 1;
+        auto present_compact = [&](const char* name) {
+            core::AppEffects fx{};
+            fx.visual_changed = fx.lyrics_changed = fx.track_changed = true;
+            fx.immediate = true;
+            ctrl.compositor->ApplyState(fixture, fx, ctrl.mon.dpi_scale, ctrl.mon.work_area);
+            const float cw = ctrl.compositor->measure_compact_width_dip(fixture);
+            const auto frame = core::compute_geometry(fixture.config.shape, core::VisualState::CompactMusic,
+                fixture.config.scale, ctrl.mon.work_area, ctrl.mon.dpi_scale, false,
+                core::PanelTab::Music, true, false, false, 2, cw);
+            wait_settled();
+            snap_now(name, &frame);
+        };
+        present_compact("cpp_notch_compact_lyrics_wide");
+        fixture.active_lyric_idx = 0;
+        present_compact("cpp_notch_compact_lyrics_short");
+        {
+            core::AppEffects restore_fx{};
+            restore_fx.visual_changed = restore_fx.lyrics_changed = restore_fx.grid_changed = restore_fx.track_changed = true;
+            restore_fx.immediate = true;
+            ctrl.compositor->ApplyState(ctrl.sm.state(), restore_fx, ctrl.mon.dpi_scale, ctrl.mon.work_area);
+            wait_settled();
+        }
+
         core::DeviceStatus mdev = ctrl.sm.state().device;
         mdev.audio_available = true;
         mdev.volume_pct = 72;

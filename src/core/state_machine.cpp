@@ -27,6 +27,9 @@ VisualState StateMachine::resolve_visual_state() const {
     if (state_.hud.has_value()) {
         return VisualState::Hud;
     }
+    if (state_.config.lyrics_enabled && state_.media.has_value()) {
+        return VisualState::CompactMusic;
+    }
     // PRD.md idle rule: paused media with no active HUD/panel yields Idle/Hidden.
     if (!state_.media.has_value() || !state_.media->playing) {
         return state_.config.hide_when_idle ? VisualState::Hidden : VisualState::Idle;

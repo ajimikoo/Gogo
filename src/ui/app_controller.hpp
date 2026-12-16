@@ -70,6 +70,7 @@ struct AppController {
     uint64_t last_wheel_mode_ms = 0;
     uint64_t msg_wakeups = 0;
     core::HitZone keyboard_focus_zone = core::HitZone::Outside;
+    float compact_lyric_width_dip = 0.0f;
     std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
 
     explicit AppController(core::AppState initial_state)
@@ -97,7 +98,7 @@ struct AppController {
         return core::compute_geometry(
             st.config.shape, st.visual_state, st.config.scale, mon.work_area, mon.dpi_scale,
             lyrics_open, st.active_tab, st.media.has_value(), st.mode_grid_open,
-            multi_sess, static_cast<int>(modes.size()));
+            multi_sess, static_cast<int>(modes.size()), compact_lyric_width_dip);
     }
 
     core::OverlayGeometry current_visible_geom() const {

@@ -1142,6 +1142,54 @@ void test_selat05_sprint02_navigation_grid_header_and_multisession() {
     assert(fx.cancel_lyrics_fetch);
 }
 
+void test_compact_lyrics_always_visible_and_dynamic_width() {
+    AppState st{};
+    st.config.hide_when_idle = true;
+    st.config.lyrics_enabled = false;
+    MediaTrack tr{};
+    tr.session_id = L"spotify.exe";
+    tr.title = L"Pasang";
+    tr.artist = L"Ranu";
+    tr.duration_sec = 200;
+    tr.playing = false;
+    st.media = tr;
+
+    StateMachine sm(st);
+    // Lyrics OFF + paused + hide_when_idle => Hidden
+    assert(sm.state().visual_state == VisualState::Hidden);
+
+    // Turning lyrics ON keeps CompactMusic active even when paused and hide_when_idle=true
+    auto fx = sm.handle_event(AppEvent{.type = EventType::ToggleLyricsClicked}, 1000);
+    assert(sm.state().config.lyrics_enabled);
+    assert(sm.state().visual_state == VisualState::CompactMusic);
+    assert(fx.visual_changed);
+
+    // Turning lyrics OFF returns paused + hide_when_idle back to Hidden
+    fx = sm.handle_event(AppEvent{.type = EventType::ToggleLyricsClicked}, 1100);
+    assert(!sm.state().config.lyrics_enabled);
+    assert(sm.state().visual_state == VisualState::Hidden);
+
+    // Dynamic compact width override clamping and symmetric wave/title spacing
+    const WorkAreaDip wa{0, 0, 1920, 1032};
+    const auto g_default = compute_geometry(OverlayShape::Notch, VisualState::CompactMusic, PanelScale::Standard, wa, 1.0f);
+    assert(g_default.metrics.width == 192.0f);
+
+    const auto g_short = compute_geometry(OverlayShape::Notch, VisualState::CompactMusic, PanelScale::Standard, wa, 1.0f,
+        false, PanelTab::Music, true, false, false, 2, 110.0f);
+    assert(g_short.metrics.width == COMPACT_LYRICS_MIN_WIDTH_DIP);
+    assert(g_short.title_w < g_default.title_w);
+
+    const auto g_wide = compute_geometry(OverlayShape::Notch, VisualState::CompactMusic, PanelScale::Standard, wa, 1.0f,
+        false, PanelTab::Music, true, false, false, 2, 310.0f);
+    assert(g_wide.metrics.width == 310.0f);
+    assert(g_wide.title_w > g_default.title_w);
+    assert(std::abs((g_wide.compact_wave_x - 8.0f) - (g_wide.title_x + g_wide.title_w)) < 0.01f);
+
+    const auto g_max = compute_geometry(OverlayShape::Notch, VisualState::CompactMusic, PanelScale::Standard, wa, 1.0f,
+        false, PanelTab::Music, true, false, false, 2, 520.0f);
+    assert(g_max.metrics.width == COMPACT_LYRICS_MAX_WIDTH_DIP);
+}
+
 } // namespace
 
 int main() {
@@ -1160,6 +1208,7 @@ int main() {
     test_monitor_centering_across_taskbar_edges();
     test_lrclib_consent_cancellation_and_structured_key();
     test_selat05_sprint02_navigation_grid_header_and_multisession();
-    std::cout << "All gogoisland_core_tests passed (15/15).\n";
+    test_compact_lyrics_always_visible_and_dynamic_width();
+    std::cout << "All gogoisland_core_tests passed (16/16).\n";
     return 0;
 }

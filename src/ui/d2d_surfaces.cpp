@@ -147,7 +147,36 @@ void draw_text_block(
 
     winrt::com_ptr<ID2D1SolidColorBrush> brush;
     winrt::check_hresult(dc->CreateSolidColorBrush(color, brush.put()));
-    dc->DrawTextLayout(D2D1::Point2F(origin_x, origin_y), layout.get(), brush.get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+    float dx = 96.0f;
+    float dy = 96.0f;
+    dc->GetDpi(&dx, &dy);
+    const float sx = std::max(1.0f, dx / 96.0f);
+    const float sy = std::max(1.0f, dy / 96.0f);
+    const float ox = std::round(origin_x * sx) / sx;
+    const float oy = std::round(origin_y * sy) / sy;
+    dc->DrawTextLayout(D2D1::Point2F(ox, oy), layout.get(), brush.get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+}
+
+std::wstring resolve_compact_label(const core::AppState& state) {
+    if (!state.media.has_value()) {
+        return {};
+    }
+    if (state.config.lyrics_enabled && !state.lyrics.lines.empty()) {
+        if (state.lyrics.status == core::LyricsStatus::Synced ||
+            state.lyrics.status == core::LyricsStatus::Simulated) {
+            if (state.active_lyric_idx >= 0 &&
+                state.active_lyric_idx < static_cast<int>(state.lyrics.lines.size())) {
+                const auto& line = state.lyrics.lines[static_cast<size_t>(state.active_lyric_idx)].text;
+                return line.empty() ? std::wstring(L"\x266A") : line;
+            }
+        } else {
+            const auto& line = state.lyrics.lines[0].text;
+            if (!line.empty()) {
+                return line;
+            }
+        }
+    }
+    return state.media->title;
 }
 
 void draw_laguna_eyes(ID2D1DeviceContext* dc, float cx, float cy, float scale, bool high_contrast, D2D1_COLOR_F hc_fg) {
@@ -310,6 +339,8 @@ void D2DSurfaceFactory::recreate_device_resources(float dpi_scale, const core::A
     cached_exp_title_w_ = 0.0f;
     cached_exp_title_.clear();
     cached_exp_artist_.clear();
+    cached_compact_title_w_ = 0.0f;
+    cached_compact_title_.clear();
     cached_pos_sec_ = UINT32_MAX;
     cached_dur_sec_ = UINT32_MAX;
     cached_lyric_idx_ = -2;
@@ -382,6 +413,7 @@ void D2DSurfaceFactory::draw_to_surface(
     POINT offset{};
     winrt::check_hresult(interop->BeginDraw(nullptr, __uuidof(ID2D1DeviceContext), dc.put_void(), &offset));
     dc->SetDpi(96.0f * dpi_scale, 96.0f * dpi_scale);
+    dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     dc->SetTransform(D2D1::Matrix3x2F::Translation(offset.x / dpi_scale, offset.y / dpi_scale));
     dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     fn(dc.get());
@@ -788,8 +820,6 @@ void D2DSurfaceFactory::rebuild_media_surfaces(const core::AppState& state, floa
     const bool lyrics_open = state.config.lyrics_enabled && state.media.has_value();
     const bool multi_sess = (core::count_controllable_sessions(state.sessions) > 1);
 
-    const auto compact_g = core::compute_geometry(
-        state.config.shape, core::VisualState::CompactMusic, state.config.scale, work_area_, dpi_scale);
     const auto exp_g = core::compute_geometry(
         state.config.shape, core::VisualState::Expanded, state.config.scale, work_area_, dpi_scale,
         lyrics_open, core::PanelTab::Music, true, false, multi_sess);
@@ -913,20 +943,14 @@ void D2DSurfaceFactory::rebuild_media_surfaces(const core::AppState& state, floa
         }
     });
 
-    const bool same_text = res_.title_compact && res_.title_expanded && res_.artist_line &&
+    update_compact_title_surface(state, dpi_scale);
+
+    const bool same_text = res_.title_expanded && res_.artist_line &&
         std::abs(cached_exp_title_w_ - exp_g.title_w) < 0.5f &&
         cached_exp_title_ == track.title &&
         cached_exp_artist_ == track.artist &&
         cached_exp_text_hc_ == state.high_contrast;
     if (!same_text) {
-        if (!res_.title_compact || cached_exp_title_ != track.title || cached_exp_text_hc_ != state.high_contrast) {
-            res_.title_compact = create_surface(compact_g.title_w, compact_g.title_h, dpi_scale);
-            draw_to_surface(res_.title_compact, dpi_scale, [&](ID2D1DeviceContext* dc) {
-                draw_text_block(dc, dwrite_.get(), fmt_title_.get(), ellipsis_.get(),
-                    track.title, compact_g.title_w, compact_g.title_h, DWRITE_TEXT_ALIGNMENT_LEADING, pal.fg);
-            });
-        }
-
         res_.title_expanded = create_surface(exp_g.title_w, exp_g.title_h, dpi_scale);
         draw_to_surface(res_.title_expanded, dpi_scale, [&](ID2D1DeviceContext* dc) {
             draw_text_block(dc, dwrite_.get(), fmt_title_lg_.get(), ellipsis_.get(),
@@ -1215,10 +1239,10 @@ bool D2DSurfaceFactory::update_lyric_surface(const core::AppState& state, float 
         winrt::check_hresult(line->SetMaxHeight(height + 0.1f));
         DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
         winrt::check_hresult(line->SetTrimming(&trim, ellipsis_.get()));
-        const float y = (lh - height) * 0.5f;
+        const float y = std::round(((lh - height) * 0.5f) * dpi_scale) / dpi_scale;
         winrt::com_ptr<ID2D1SolidColorBrush> brush;
         winrt::check_hresult(dc->CreateSolidColorBrush(active_col, brush.put()));
-        dc->DrawTextLayout(D2D1::Point2F(0, y), line.get(), brush.get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+        dc->DrawTextLayout(D2D1::Point2F(0.0f, y), line.get(), brush.get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
 
         constexpr float context_h = 16.0f;
         if (has_three_lines && y >= context_h + 1.0f) {
@@ -1262,6 +1286,57 @@ void D2DSurfaceFactory::update_music_volume_label(const core::AppState& state, f
         draw_text_block(dc, dwrite_.get(), fmt_time_.get(), nullptr,
             txt, 42.0f, 16.0f, DWRITE_TEXT_ALIGNMENT_TRAILING, pal.sec, true);
     });
+}
+
+float D2DSurfaceFactory::measure_compact_width_dip(const core::AppState& state) const {
+    if (!state.config.lyrics_enabled || !state.media.has_value()) {
+        return 0.0f;
+    }
+    const std::wstring label = resolve_compact_label(state);
+    float text_w = 0.0f;
+    if (!label.empty() && dwrite_ && fmt_title_) {
+        winrt::com_ptr<IDWriteTextLayout> layout;
+        if (SUCCEEDED(dwrite_->CreateTextLayout(
+                label.c_str(), static_cast<UINT32>(label.size()),
+                fmt_title_.get(), 640.0f, 32.0f, layout.put())) && layout) {
+            layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            DWRITE_TEXT_METRICS m{};
+            if (SUCCEEDED(layout->GetMetrics(&m))) {
+                text_w = std::ceil(m.widthIncludingTrailingWhitespace);
+            }
+        }
+    }
+    const float f = core::scale_factor(state.config.scale);
+    const float inset = (state.config.shape == core::OverlayShape::Capsule ? 10.0f : 9.0f) * f;
+    const float total_w = inset + 22.0f * f + 8.0f * f + text_w + 8.0f * f + core::WAVE_WIDTH_DIP + inset;
+    return std::clamp(total_w, core::COMPACT_LYRICS_MIN_WIDTH_DIP * f, core::COMPACT_LYRICS_MAX_WIDTH_DIP * f);
+}
+
+bool D2DSurfaceFactory::update_compact_title_surface(const core::AppState& state, float dpi_scale) {
+    if (!state.media.has_value()) {
+        return false;
+    }
+    const auto pal = resolve_theme_palette(state.high_contrast);
+    const float compact_w_override = measure_compact_width_dip(state);
+    const auto compact_g = core::compute_geometry(
+        state.config.shape, core::VisualState::CompactMusic, state.config.scale, work_area_, dpi_scale,
+        false, core::PanelTab::Music, true, false, false, 2, compact_w_override);
+    const std::wstring label = resolve_compact_label(state);
+    const bool same_size = res_.title_compact && std::abs(cached_compact_title_w_ - compact_g.title_w) < 0.2f;
+    if (same_size && cached_compact_title_ == label && cached_compact_hc_ == state.high_contrast) {
+        return false;
+    }
+    if (!same_size) {
+        res_.title_compact = create_surface(compact_g.title_w, compact_g.title_h, dpi_scale);
+    }
+    draw_to_surface(res_.title_compact, dpi_scale, [&](ID2D1DeviceContext* dc) {
+        draw_text_block(dc, dwrite_.get(), fmt_title_.get(), ellipsis_.get(),
+            label, compact_g.title_w, compact_g.title_h, DWRITE_TEXT_ALIGNMENT_LEADING, pal.fg);
+    });
+    cached_compact_title_w_ = compact_g.title_w;
+    cached_compact_title_ = label;
+    cached_compact_hc_ = state.high_contrast;
+    return true;
 }
 
 } // namespace gogo::ui

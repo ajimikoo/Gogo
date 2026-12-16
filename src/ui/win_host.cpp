@@ -119,6 +119,7 @@ void AppController::position_window(bool immediate) {
     }
     if (compositor) {
         compositor->SetDpiAndSurface(mon.dpi_scale, exp_g, st);
+        compact_lyric_width_dip = compositor->measure_compact_width_dip(st);
         core::AppEffects fx{};
         fx.visual_changed = true;
         fx.track_changed = st.media.has_value();
@@ -219,13 +220,14 @@ void AppController::sync_timers() {
     }
 
     bool armed_lyric_timer = false;
-    if (st.visual_state == core::VisualState::Expanded &&
-        !st.mode_grid_open &&
-        st.active_mode == core::PanelMode::Music &&
+    const bool show_lyrics_now =
+        ((st.visual_state == core::VisualState::Expanded && !st.mode_grid_open && st.active_mode == core::PanelMode::Music) ||
+         (st.visual_state == core::VisualState::CompactMusic)) &&
         st.config.lyrics_enabled &&
         st.media.has_value() &&
         st.media->playing &&
-        !st.lyrics.lines.empty()) {
+        !st.lyrics.lines.empty();
+    if (show_lyrics_now) {
         const uint64_t pos_ms = core::project_position_ms(*st.media, now);
         for (const auto& line : st.lyrics.lines) {
             if (static_cast<uint64_t>(line.time_ms) > pos_ms) {
@@ -325,6 +327,10 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
         }
     }
 
+    if (compositor && (fx.lyrics_changed || fx.track_changed || fx.visual_changed || fx.theme_changed)) {
+        compact_lyric_width_dip = compositor->measure_compact_width_dip(st);
+    }
+
     const bool was_scale_change = (fx.immediate && fx.monitor_changed) ||
         (fx.immediate && fx.visual_changed && (fx.theme_changed || fx.monitor_changed));
     if (was_scale_change || (fx.immediate && fx.visual_changed && !st.effective_reduced_motion() && fx.save_config)) {
@@ -351,11 +357,12 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
         }
 
         if (fx.visual_changed || fx.tab_changed || fx.mode_changed ||
-            fx.theme_changed || fx.track_changed || fx.hud_changed) {
+            fx.theme_changed || fx.track_changed || fx.hud_changed ||
+            (fx.lyrics_changed && st.visual_state == core::VisualState::CompactMusic)) {
             const auto target_g = current_geom();
-            const bool shell_resize = (fx.tab_changed || fx.mode_changed || fx.grid_changed) &&
-                (prev_visual == core::VisualState::Expanded) &&
-                (st.visual_state == core::VisualState::Expanded);
+            const bool shell_resize = (fx.tab_changed || fx.mode_changed || fx.grid_changed ||
+                (!fx.visual_changed && fx.lyrics_changed && st.visual_state == core::VisualState::CompactMusic)) &&
+                (prev_visual == st.visual_state);
             const bool expanding = (st.visual_state == core::VisualState::Expanded) && !shell_resize;
             const bool collapsing = (st.visual_state != core::VisualState::Expanded) && !shell_resize;
             motion.retarget(

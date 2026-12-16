@@ -34,6 +34,7 @@ public:
     void SetKeyboardFocusZone(core::HitZone zone, const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area);
     void BounceZone(core::HitZone zone, bool pressed_down = false);
     void ScrubPlaybackLive(const core::AppState& state, float dpi_scale, bool update_text);
+    float measure_compact_width_dip(const core::AppState& state) const;
     uint64_t commit_count() const { return commits_; }
     uint64_t anim_batch_count() const { return anim_batches_; }
     uint64_t animation_generation() const { return anim_gen_; }
@@ -54,6 +55,9 @@ private:
     void set_wave_animation(bool playing, bool compact_visible, bool reduced_motion, bool trigger_pulse);
     void reset_hover_visuals();
     void stop_all_animations();
+    winrt::Windows::UI::Composition::CompositionSurfaceBrush make_surface_brush(
+        const winrt::Windows::UI::Composition::CompositionDrawingSurface& surface,
+        bool crisp_nearest = false) const;
     void set_scalar_prop(const wchar_t* prop_name, float value);
 
     winrt::Windows::UI::Composition::SpringScalarNaturalMotionAnimation make_scalar_spring(
