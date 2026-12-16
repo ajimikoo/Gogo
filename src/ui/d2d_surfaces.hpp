@@ -41,7 +41,6 @@ struct SurfaceResources {
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
 
     // Music Expanded
-    winrt::Windows::UI::Composition::CompositionDrawingSurface music_glow{nullptr};
     winrt::Windows::UI::Composition::CompositionDrawingSurface cover_art{nullptr};
     winrt::Windows::UI::Composition::CompositionDrawingSurface app_badge{nullptr};
     winrt::Windows::UI::Composition::CompositionDrawingSurface title_compact{nullptr};

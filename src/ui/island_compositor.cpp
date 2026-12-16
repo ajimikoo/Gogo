@@ -254,14 +254,10 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     expanded_group_.Opacity(0.0f);
     content_clip_.Children().InsertAtTop(expanded_group_);
 
-    // Subtle internal Music glow (behind artwork & controls inside expanded_group_)
     music_tab_container_ = compositor_.CreateContainerVisual();
     expanded_group_.Children().InsertAtTop(music_tab_container_);
 
-    music_glow_visual_ = compositor_.CreateSpriteVisual();
-    music_tab_container_.Children().InsertAtTop(music_glow_visual_);
-
-    // Shared morphing cover + badge overlay + compact title + waveform above background glow
+    // Shared morphing cover + badge overlay + compact title + waveform
     cover_visual_ = compositor_.CreateSpriteVisual();
     cover_clip_ = compositor_.CreateRoundedRectangleGeometry();
     cover_visual_.Clip(compositor_.CreateGeometricClip(cover_clip_));
@@ -953,12 +949,6 @@ void IslandCompositor::sync_media_brushes_and_positions(
         state.config.shape, core::VisualState::Expanded, state.config.scale, work_area, dpi_scale,
         lyrics_open, core::PanelTab::Music, true, false, multi_sess);
     const float f = core::scale_factor(state.config.scale);
-
-    if (r.music_glow) {
-        music_glow_visual_.Size({exp_g.music_glow_rect.width, exp_g.music_glow_rect.height});
-        music_glow_visual_.Offset({exp_g.music_glow_rect.x, exp_g.music_glow_rect.y, 0.0f});
-        music_glow_visual_.Brush(compositor_.CreateSurfaceBrush(r.music_glow));
-    }
 
     cover_visual_.Brush(compositor_.CreateSurfaceBrush(r.cover_art));
     if (r.app_badge) {

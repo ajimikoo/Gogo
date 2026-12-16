@@ -173,7 +173,6 @@ struct OverlayGeometry {
     RectDip lyric_hit{};
     RectDip lyric_rect{};
     RectDip lyric_divider{};
-    RectDip music_glow_rect{};
     RectDip music_vol_hit{};
     RectDip music_vol_mute_hit{};
     RectDip music_vol_track{};

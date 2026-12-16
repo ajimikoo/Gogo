@@ -137,7 +137,6 @@ private:
 
     // Music Mode
     winrt::Windows::UI::Composition::ContainerVisual music_tab_container_{nullptr};
-    winrt::Windows::UI::Composition::SpriteVisual music_glow_visual_{nullptr};
     winrt::Windows::UI::Composition::ContainerVisual meta_layer_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual app_badge_visual_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual title_expanded_{nullptr};

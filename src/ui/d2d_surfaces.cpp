@@ -806,7 +806,6 @@ void D2DSurfaceFactory::rebuild_media_surfaces(const core::AppState& state, floa
     if (!state.media.has_value()) {
         has_cover_cache_ = false;
         res_.app_badge = nullptr;
-        res_.music_glow = nullptr;
         return;
     }
     const auto& track = *state.media;
@@ -820,27 +819,6 @@ void D2DSurfaceFactory::rebuild_media_surfaces(const core::AppState& state, floa
     const auto exp_g = core::compute_geometry(
         state.config.shape, core::VisualState::Expanded, state.config.scale, core::WorkAreaDip{}, dpi_scale,
         lyrics_open, core::PanelTab::Music, true, false, multi_sess);
-
-    // Subtle internal radial accent glow behind artwork (Selat-05.html .page.p0)
-    const float gw = std::max(120.0f, exp_g.music_glow_rect.width);
-    const float gh = std::max(120.0f, exp_g.music_glow_rect.height);
-    res_.music_glow = create_surface(gw, gh, dpi_scale);
-    draw_to_surface(res_.music_glow, dpi_scale, [&](ID2D1DeviceContext* dc) {
-        if (state.high_contrast) return;
-        const D2D1_GRADIENT_STOP stops[2] = {
-            {0.0f, to_d2d(track.accent, 0.17f)},
-            {1.0f, to_d2d(track.accent, 0.0f)},
-        };
-        winrt::com_ptr<ID2D1GradientStopCollection> sc;
-        winrt::check_hresult(dc->CreateGradientStopCollection(stops, 2, sc.put()));
-        winrt::com_ptr<ID2D1RadialGradientBrush> rbr;
-        const float cx = (exp_g.cover_x - exp_g.local_body.x) + exp_g.cover_size * 0.5f;
-        const float cy = (exp_g.cover_y - exp_g.local_body.y) + exp_g.cover_size * 0.5f;
-        winrt::check_hresult(dc->CreateRadialGradientBrush(
-            D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx, cy), D2D1::Point2F(0.0f, 0.0f), 190.0f * f, 150.0f * f),
-            sc.get(), rbr.put()));
-        dc->FillRectangle(D2D1::RectF(0.0f, 0.0f, gw, gh), rbr.get());
-    });
 
     const float cover_dip = exp_g.cover_size;
     const bool bgra_empty = track.cover_bgra.empty();

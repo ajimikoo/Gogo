@@ -275,8 +275,6 @@ OverlayGeometry compute_geometry(
             ? (g.session_next_hit.x - 6.0f * f)
             : (lx + body_w - pad_h);
 
-        g.music_glow_rect = RectDip{lx, ly, std::min(body_w, 290.0f * f), body_h};
-
         if (lyrics_open) {
             const float div_x = cx;
             g.lyric_divider = RectDip{div_x, music_top + 2.0f * f, 1.0f, 80.0f * f};
