@@ -47,7 +47,8 @@ StateMetricsDip base_metrics_dip(
     bool lyrics_open,
     PanelTab active_tab,
     bool has_media,
-    bool mode_grid_open) {
+    bool mode_grid_open,
+    int visible_grid_count) {
     if (state == VisualState::Hidden) {
         return StateMetricsDip{};
     }
@@ -60,7 +61,9 @@ StateMetricsDip base_metrics_dip(
         } else if (active_tab == PanelTab::Music && has_media) {
             variant = lyrics_open ? PanelLayoutVariant::MusicWideLyrics : PanelLayoutVariant::Music;
         }
-        return expanded_metrics_dip(shape, variant, scale);
+        auto metrics = expanded_metrics_dip(shape, variant, scale);
+        if (mode_grid_open && visible_grid_count <= 4) metrics.height = 156.0f * f;
+        return metrics;
     }
 
     float w = 0.0f;
@@ -154,7 +157,7 @@ OverlayGeometry compute_geometry(
     }
 
     g.visible = true;
-    const auto m = base_metrics_dip(shape, state, scale, lyrics_open, active_tab, has_media, mode_grid_open);
+    const auto m = base_metrics_dip(shape, state, scale, lyrics_open, active_tab, has_media, mode_grid_open, visible_grid_count);
     g.metrics = m;
 
     const float max_body_w = std::max(96.0f, work_area.width - SCREEN_MARGIN_DIP * 2.0f - m.shoulder * 2.0f);
@@ -217,32 +220,26 @@ OverlayGeometry compute_geometry(
         g.header_settings_hit = RectDip{lx + body_w - pad_h + 4.0f * f - hdr_btn_w, hdr_y, hdr_btn_w, hdr_h};
         g.header_pin_hit = RectDip{g.header_settings_hit.x - hdr_gap - hdr_btn_w, hdr_y, hdr_btn_w, hdr_h};
         const float clk_w = 46.0f * f;
-        g.header_clock_rect = RectDip{g.header_pin_hit.x - 4.0f * f - clk_w, hdr_cy - 9.0f * f, clk_w, 18.0f * f};
+        g.header_clock_rect = RectDip{g.header_pin_hit.x - 9.0f * f - clk_w, hdr_cy - 9.0f * f, clk_w, 18.0f * f};
 
         // Keep legacy tab rects non-overlapping in case external callers inspect them
         g.tab_music = g.header_mode_hit;
         g.tab_time = g.header_pin_hit;
         g.tab_device = g.header_settings_hit;
 
-        // 4 x 2 Navigation Grid (S05-03)
-        const float gy0 = ly + 48.0f * f;
-        const float grid_w = std::max(160.0f, body_w - pad_h * 2.0f);
-        const float grid_h = std::max(96.0f, body_h - 48.0f * f - pad_bot);
-        const float cell_gx = 6.0f * f;
-        const float cell_gy = 4.0f * f;
-        const float cell_w = (grid_w - cell_gx * 3.0f) * 0.25f;
-        const float cell_h = (grid_h - cell_gy) * 0.5f;
-        const float gx0 = lx + pad_h;
-        (void)visible_grid_count;
-        for (int i = 0; i < 8; ++i) {
-            const int col = i % 4;
+        // Center each populated row independently, including a partial last row.
+        const int count = std::clamp(visible_grid_count, 0, 8);
+        const int rows = count > 4 ? 2 : 1;
+        const float gap = 6.0f * f;
+        const float cell_w = std::min(104.0f * f,
+            (body_w - pad_h * 2.0f + gap) / std::max(1, std::min(count, 4)) - gap);
+        const float cell_h = std::min(88.0f * f, (body_h - 64.0f * f - gap * (rows - 1)) / rows);
+        for (int i = 0; i < count; ++i) {
             const int row = i / 4;
-            g.grid_cells[i] = RectDip{
-                gx0 + col * (cell_w + cell_gx),
-                gy0 + row * (cell_h + cell_gy),
-                cell_w,
-                cell_h,
-            };
+            const int columns = std::min(4, count - row * 4);
+            const float offset = (i % 4 - (columns - 1) * 0.5f) * (cell_w + gap);
+            g.grid_cells[i] = {cx + offset - cell_w * 0.5f,
+                ly + 50.0f * f + row * (cell_h + gap), cell_w, cell_h};
         }
 
         // Music Expanded (480x232 single-column or 568x232 wide lyrics)
@@ -265,7 +262,7 @@ OverlayGeometry compute_geometry(
         }
         const float badge_s = 23.0f * f;
         g.badge_rect = RectDip{
-            g.cover_x + g.cover_size - badge_s + 5.0f * f,
+            g.cover_x + g.cover_size - badge_s + 3.0f * f,
             g.cover_y + g.cover_size - badge_s + 3.0f * f,
             badge_s,
             badge_s,
@@ -276,15 +273,16 @@ OverlayGeometry compute_geometry(
             : (lx + body_w - pad_h);
 
         if (lyrics_open) {
-            const float div_x = cx;
+            const float div_x = std::clamp(cx - 18.0f * f,
+                g.cover_x + 160.0f * f, g.cover_x + 220.0f * f);
             g.lyric_divider = RectDip{div_x, music_top + 2.0f * f, 1.0f, 80.0f * f};
-            const float lyric_x = div_x + 15.0f * f;
+            const float lyric_x = div_x + 13.0f * f;
             g.lyric_rect = RectDip{lyric_x, music_top, std::max(80.0f, right_edge - lyric_x), 84.0f * f};
 
             g.title_x = g.cover_x + g.cover_size + 16.0f * f;
             g.title_y = g.cover_y + 4.0f * f;
             g.title_h = 26.0f * f;
-            g.title_w = std::max(56.0f, (div_x - 10.0f * f) - g.title_x);
+            g.title_w = std::max(32.0f, (div_x - 10.0f * f) - g.title_x);
             g.music_wave_x = g.title_x;
             g.music_wave_y = g.title_y + 52.0f * f;
             g.music_wave_scale = 1.0f;
@@ -294,13 +292,13 @@ OverlayGeometry compute_geometry(
         } else {
             g.lyric_divider = RectDip{};
             g.lyric_rect = RectDip{};
-            g.music_wave_scale = 1.30f;
+            g.music_wave_scale = 1.28f;
             const float scaled_wave_w = WAVE_WIDTH_DIP * g.music_wave_scale;
-            g.music_wave_x = right_edge - scaled_wave_w - 8.0f * f;
+            g.music_wave_x = right_edge - scaled_wave_w - 6.0f * f;
             g.music_wave_y = g.cover_y + (g.cover_size - 14.0f) * 0.5f;
 
             g.title_x = g.cover_x + g.cover_size + 16.0f * f;
-            g.title_y = g.cover_y + 14.0f * f;
+            g.title_y = g.cover_y + 15.0f * f;
             g.title_h = 26.0f * f;
             g.title_w = std::max(60.0f, (g.music_wave_x - 12.0f * f) - g.title_x);
 
@@ -334,7 +332,7 @@ OverlayGeometry compute_geometry(
         const float seek_x = g.time_elapsed_x + time_w + time_gap;
         const float seek_r = g.time_duration_x - time_gap;
         const float track_w = std::max(60.0f, seek_r - seek_x);
-        g.seek_track = RectDip{seek_x, seek_cy - 2.0f * f, track_w, 4.0f * f};
+        g.seek_track = RectDip{seek_x, seek_cy - 1.5f * f, track_w, 3.0f * f};
         g.seek_hit = RectDip{g.seek_track.x - 4.0f * f, seek_cy - MIN_BUTTON_TARGET_DIP * 0.5f, track_w + 8.0f * f, MIN_BUTTON_TARGET_DIP};
 
         g.music_vol_mute_hit = RectDip{lx + pad_h, seek_cy - MIN_BUTTON_TARGET_DIP * 0.5f, side, MIN_BUTTON_TARGET_DIP};

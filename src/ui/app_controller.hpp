@@ -59,6 +59,7 @@ struct AppController {
     bool automated_mode = false;
     bool tracking_mouse = false;
     bool cursor_hand = false;
+    core::HitZone pressed_zone = core::HitZone::Outside;
     bool dragging_seek = false;
     bool dragging_vol = false;
     bool dragging_music_vol = false;
@@ -92,7 +93,7 @@ struct AppController {
             st.config.lyrics_enabled &&
             st.media.has_value();
         const bool multi_sess = (core::count_controllable_sessions(st.sessions) > 1);
-        const auto modes = core::available_modes();
+        const auto& modes = st.grid_modes;
         return core::compute_geometry(
             st.config.shape, st.visual_state, st.config.scale, mon.work_area, mon.dpi_scale,
             lyrics_open, st.active_tab, st.media.has_value(), st.mode_grid_open,
@@ -108,10 +109,17 @@ struct AppController {
         const uint64_t t = now_ms();
         const auto visible_g = motion.live_contour_geometry(target_g, t);
         const bool clickable = motion.controls_clickable(target_g, t, st.panel_open);
-        return core::hit_test_local_dip(
+        const auto zone = core::hit_test_local_dip(
             target_g, lx, ly, st.active_tab, core::count_controllable_sessions(st.sessions) > 1,
             st.music_volume_open, &visible_g, clickable, st.mode_grid_open,
-            static_cast<int>(core::available_modes().size()), st.media.has_value());
+            static_cast<int>(st.grid_modes.size()), st.media.has_value());
+        if (st.media && ((zone == core::HitZone::Prev && !st.media->can_prev) ||
+            (zone == core::HitZone::Next && !st.media->can_next) ||
+            (zone == core::HitZone::PlayPause && !st.media->can_play_pause) ||
+            (zone == core::HitZone::SeekBar && (!st.media->can_seek || !st.media->duration_sec)))) {
+            return core::HitZone::Body;
+        }
+        return zone;
     }
 
     void update_hotkey();

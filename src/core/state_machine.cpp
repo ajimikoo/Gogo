@@ -479,7 +479,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
 
         case EventType::GridNavigate:
             if (state_.mode_grid_open) {
-                const auto modes = available_modes();
+                const auto& modes = state_.grid_modes;
                 const int count = static_cast<int>(modes.size());
                 if (count > 0) {
                     const int cur = std::clamp(state_.grid_focus_idx, 0, count - 1);
@@ -498,7 +498,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
 
         case EventType::GridConfirmFocused:
             if (state_.mode_grid_open) {
-                const auto modes = available_modes();
+                const auto& modes = state_.grid_modes;
                 if (!modes.empty()) {
                     const int idx = std::clamp(state_.grid_focus_idx, 0, static_cast<int>(modes.size()) - 1);
                     apply_mode_selection(modes[static_cast<size_t>(idx)], fx, now_ms, true);
@@ -508,7 +508,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
 
         case EventType::CycleModeStep:
             if (state_.panel_open && !state_.mode_grid_open) {
-                const auto modes = available_modes();
+                const auto& modes = state_.grid_modes;
                 if (modes.size() > 1) {
                     const int count = static_cast<int>(modes.size());
                     const int cur = available_mode_grid_index(state_.active_mode);
@@ -576,6 +576,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             state_.config.lyrics_enabled = !state_.config.lyrics_enabled;
             fx.save_config = true;
             fx.lyrics_changed = true;
+            fx.header_changed = true;
             if (state_.visual_state == VisualState::Expanded && state_.active_tab == PanelTab::Music) {
                 fx.visual_changed = true;
             }
@@ -643,6 +644,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             const bool prev_multi = (count_controllable_sessions(state_.sessions) > 1);
             state_.sessions = ev.real_sessions;
             const bool next_multi = (count_controllable_sessions(state_.sessions) > 1);
+            fx.track_changed = prev_multi != next_multi;
             if (ev.real_media.has_value()) {
                 // Guard against stale async GSMTC responses from a previously selected session
                 // when the user just switched to another still-present session.
@@ -656,9 +658,6 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                         }
                     }
                     if (selected_still_present) {
-                        if (prev_multi != next_multi) {
-                            fx.track_changed = true;
-                        }
                         break;
                     }
                 }
@@ -690,10 +689,10 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 }
                 if (same_track) {
                     fx.playback_ticked = true;
-                    if (prev_multi != next_multi) {
-                        fx.track_changed = true;
-                    }
-                    if (state_.config.lyrics_enabled && prev_lyric_idx != state_.active_lyric_idx) {
+                    if (state_.config.lyrics_enabled && state_.lyrics.status == LyricsStatus::Disabled) {
+                        // A rapid A -> B -> A can return before B's first snapshot.
+                        refresh_lyrics_for_track(fx, now_ms);
+                    } else if (state_.config.lyrics_enabled && prev_lyric_idx != state_.active_lyric_idx) {
                         fx.lyrics_changed = true;
                     }
                 } else {
@@ -707,7 +706,6 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                         fx.lyrics_changed = true;
                     }
                 }
-                fx.grid_changed = true;
                 fx.sync_tray = true;
             } else if (state_.media.has_value() && !state_.media->simulated) {
                 state_.media.reset();
@@ -738,7 +736,6 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
 
             if (audio_changed || bright_changed || bat_changed || prev_dev.output_name != ev.device.output_name) {
                 fx.device_changed = true;
-                fx.grid_changed = true;
                 if (bat_changed) fx.clock_changed = true;
             }
 

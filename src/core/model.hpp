@@ -400,6 +400,7 @@ struct AppConfig {
 };
 
 struct AppState {
+    std::vector<PanelMode> grid_modes = available_modes();
     AppConfig config{};
     VisualState visual_state = VisualState::Idle;
     PanelTab active_tab = PanelTab::Music;

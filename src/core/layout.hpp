@@ -195,7 +195,8 @@ StateMetricsDip base_metrics_dip(
     bool lyrics_open = false,
     PanelTab active_tab = PanelTab::Music,
     bool has_media = true,
-    bool mode_grid_open = false);
+    bool mode_grid_open = false,
+    int visible_grid_count = 2);
 RectDip max_surface_bounds_dip(OverlayShape shape, PanelScale scale, WorkAreaDip work_area);
 RectPx dip_to_px_rect(RectDip r, float dpi_scale);
 OverlayGeometry compute_geometry(

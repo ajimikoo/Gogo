@@ -549,7 +549,6 @@ void test_selat05_sprint01_geometry_matrix_and_symmetry() {
                 for (const OverlayShape shape : {OverlayShape::Notch, OverlayShape::Capsule}) {
                     const auto exp_multi = compute_geometry(shape, VisualState::Expanded, scale, wa, dpi, false, PanelTab::Music, true, false, true);
                     const auto exp_wide = compute_geometry(shape, VisualState::Expanded, scale, wa, dpi, true, PanelTab::Music, true, false, true);
-                    const auto exp_grid = compute_geometry(shape, VisualState::Expanded, scale, wa, dpi, false, PanelTab::Music, true, true, false);
                     for (const auto& g : {exp_multi, exp_wide}) {
                         const RectDip music_targets[] = {
                             g.header_mode_hit, g.header_pin_hit, g.header_settings_hit,
@@ -584,9 +583,25 @@ void test_selat05_sprint01_geometry_matrix_and_symmetry() {
                         assert(!rects_overlap(g.music_vol_mute_hit, g.music_vol_track_hit));
                         assert(!rects_overlap(g.device_mute_hit, g.device_vol_hit));
                     }
-                    for (const auto& c : exp_grid.grid_cells) {
-                        assert(c.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
-                        assert(c.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                    for (int count = 1; count <= 8; ++count) {
+                        for (bool wide : {false, true}) {
+                            const auto grid = compute_geometry(shape, VisualState::Expanded, scale, wa,
+                                dpi, wide, PanelTab::Music, true, true, false, count);
+                            assert(std::abs(grid.metrics.height - (count <= 4 ? 156 : 244) * f) < 0.01f);
+                            assert(grid.metrics.width == (wide ? exp_wide : exp_multi).metrics.width);
+                            for (int i = 0; i < count; ++i) {
+                                const auto& c = grid.grid_cells[i];
+                                assert(c.width >= 32 && c.height >= 32 && c.width <= 104 * f);
+                                assert(c.x >= grid.local_body.x && c.right() <= grid.local_body.right());
+                                assert(c.y > grid.header_mode_hit.bottom() && c.bottom() < grid.local_body.bottom());
+                                const int first = i / 4 * 4;
+                                const auto& mirror = grid.grid_cells[first + std::min(first + 4, count) - 1 - i];
+                                assert(std::abs(c.center_x() + mirror.center_x() - 2 * grid.local_body.center_x()) < 0.01f);
+                                assert(hit_test_local_dip(grid, c.center_x(), c.center_y(), PanelTab::Music,
+                                    false, false, nullptr, true, true, count) == grid_zone_for_index(i));
+                                for (int j = 0; j < i; ++j) assert(!rects_overlap(c, grid.grid_cells[j]));
+                            }
+                        }
                     }
                 }
             }
@@ -637,6 +652,9 @@ void test_selat05_sprint01_audit_state_machine_regressions() {
     }, 1200);
     assert(fx.track_changed);
 
+    fx = sm.handle_event(AppEvent{.type = EventType::RealMediaUpdated, .real_media = tr, .real_sessions = two}, 1300);
+    assert(fx.playback_ticked && !fx.grid_changed && !fx.track_changed && !fx.lyrics_changed);
+
     // External paused seek jumping over two lines updates lyrics_changed immediately
     tr.playing = false;
     tr.position_sec = 65;
@@ -669,9 +687,7 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
 
         const auto compact = compute_geometry(shape, VisualState::CompactMusic, PanelScale::Standard, wa, 1.0f);
         const auto exp = compute_geometry(shape, VisualState::Expanded, PanelScale::Standard, wa, 1.0f);
-        for (const auto& cell : exp.grid_cells) {
-            assert(cell.width >= MIN_BUTTON_TARGET_DIP && cell.height >= MIN_BUTTON_TARGET_DIP);
-        }
+
 
         // Open trajectory: overshoot <= 2.0%, settles within 320-440 ms
         ShellMotionModel motion;
@@ -984,9 +1000,9 @@ void test_selat05_sprint02_navigation_grid_header_and_multisession() {
     const auto g_480 = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false, PanelTab::Music, true, true, false, 2);
     const auto g_568 = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, true, PanelTab::Music, true, true, false, 2);
     assert(std::abs(g_480.local_body.width - 480.0f) < 0.01f);
-    assert(std::abs(g_480.local_body.height - 244.0f) < 0.01f);
+    assert(std::abs(g_480.local_body.height - 156.0f) < 0.01f);
     assert(std::abs(g_568.local_body.width - 568.0f) < 0.01f);
-    assert(std::abs(g_568.local_body.height - 244.0f) < 0.01f);
+    assert(std::abs(g_568.local_body.height - 156.0f) < 0.01f);
 
     assert(hit_test_local_dip(g_480, g_480.header_mode_hit.center_x(), g_480.header_mode_hit.center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::HeaderMode);
     assert(hit_test_local_dip(g_480, g_480.header_pin_hit.center_x(), g_480.header_pin_hit.center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::HeaderPin);
@@ -994,7 +1010,7 @@ void test_selat05_sprint02_navigation_grid_header_and_multisession() {
     assert(hit_test_local_dip(g_480, g_480.grid_cells[0].center_x(), g_480.grid_cells[0].center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::GridCell0);
     assert(hit_test_local_dip(g_480, g_480.grid_cells[1].center_x(), g_480.grid_cells[1].center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::GridCell1);
     // Unimplemented slots 2..7 do not produce clickable cells in Sprint 02
-    assert(hit_test_local_dip(g_480, g_480.grid_cells[2].center_x(), g_480.grid_cells[2].center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::Body);
+    assert(hit_test_local_dip(g_480, g_480.local_body.center_x(), g_480.grid_cells[0].center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::Body);
     // Music controls underneath grid are blocked while grid is open
     assert(hit_test_local_dip(g_480, g_480.play_hit.center_x(), g_480.play_hit.center_y(), PanelTab::Music, false, false, nullptr, true, true, 2) == HitZone::Body);
 
@@ -1089,6 +1105,16 @@ void test_selat05_sprint02_navigation_grid_header_and_multisession() {
     lyr_a.lines = {{0, L"Lyric A"}};
     msm.handle_event(AppEvent{.type = EventType::LyricsUpdated, .lyrics = lyr_a}, 1010);
     assert(!msm.state().lyrics.lines.empty());
+
+    for (int i = 0; i < 10; ++i) {
+        msm.handle_event(AppEvent{.type = EventType::SessionNextClicked}, 1020 + i * 2);
+        msm.handle_event(AppEvent{.type = EventType::SessionPrevClicked}, 1021 + i * 2);
+        assert(*msm.state().selected_session_id == ta.session_id);
+    }
+    fx = msm.handle_event(AppEvent{.type = EventType::RealMediaUpdated, .real_media = ta, .real_sessions = two}, 1050);
+    assert(fx.request_lyrics_fetch && !fx.lyrics_allow_online);
+    msm.handle_event(AppEvent{.type = EventType::LyricsUpdated, .lyrics = lyr_a}, 1060);
+    assert(msm.state().active_lyric_idx == 0);
 
     // Switching A -> B sends NO RemoteCmd and clears A's lyrics immediately
     fx = msm.handle_event(AppEvent{.type = EventType::SessionNextClicked}, 1100);

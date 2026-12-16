@@ -329,6 +329,68 @@ std::string run_click_probe(AppController& ctrl) {
     const bool rclick_ignored = (rdown == 0 && rup == 0 && ctx == 0 &&
         ctrl.sm.state().visual_state != core::VisualState::Expanded);
     res += "\noverlay_right_click_disabled: pass=" + std::string(rclick_ignored ? "true" : "false");
+    // Exercise the real callback and popup loop without registering an Explorer icon.
+    ctrl.tray = std::make_unique<TrayManager>(ctrl.hwnd, ctrl.hinst);
+    const auto close_menu = [](HWND hwnd, UINT, UINT_PTR id, DWORD) {
+        GUITHREADINFO info{sizeof(GUITHREADINFO)};
+        if (GetGUIThreadInfo(GetCurrentThreadId(), &info) && info.hwndMenuOwner == hwnd &&
+            (info.flags & GUI_POPUPMENUMODE)) {
+            SetPropW(hwnd, L"GogoTrayMenuObserved", hwnd);
+        }
+        KillTimer(hwnd, id);
+        EndMenu();
+    };
+    if (SetTimer(ctrl.hwnd, 97, 80, close_menu)) {
+        SendMessageW(ctrl.hwnd, WM_TRAY_ICON, 0, WM_RBUTTONUP);
+        KillTimer(ctrl.hwnd, 97);
+    }
+    const bool tray_ok = RemovePropW(ctrl.hwnd, L"GogoTrayMenuObserved") != nullptr;
+    res += "\ntray_right_click_menu: pass=" + std::string(tray_ok ? "true" : "false");
+    ctrl.tray.reset();
+
+    // Only the automated host runs this probe. It has no GSMTC or WASAPI bridge.
+    if (ctrl.sm.state().media && ctrl.sm.state().media->simulated) {
+        const bool reduced = ctrl.sm.state().config.reduced_motion;
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::SetReducedMotion, .flag = true});
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
+        auto key = [&](WPARAM vk) { SendMessageW(ctrl.hwnd, WM_KEYDOWN, vk, 0); };
+        key('M');
+        key(VK_RIGHT);
+        key(VK_RETURN);
+        const bool device = ctrl.sm.state().active_mode == core::PanelMode::Device;
+        key('1');
+        key('M');
+        key(VK_ESCAPE);
+        const auto& state = ctrl.sm.state();
+        const bool keyboard_ok = device && state.active_mode == core::PanelMode::Music &&
+            !state.mode_grid_open && state.panel_open;
+        res += "\nkeyboard_grid: pass=" + std::string(keyboard_ok ? "true" : "false");
+
+        auto dev = state.device;
+        dev.audio_available = true;
+        dev.volume_pct = 50;
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::RealDeviceUpdated, .device = dev});
+        const auto music = ctrl.current_geom();
+        auto point = [&](core::RectDip rect) {
+            return MAKELPARAM(std::lround(rect.center_x() * music.dpi_scale),
+                std::lround(rect.center_y() * music.dpi_scale));
+        };
+        const auto position = state.media->position_sec;
+        SendMessageW(ctrl.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, point(music.music_vol_hit));
+        SendMessageW(ctrl.hwnd, WM_LBUTTONUP, 0, point(music.seek_track));
+        const bool cancelled = !state.music_volume_open && position == state.media->position_sec;
+        SendMessageW(ctrl.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, point(music.music_vol_hit));
+        SendMessageW(ctrl.hwnd, WM_LBUTTONUP, 0, point(music.music_vol_hit));
+        const auto slider = point(music.music_vol_track);
+        SendMessageW(ctrl.hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA),
+            MAKELPARAM(music.surface_px.x + LOWORD(slider), music.surface_px.y + HIWORD(slider)));
+        const bool volume_ok = cancelled && state.music_volume_open && state.device.volume_pct == 52 &&
+            state.active_mode == core::PanelMode::Music && state.media->position_sec == position;
+        res += "\nvolume_without_seek: pass=" + std::string(volume_ok ? "true" : "false");
+        key(VK_ESCAPE);
+        key(VK_ESCAPE);
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::SetReducedMotion, .flag = reduced});
+    }
     ctrl.dispatch(core::AppEvent{.type = core::EventType::SetShape, .shape = orig_shape});
     pump_messages_briefly();
     return res;
@@ -347,12 +409,12 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
         }
     };
 
-    auto snap_now = [&](const char* name) {
+    auto snap_now = [&](const char* name, const core::OverlayGeometry* frame = nullptr) {
         for (int i = 0; i < 2; ++i) {
             DwmFlush();
             pump_messages_briefly();
         }
-        const auto g = ctrl.current_geom();
+        const auto g = frame ? *frame : ctrl.current_geom();
         const int pad = static_cast<int>(std::lround(22.0f * g.dpi_scale));
         const RECT rc{
             std::max<LONG>(ctrl.mon.mon_rect.left, static_cast<LONG>(g.body_px.x - pad)),
@@ -441,7 +503,58 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
         capture("cpp_notch_music_multisession");
 
         ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleLyricsClicked});
+        pump_messages_briefly();
+        Sleep(40);
+        snap_now("film_music_lyrics_040ms");
+        Sleep(50);
+        snap_now("film_music_lyrics_100ms");
+        Sleep(90);
+        snap_now("film_music_lyrics_200ms");
         capture("cpp_notch_music_lyrics");
+
+        // Render isolated copies. Fixtures never enter the live state machine or lyrics worker.
+        KillTimer(ctrl.hwnd, TIMER_LYRIC_LINE);
+        KillTimer(ctrl.hwnd, TIMER_PLAYBACK);
+        auto fixture = ctrl.sm.state();
+        auto present = [&](const char* name) {
+            core::AppEffects fx{};
+            fx.visual_changed = fx.lyrics_changed = fx.grid_changed = fx.track_changed = true;
+            fx.immediate = true;
+            ctrl.compositor->ApplyState(fixture, fx, ctrl.mon.dpi_scale, ctrl.mon.work_area);
+            const auto frame = core::compute_geometry(fixture.config.shape, fixture.visual_state,
+                fixture.config.scale, ctrl.mon.work_area, ctrl.mon.dpi_scale, fixture.config.lyrics_enabled,
+                fixture.active_tab, true, fixture.mode_grid_open, true, static_cast<int>(fixture.grid_modes.size()));
+            wait_settled();
+            snap_now(name, &frame);
+        };
+        fixture.lyrics.lines = {{0, L"Ombak tenang menyentuh tepian pagi"},
+                                {1000, L"Angin membawa nada dari pelabuhan menuju rumah kita"},
+                                {2000, L"Langkah kita di bawah langit biru"}};
+        fixture.active_lyric_idx = 1;
+        fixture.lyrics.status = core::LyricsStatus::Synced;
+        present("cpp_notch_lyrics_long");
+        fixture.lyrics.lines[1].text = L"The lighthouse fades beyond the horizon as the waves roll past the harbour and the last boat sails away";
+        present("lyrics_english");
+        fixture.lyrics.lines[1].text = std::wstring(500, L'W');
+        present("lyrics_unbroken");
+        fixture.lyrics.lines[1].text = L"夜空に浮かぶ月の光が静かな海を照らしている";
+        present("lyrics_cjk");
+        fixture.lyrics.lines[1].text.clear();
+        present("lyrics_empty");
+        fixture.lyrics.lines[1].text = L"♪ Instrumental ♪";
+        present("lyrics_instrumental");
+        fixture.lyrics.lines.clear();
+        fixture.lyrics.status = core::LyricsStatus::Offline;
+        present("lyrics_offline");
+        fixture.lyrics.status = core::LyricsStatus::LocalOnly;
+        present("lyrics_local_only");
+        fixture.lyrics.status = core::LyricsStatus::NotFound;
+        present("lyrics_missing");
+        fixture = ctrl.sm.state();
+        fixture.media->title = L"Pasang di Pesisir Selatan Saat Mentari Terbenam";
+        present("music_title_long");
+        fixture = ctrl.sm.state();
+        present("lyrics_restored");
 
         core::DeviceStatus mdev = ctrl.sm.state().device;
         mdev.audio_available = true;
@@ -461,7 +574,52 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
         ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleLyricsClicked});
         ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
         capture("cpp_notch_mode_grid");
+        ctrl.compositor->SetHoveredZone(core::HitZone::GridCell1);
+        capture("grid_hover");
+        ctrl.compositor->SetHoveredZone(core::HitZone::Outside);
+        fixture = ctrl.sm.state();
+        fixture.grid_modes.clear();
+        for (const auto& mode : core::kModeCatalog) {
+            fixture.grid_modes.push_back(mode.mode);
+            if (fixture.grid_modes.size() == 4) present("grid_four");
+        }
+        present("grid_eight");
+        fixture = ctrl.sm.state();
+        present("grid_restored");
         ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+        pump_messages_briefly();
+        Sleep(100);
+        snap_now("film_grid_music_100ms");
+        Sleep(90);
+        snap_now("film_grid_music_200ms");
+        wait_settled();
+        ctrl.compositor->SetHoveredZone(core::HitZone::SeekBar);
+        capture("seek_hover");
+        ctrl.compositor->SetHoveredZone(core::HitZone::PlayPause);
+        capture("play_hover");
+        ctrl.compositor->BounceZone(core::HitZone::PlayPause, true);
+        capture("play_pressed");
+        ctrl.compositor->BounceZone(core::HitZone::PlayPause, false);
+        ctrl.compositor->SetHoveredZone(core::HitZone::Outside);
+
+        const auto ctrl_frame = ctrl.current_geom();
+        // Interrupt a partially opened grid, then inspect it at reduced speed.
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+        pump_messages_briefly();
+        Sleep(55);
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+        capture("film_grid_reversal");
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::SetSlowMotion, .flag = true});
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+        pump_messages_briefly();
+        Sleep(360);
+        snap_now("film_grid_slow", &ctrl_frame);
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleModeGrid});
+        pump_messages_briefly();
+        Sleep(360);
+        snap_now("film_grid_slow_return");
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::SetSlowMotion, .flag = false});
+        wait_settled();
 
         ctrl.dispatch(core::AppEvent{.type = core::EventType::RealMediaUpdated});
         if (!ctrl.sm.state().media.has_value()) {
@@ -469,11 +627,14 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
         }
     }
 
+    const auto expanded_frame = ctrl.current_geom();
     // Half-cycle reversal capture (collapse -> reverse mid-flight at 110ms)
     ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
+    pump_messages_briefly();
     Sleep(110);
-    snap_now("film_reverse_midcollapse");
+    snap_now("film_reverse_midcollapse", &expanded_frame);
     ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
+    pump_messages_briefly();
     Sleep(90);
     snap_now("film_reverse_reopen_90ms");
     capture("cpp_notch_reopened");

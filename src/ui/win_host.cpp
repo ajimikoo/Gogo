@@ -103,7 +103,7 @@ void AppController::position_window(bool immediate) {
     const auto exp_g = core::compute_geometry(
         st.config.shape, core::VisualState::Expanded, st.config.scale, mon.work_area, mon.dpi_scale,
         lyrics_open, st.active_tab, st.media.has_value(), st.mode_grid_open,
-        multi_sess, static_cast<int>(core::available_modes().size()));
+        multi_sess, static_cast<int>(st.grid_modes.size()));
 
     SetWindowPos(
         hwnd, HWND_TOPMOST,
@@ -350,7 +350,7 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
             SetTimer(hwnd, TIMER_COLLAPSE_REGION, st.config.slow_motion ? 1400u : 380u, nullptr);
         }
 
-        if (fx.visual_changed || fx.tab_changed || fx.mode_changed || fx.grid_changed ||
+        if (fx.visual_changed || fx.tab_changed || fx.mode_changed ||
             fx.theme_changed || fx.track_changed || fx.hud_changed) {
             const auto target_g = current_geom();
             const bool shell_resize = (fx.tab_changed || fx.mode_changed || fx.grid_changed) &&
@@ -482,6 +482,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             return TRUE;
 
         case WM_CAPTURECHANGED:
+            if (ctrl->compositor) ctrl->compositor->BounceZone(ctrl->pressed_zone, false);
+            ctrl->pressed_zone = core::HitZone::Outside;
             ctrl->dragging_seek = false;
             ctrl->dragging_vol = false;
             ctrl->dragging_music_vol = false;
@@ -519,6 +521,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                        z == core::HitZone::DeviceMute || z == core::HitZone::SessionCycle ||
                        z == core::HitZone::SessionPrev || z == core::HitZone::SessionNext ||
                        z == core::HitZone::MusicLyric || z == core::HitZone::MusicVolume)) {
+                ctrl->pressed_zone = z;
+                SetCapture(hwnd);
                 ctrl->compositor->BounceZone(z, true);
             }
             return 0;
@@ -534,7 +538,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 ReleaseCapture();
                 const auto g = ctrl->current_geom();
                 const float lx = static_cast<float>(GET_X_LPARAM(lparam)) / g.dpi_scale;
-                if (was_seek && g.seek_track.width > 1.0f) {
+                if (was_seek && !ctrl->sm.state().music_volume_open && g.seek_track.width > 1.0f) {
                     const float ratio = std::clamp((lx - g.seek_track.x) / g.seek_track.width, 0.0f, 1.0f);
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::SeekRatio, .ratio = ratio});
                 }
@@ -554,12 +558,12 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             const float lx = static_cast<float>(GET_X_LPARAM(lparam)) / g.dpi_scale;
             const float ly = static_cast<float>(GET_Y_LPARAM(lparam)) / g.dpi_scale;
             const auto z = ctrl->hit_test_now(g, lx, ly);
-            if (z != core::HitZone::Outside && z != core::HitZone::Body && ctrl->compositor) {
-                ctrl->compositor->BounceZone(z, false);
-            }
+            const auto pressed = ctrl->pressed_zone;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            if (z != pressed || pressed == core::HitZone::Outside) return 0;
             if (core::is_grid_cell_zone(z)) {
                 const int idx = core::grid_cell_index(z);
-                const auto modes = core::available_modes();
+                const auto& modes = ctrl->sm.state().grid_modes;
                 if (idx >= 0 && static_cast<size_t>(idx) < modes.size()) {
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::SelectMode, .mode = modes[static_cast<size_t>(idx)]});
                 }
@@ -611,11 +615,6 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 case core::HitZone::DeviceMute:
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceMuteToggleClicked});
                     break;
-                case core::HitZone::SeekBar: {
-                    const float ratio = (lx - g.seek_track.x) / std::max(1.0f, g.seek_track.width);
-                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SeekRatio, .ratio = ratio});
-                    break;
-                }
                 default:
                     break;
             }
@@ -628,7 +627,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             const float lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
             const float ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
             const auto hz = ctrl->hit_test_now(g, lx, ly);
-            if (hz == core::HitZone::DeviceVolumeBar || hz == core::HitZone::MusicVolume || hz == core::HitZone::MusicVolumeTrack) {
+            if (hz == core::HitZone::DeviceMute || hz == core::HitZone::DeviceVolumeBar || hz == core::HitZone::MusicVolume || hz == core::HitZone::MusicVolumeTrack) {
                 const int notch = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
                 const int delta_pct = (notch != 0) ? (notch * 2) : (GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? 2 : -2);
                 ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeDelta, .delta = delta_pct});

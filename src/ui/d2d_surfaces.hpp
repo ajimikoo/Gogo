@@ -75,6 +75,7 @@ struct SurfaceResources {
 
 class D2DSurfaceFactory {
 public:
+    void set_work_area(core::WorkAreaDip area) { work_area_ = area; }
     explicit D2DSurfaceFactory(const winrt::Windows::UI::Composition::Compositor& compositor);
 
     void recreate_device_resources(float dpi_scale, const core::AppState& state);
@@ -94,6 +95,12 @@ public:
     const SurfaceResources& resources() const { return res_; }
 
 private:
+    winrt::com_ptr<ID2D1StrokeStyle> rounded_;
+    core::WorkAreaDip work_area_{};
+    core::Rgb icon_accent_{};
+    bool icon_muted_ = false;
+    bool icon_high_contrast_ = false;
+    void rebuild_music_icons(const core::AppState& state, float dpi_scale);
     winrt::Windows::UI::Composition::CompositionDrawingSurface create_surface(float width_dip, float height_dip, float dpi_scale);
     template <typename Fn>
     void draw_to_surface(
@@ -137,6 +144,7 @@ private:
     uint32_t cached_dur_sec_ = UINT32_MAX;
     bool cached_time_hc_ = false;
 
+    std::vector<DWRITE_LINE_METRICS> lyric_metrics_;
     std::wstring cached_lyric_text_;
     std::wstring cached_lyric_prev_;
     std::wstring cached_lyric_next_;
@@ -144,6 +152,7 @@ private:
     core::LyricsStatus cached_lyric_status_ = core::LyricsStatus::Disabled;
     bool cached_lyric_enabled_ = false;
     bool cached_lyric_hc_ = false;
+    float cached_lyric_h_ = 0.0f;
     float cached_lyric_w_ = 0.0f;
 
     SurfaceResources res_{};

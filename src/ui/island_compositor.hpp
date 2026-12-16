@@ -205,6 +205,8 @@ private:
     core::OverlayShape last_shape_ = core::OverlayShape::Notch;
     core::PanelScale last_scale_ = core::PanelScale::Standard;
     core::PanelMode last_mode_ = core::PanelMode::Music;
+    bool arrows_visible_ = false;
+    bool last_lyrics_enabled_ = false;
     bool last_grid_open_ = false;
     bool last_playing_ = false;
     bool last_reduced_motion_ = false;
