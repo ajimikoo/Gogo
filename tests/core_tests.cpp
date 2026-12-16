@@ -25,7 +25,8 @@ void test_shape_metrics_and_dpi_scaling() {
     assert(n_idle.visible);
     assert(std::abs(n_idle.metrics.width - 120.0f) < 0.01f);
     assert(std::abs(n_idle.metrics.height - 19.0f) < 0.01f);
-    assert(std::abs(n_idle.metrics.shoulder - 6.0f) < 0.01f);
+    assert(std::abs(n_idle.metrics.shoulder - 9.0f) < 0.01f);
+    assert(std::abs(n_idle.metrics.corner_radius - 9.0f) < 0.01f);
     assert(std::abs(n_idle.metrics.top_gap - 0.0f) < 0.01f);
 
     const auto c_idle = compute_geometry(OverlayShape::Capsule, VisualState::Idle, PanelScale::Standard, wa, 1.50f);
