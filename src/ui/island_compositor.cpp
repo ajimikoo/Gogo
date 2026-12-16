@@ -550,12 +550,19 @@ void IslandCompositor::bind_expressions() {
         make_expr(L"Vector2(p.CenterX - p.Width * 0.5, p.IsNotch > 0.5 ? -p.CornerRadius : p.TopGap)"));
     body_geom_.StartAnimation(L"CornerRadius", make_expr(L"Vector2(p.CornerRadius, p.CornerRadius)"));
 
-    left_ear_.StartAnimation(L"Scale", make_expr(L"Vector3(p.Shoulder / 20.0, p.Shoulder / 20.0, 1.0)"));
-    right_ear_.StartAnimation(L"Scale", make_expr(L"Vector3(p.Shoulder / 20.0, p.Shoulder / 20.0, 1.0)"));
+    auto make_ear_scale = [&]() {
+        auto anim = make_expr(L"Vector3(p.Shoulder / base, p.Shoulder / base, 1.0)");
+        anim.SetScalarParameter(L"base", kFilletBaseDip);
+        return anim;
+    };
+    left_ear_.StartAnimation(L"Scale", make_ear_scale());
+    right_ear_.StartAnimation(L"Scale", make_ear_scale());
     left_ear_.StartAnimation(L"Offset", make_expr(L"Vector3(p.CenterX - p.Width * 0.5 - p.Shoulder, 0.0, 0.0)"));
     left_ear_.StartAnimation(L"Opacity", make_expr(L"p.EarOpacity"));
 
-    right_ear_.StartAnimation(L"Offset", make_expr(L"Vector3(p.CenterX + p.Width * 0.5 - p.Shoulder * 0.1, 0.0, 0.0)"));
+    auto right_ear_offset = make_expr(L"Vector3(p.CenterX + p.Width * 0.5 - p.Shoulder * overlapRatio, 0.0, 0.0)");
+    right_ear_offset.SetScalarParameter(L"overlapRatio", kFilletOverlapDip / kFilletBaseDip);
+    right_ear_.StartAnimation(L"Offset", right_ear_offset);
     right_ear_.StartAnimation(L"Opacity", make_expr(L"p.EarOpacity"));
 
     idle_clock_.StartAnimation(L"Offset", make_expr(L"Vector3(p.CenterX - 54.0, p.IdleY, 0.0)"));
