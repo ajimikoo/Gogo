@@ -2,6 +2,12 @@
 
 Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`CMakeLists.txt` & `VS_VERSION_INFO`).
 
+<!-- release-pr:22 -->
+## [v0.3.0] (Pre-release · Prototipe)
+
+- feat(selat-05): Sprint 02 navigation and music experience (#22)
+<!-- /release-pr -->
+
 ## [v0.2.0] (Pre-release · Prototipe)
 
 - Basis commit: `a8ad5ea`
