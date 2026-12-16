@@ -8,7 +8,7 @@ Baca [PRD](PRD.md) untuk ruang lingkup, [sistem desain](DESIGN_SYSTEM.md) untuk 
 
 ## M0 · Buktikan overlay native
 
-**Target v0.0.1 · prototipe.** Siapkan [CI dan rilis](GITHUB_RELEASES.md) sejak commit awal. Sertakan logo Gogo pada tray dan executable, beri label data simulasi di catatan rilis.  Buat prototipe Rust x64 dengan satu Notch hitam, satu sampul lokal, tombol jeda simulasi, dua ukuran panel, tray dan Escape. Uji area transparan di atas tab browser. Tambahkan penghitungan frame saat idle. Gunakan data simulasi sebelum menghubungkan media asli.
+**Target v0.0.1 · prototipe.** Siapkan [CI dan rilis](GITHUB_RELEASES.md) sejak commit awal. Sertakan logo Gogo pada tray dan executable, beri label data simulasi di catatan rilis. Buat prototipe native x64 dengan satu Notch hitam, satu sampul lokal, tombol jeda simulasi, dua ukuran panel, tray dan Escape. Uji area transparan di atas tab browser. Tambahkan penghitungan frame saat idle. Gunakan data simulasi sebelum menghubungkan media asli.
 
 - Bandingkan dua strategi resize dalam rancangan teknis. Rekam 50 transisi dan balik arah saat animasi belum selesai.
 - Pindah monitor 100% ke 150%, buka game borderless, lalu kembali ke desktop.

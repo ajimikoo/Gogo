@@ -4,8 +4,8 @@ Dokumen persyaratan untuk coding agent. Workflow belum dijalankan. Gunakan satu 
 
 ## Versi dan kanal
 
-- Versi awal paket Cargo adalah 0.0.1. Tag dan judul GitHub memakai v0.0.1. Jangan buat versi baru pada setiap commit, push, PR atau percobaan ulang.
-- Ambil versi dari paket aplikasi melalui cargo metadata. Sinkronkan Cargo.lock, About, metadata EXE dan installer. Jangan pakai nomor run Actions sebagai versi produk.
+- Versi awal berada di berkas `VERSION` (`0.0.1` -> `0.1.0`). Tag dan judul GitHub memakai `v<VERSI>`. Jangan buat versi baru pada setiap commit, push, PR atau percobaan ulang.
+- Ambil versi dari berkas `VERSION` melalui `CMakeLists.txt` (`cmake/version_generated.h.in`) dan sinkronkan ke `VS_VERSION_INFO` (`resources/app.rc`), About, `CHANGELOG.md`, dan `release_tool.exe`. Jangan pakai nomor run Actions sebagai versi produk.
 - Selama M0–M5, kenaikan patch untuk perbaikan dan minor untuk fitur yang siap diuji. Contoh v0.0.1 → v0.0.2 → v0.1.0. Semua v0.x.y berstatus GitHub Pre-release, tanpa label Latest dan di luar kanal pembaruan stabil. GitHub Pre-release ditetapkan eksplisit meskipun nomor versi tidak memiliki akhiran beta.
 - v1.0.0 menjadi rilis stabil pertama. Jangan pernah menaikkannya otomatis. Fitur roadmap v1.x dan v2.0 tidak menghambat v1.0.0.
 
@@ -16,17 +16,15 @@ Dokumen persyaratan untuk coding agent. Workflow belum dijalankan. Gunakan satu 
 | ci.yml | pull_request dan push ke main | Build dan pengujian di Windows x64, tanpa membuat tag atau release |
 | prepare-version.yml | workflow_dispatch dari main | Pilihan initial, patch, minor atau stable. Hitung versi berikut, perbarui versi, lockfile dan changelog melalui PR. initial memakai 0.0.1 jika belum ada tag |
 | release.yml | workflow_dispatch dari main dengan versi yang sudah digabung dan pilihan simulasi | Validasi versi, uji ulang, build dan kemas dari SHA pemicu, verifikasi artefak, buat tag, unggah aset dan terbitkan GitHub Release |
-| maintenance.yml | Seminggu sekali dan manual | Cek dependensi Rust dan kebijakan lisensi. Laporkan hasil ringkas dan kegagalan |
+| maintenance.yml | Seminggu sekali dan manual | Cek kebijakan lisensi, workflow, dan integritas repositori |
 
 ### CI
 
-Gunakan toolchain yang dipatok di rust-toolchain.toml beserta rustfmt dan clippy. Commit Cargo.lock. Pisahkan tes murni dari tes UI yang membutuhkan desktop interaktif. Terapkan batas waktu dan batalkan run lama hanya untuk cabang PR yang sama.
+Gunakan toolchain MSVC v143 x64 (Visual Studio 2022 + Windows 10/11 SDK + CMake/Ninja) dengan `/std:c++20 /W4 /WX`. Pisahkan tes murni (`ctest`) dari tes UI yang membutuhkan desktop interaktif. Terapkan batas waktu dan batalkan run lama hanya untuk cabang PR yang sama.
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo build --release --locked --target x86_64-pc-windows-msvc
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release -Package
+ctest --test-dir build --output-on-failure
 ```
 
 Tambahkan validasi YAML dengan actionlint, tes skrip versi dan validasi isi paket. Unggah hasil CI sementara untuk diagnosis. Jalankan kembali tes di PR persiapan versi. Jangan mengandalkan PR yang dibuat dengan GITHUB_TOKEN untuk otomatis memicu seluruh workflow. Bila izin pembuatan PR atau pemicu terbatas, hasilkan patch dan instruksi untuk membuka PR secara manual. Jangan menonaktifkan perlindungan main.
@@ -47,7 +45,7 @@ Wajibkan laporan M5 dengan hasil GI-01 hingga GI-15 pada kandidat yang sama, buk
 
 - README dengan status prototipe, screenshot Concept 02 berlabel konsep, unduhan pra-rilis, build dari sumber, roadmap, privasi dan lisensi. Tambahkan CHANGELOG, CONTRIBUTING, SECURITY, CODE_OF_CONDUCT, LICENSE GPL-3.0-only dan pemberitahuan aset pihak ketiga.
 - Form issue bug meminta versi, Windows, skala DPI, monitor, langkah reproduksi dan hasil yang diharapkan. Minta penyamaran data pribadi. Tambahkan form usulan fitur dan template PR dengan GI terkait, bukti tes dan dampak performa.
-- Dependabot mingguan untuk Cargo dan GitHub Actions. Gunakan label bug, enhancement, performance, accessibility, release dan milestone M0–M5. Jangan mengarang nama tim untuk CODEOWNERS.
+- Dependabot mingguan untuk GitHub Actions. Gunakan label bug, enhancement, performance, accessibility, release dan milestone M0–M5. Jangan mengarang nama tim untuk CODEOWNERS.
 - Dokumentasikan pengaturan pemilik repo untuk pemeriksaan wajib, pembatasan penghapusan tag rilis, environment publikasi, aturan main dan izin pembuatan PR. Hindari kewajiban persetujuan kedua yang mengunci pengelola tunggal.
 - Beri izin baca sebagai standar. Batasi izin tulis ke job persiapan PR dan publikasi sesuai kebutuhan. Jangan berikan kunci penandatanganan ke PR. Pin action ke SHA commit yang telah diverifikasi.
 - Uji kegagalan untuk versi duplikat, urutan 0.0.9 ke 0.0.10, tag salah SHA, hash rusak, pembatalan unggah, rilis stabil prematur, pengulangan run dan jalur simulasi tanpa perubahan remote.
