@@ -9,9 +9,8 @@
 
 ## Bukti Pengujian
 
-- [ ] `cargo fmt --all -- --check` lulus
-- [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings` lulus
-- [ ] `cargo test --workspace --locked` lulus
+- [ ] `powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release -Package` lulus tanpa warning (`/W4 /WX`)
+- [ ] `ctest --test-dir build --output-on-failure` lulus
 - [ ] Uji desktop Windows nyata (sebutkan versi Windows, DPI, dan monitor, atau catat bagian yang belum diuji)
 
 ## Dampak Performa dan Privasi

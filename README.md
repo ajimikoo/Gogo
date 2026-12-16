@@ -23,9 +23,10 @@ GogoIsland adalah overlay desktop **100% native Windows 10/11 (x64)** yang diban
 | Fitur | Status | Keterangan |
 |---|---|---|
 | Overlay native, Notch & Capsule, ukuran (`90%/100%/115%`), sembunyi saat diam | **Aktif** | Klik tembus di area transparan, ikon tray, deteksi fullscreen, dan dukungan multi-DPI |
-| Pemutar musik | **Simulasi** | Menggunakan data lagu lokal; belum terhubung ke media Windows (GSMTC) |
-| Tab `Waktu` & `Perangkat` | **Belum aktif** | Direncanakan untuk rilis berikutnya |
-| GUI Settings & `settings.json` | **Belum aktif** | Pengaturan sementara diakses melalui menu tray |
+| Pemutar musik (GSMTC) | **Aktif** | Terhubung ke `Windows.Media.Control` (pemilih sesi, sampul, aksen adaptif, mode simulasi opsional) |
+| Tab `Perangkat` & HUD | **Aktif** | Kontrol volume/mute WASAPI (`eRender`, tanpa mikrofon), status baterai, kecerahan monitor, dan HUD |
+| GUI Settings & `settings.json` | **Aktif** | Jendela pengaturan native dan penyimpanan lokal di `%LOCALAPPDATA%\GogoIsland\settings.json` |
+| Tab `Waktu` (Timer & Stopwatch) | **Belum aktif** | Masih pratinjau; direncanakan untuk milestone berikutnya |
 | Installer & tanda tangan digital | **Belum aktif** | Tersedia sebagai paket portable pre-release saja |
 
 ## Build dari Sumber (Windows x64)

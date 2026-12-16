@@ -1,11 +1,11 @@
 # Rancangan integrasi musik untuk Sprint 02
 
-GI-02, GI-03 dan GI-04 masih memakai simulasi lokal. Selesaikan pengujian M1 yang relevan sebelum menyatakan integrasi M2 lulus.
+Integrasi `GsmtcBridge` (`src/platform/gsmtc_bridge.{hpp,cpp}`) menghubungkan GI-02, GI-03, dan GI-04 ke `Windows.Media.Control` secara nyata, dengan opsi simulasi lokal untuk QA.
 
 ## Batas modul
 
-- Pisahkan provider simulasi dan provider Windows di crate aplikasi. Gunakan simulasi hanya untuk opsi eksplisit dan QA. Saat akses media gagal, tampilkan keadaan tanpa sesi dan pertahankan tray.
-- Binding yang dibutuhkan ada di sumber lokal windows 0.58.0. Evaluasi fitur Cargo `Media_Control`, `Foundation_Collections` dan `Storage_Streams` serta decoder lokal. Uji GNU dan MSVC sebelum mengubah versi dependensi.
+- Pisahkan provider simulasi dan `GsmtcBridge` (`C++/WinRT`). Gunakan simulasi hanya untuk opsi eksplisit dan QA. Saat akses media gagal, tampilkan keadaan tanpa sesi dan pertahankan tray.
+- Gunakan header `C++/WinRT` (`winrt/Windows.Media.Control.h`, `winrt/Windows.Foundation.Collections.h`, `winrt/Windows.Storage.Streams.h`) dan `WIC` untuk dekode thumbnail lokal tanpa dependensi eksternal.
 - Jalankan RequestAsync pada worker WinRT. Dengarkan SessionsChanged dan CurrentSessionChanged. Mulai dengan GetCurrentSession, dukung pilihan pengguna melalui GetSessions dan kembali ke sesi sistem saat pilihan hilang. Jangan mengandalkan nama aplikasi sebagai ID sesi unik.
 - Dengarkan MediaPropertiesChanged, TimelinePropertiesChanged dan PlaybackInfoChanged hanya untuk sesi terpilih. Simpan token dan cabut saat pindah sesi atau keluar. Callback hanya mengantrekan event. Thread UI memegang state dan gambar.
 
