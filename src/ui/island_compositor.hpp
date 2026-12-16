@@ -2,6 +2,7 @@
 
 #include "core/layout.hpp"
 #include "core/model.hpp"
+#include "core/motion.hpp"
 #include "d2d_surfaces.hpp"
 
 #include <DispatcherQueue.h>
@@ -26,13 +27,15 @@ public:
         const core::AppEffects& effects,
         float dpi_scale,
         const core::WorkAreaDip& work_area,
-        int track_switch_dir = 0);
+        int track_switch_dir = 0,
+        core::ShellStart start = {});
 
     void SetHoveredZone(core::HitZone zone, bool force = false);
     void BounceZone(core::HitZone zone, bool pressed_down = false);
     void ScrubPlaybackLive(const core::AppState& state, float dpi_scale, bool update_text);
     uint64_t commit_count() const { return commits_; }
     uint64_t anim_batch_count() const { return anim_batches_; }
+    uint64_t animation_generation() const { return anim_gen_; }
 
 private:
     void build_visual_tree(const core::AppState& state);
@@ -43,22 +46,23 @@ private:
     void sync_tab_visuals(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area, bool animate_pill);
     void sync_playback_progress(const core::AppState& state, float dpi_scale, bool update_text_surface);
     void set_wave_animation(bool playing, bool compact_visible, bool reduced_motion, bool trigger_pulse);
+    void reset_hover_visuals();
     void stop_all_animations();
     void set_scalar_prop(const wchar_t* prop_name, float value);
 
     winrt::Windows::UI::Composition::SpringScalarNaturalMotionAnimation make_scalar_spring(
         float target,
-        float damping_ratio,
-        int period_ms,
+        core::SpringTuning tuning,
         bool slow_motion) const;
 
     void start_scalar_spring(
         const wchar_t* prop_name,
         float target,
-        float damping_ratio,
-        int period_ms,
+        core::SpringTuning tuning,
         bool slow_motion,
-        bool immediate);
+        bool immediate,
+        float velocity = 0.0f,
+        float initial = 0.0f);
 
     HWND hwnd_ = nullptr;
     UINT settle_notify_msg_ = 0;
@@ -83,8 +87,16 @@ private:
     winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry body_geom_{nullptr};
     winrt::Windows::UI::Composition::CompositionSpriteShape body_shape_{nullptr};
     winrt::Windows::UI::Composition::ShapeVisual body_shape_visual_{nullptr};
-    winrt::Windows::UI::Composition::SpriteVisual left_ear_{nullptr};
-    winrt::Windows::UI::Composition::SpriteVisual right_ear_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual left_ear_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual right_ear_{nullptr};
+    winrt::Windows::UI::Composition::CompositionPathGeometry left_ear_geom_{nullptr};
+    winrt::Windows::UI::Composition::CompositionPathGeometry right_ear_geom_{nullptr};
+    winrt::Windows::UI::Composition::CompositionPathGeometry left_ear_rim_geom_{nullptr};
+    winrt::Windows::UI::Composition::CompositionPathGeometry right_ear_rim_geom_{nullptr};
+    winrt::Windows::UI::Composition::CompositionSpriteShape left_ear_shape_{nullptr};
+    winrt::Windows::UI::Composition::CompositionSpriteShape right_ear_shape_{nullptr};
+    winrt::Windows::UI::Composition::CompositionSpriteShape left_ear_rim_shape_{nullptr};
+    winrt::Windows::UI::Composition::CompositionSpriteShape right_ear_rim_shape_{nullptr};
 
     winrt::Windows::UI::Composition::ContainerVisual content_clip_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual idle_clock_{nullptr};

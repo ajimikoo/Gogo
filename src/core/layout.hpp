@@ -5,17 +5,36 @@
 namespace gogo::core {
 
 inline constexpr float SCREEN_MARGIN_DIP = 12.0f;
+// Five bars at 4.2 DIP pitch, ending with a 2.2 DIP bar.
+inline constexpr float WAVE_BAR_WIDTH_DIP = 2.2f;
+inline constexpr float WAVE_PITCH_DIP = 4.2f;
+inline constexpr float WAVE_WIDTH_DIP = 4 * WAVE_PITCH_DIP + WAVE_BAR_WIDTH_DIP;
 inline constexpr float NOTCH_SHOULDER_DIP = 10.0f;
-inline constexpr float NOTCH_IDLE_SHOULDER_DIP = 6.0f;
 inline constexpr float NOTCH_EXPANDED_SHOULDER_DIP = 20.0f;
-inline constexpr float CAPSULE_TOP_GAP_DIP = 8.0f;
+inline constexpr float CAPSULE_TOP_GAP_DIP = 10.0f;
 inline constexpr float MIN_BUTTON_TARGET_DIP = 32.0f;
+
+enum class PanelLayoutVariant {
+    General = 0,          // 480 x 218 DIP
+    Music = 1,            // 480 x 232 DIP
+    MusicWideLyrics = 2,  // 568 x 232 DIP (S02 metric prepared)
+    Grid = 3,             // 480 x 244 DIP (S02 metric prepared)
+    GridWide = 4,         // 568 x 244 DIP (S02 metric prepared)
+};
 
 struct WorkAreaDip {
     float x = 0.0f;
     float y = 0.0f;
     float width = 1920.0f;
     float height = 1032.0f;
+    float monitor_x = 0.0f;
+    float monitor_width = 0.0f;
+
+    float center_x() const {
+        return (monitor_width > 0.0f)
+            ? (monitor_x + monitor_width * 0.5f)
+            : (x + width * 0.5f);
+    }
 };
 
 struct RectDip {
@@ -72,6 +91,7 @@ enum class HitZone {
 };
 
 struct OverlayGeometry {
+    float compact_wave_x = 0.0f;
     OverlayShape shape = OverlayShape::Notch;
     VisualState state = VisualState::Idle;
     float dpi_scale = 1.0f;
@@ -116,13 +136,32 @@ struct OverlayGeometry {
     RectDip device_mute_hit{};
     RectDip device_vol_track{};
     RectDip device_vol_hit{};
+
+    // Prepared Sprint 02 wide Music & 4x2 Mode Grid geometry helpers (unused until S02)
+    RectDip wide_music_left_col{};
+    RectDip wide_music_right_col{};
+    RectDip grid_cells[8]{};
 };
 
-StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelScale scale, bool lyrics_open = false);
+StateMetricsDip expanded_metrics_dip(OverlayShape shape, PanelLayoutVariant variant, PanelScale scale);
+StateMetricsDip base_metrics_dip(
+    OverlayShape shape,
+    VisualState state,
+    PanelScale scale,
+    bool lyrics_open = false,
+    PanelTab active_tab = PanelTab::Music,
+    bool has_media = true);
 RectDip max_surface_bounds_dip(OverlayShape shape, PanelScale scale, WorkAreaDip work_area);
 RectPx dip_to_px_rect(RectDip r, float dpi_scale);
 OverlayGeometry compute_geometry(
-    OverlayShape shape, VisualState state, PanelScale scale, WorkAreaDip work_area, float dpi_scale, bool lyrics_open = false);
+    OverlayShape shape,
+    VisualState state,
+    PanelScale scale,
+    WorkAreaDip work_area,
+    float dpi_scale,
+    bool lyrics_open = false,
+    PanelTab active_tab = PanelTab::Music,
+    bool has_media = true);
 bool point_in_rounded_rect(float px, float py, RectDip r, float radius);
 bool point_in_surface_contour(const OverlayGeometry& g, float px, float py);
 HitZone hit_test_local_dip(
@@ -131,6 +170,8 @@ HitZone hit_test_local_dip(
     float py,
     PanelTab active_tab = PanelTab::Music,
     bool has_multi_sessions = false,
-    bool music_volume_open = false);
+    bool music_volume_open = false,
+    const OverlayGeometry* visible_contour = nullptr,
+    bool controls_clickable = true);
 
 } // namespace gogo::core

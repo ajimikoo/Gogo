@@ -25,4 +25,4 @@ Skrip di atas menjalankan secara otomatis:
 .\build\GogoIsland.exe --click-test --benchmark --static-secs 30 --report-file build\frames.txt
 ```
 
-GogoIsland tidak mengunduh dependensi jaringan saat dikompilasi maupun dijalankan, dan tidak menyertakan WebView2, Tauri, atau komponen audio/mikrofon.
+GogoIsland tidak mengunduh dependensi jaringan saat dikompilasi, tidak menyertakan WebView2, Tauri, atau komponen audio/mikrofon, dan saat dijalankan tidak membuka koneksi jaringan kecuali pencarian lirik opt-in ke `lrclib.net` yang hanya aktif ketika tombol **Lirik** dinyalakan.

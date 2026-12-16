@@ -34,6 +34,8 @@ gogo::ui::AppOptions parse_cli() {
             opts.benchmark = true;
         } else if (a == L"--runs" && i + 1 < argc) {
             opts.benchmark_runs = static_cast<uint32_t>(std::max(1, _wtoi(argv[++i])));
+        } else if (a == L"--motion-trials" && i + 1 < argc) {
+            opts.motion_trials = static_cast<uint32_t>(std::max(1, _wtoi(argv[++i])));
         } else if (a == L"--static-secs" && i + 1 < argc) {
             opts.static_secs = static_cast<uint32_t>(std::max(1, _wtoi(argv[++i])));
         } else if (a == L"--warmup-secs" && i + 1 < argc) {

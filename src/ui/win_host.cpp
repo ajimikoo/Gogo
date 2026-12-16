@@ -94,14 +94,23 @@ void AppController::update_accessible_label() {
 void AppController::position_window(bool immediate) {
     const auto& st = sm.state();
     mon = platform::query_monitor_info_by_device(hwnd, st.config.monitor_device);
+    const bool lyrics_open =
+        (st.visual_state == core::VisualState::Expanded) &&
+        (st.active_tab == core::PanelTab::Music) &&
+        st.config.lyrics_enabled &&
+        st.media.has_value();
     const auto exp_g = core::compute_geometry(
-        st.config.shape, core::VisualState::Expanded, st.config.scale, mon.work_area, mon.dpi_scale);
+        st.config.shape, core::VisualState::Expanded, st.config.scale, mon.work_area, mon.dpi_scale,
+        lyrics_open, st.active_tab, st.media.has_value());
 
     SetWindowPos(
         hwnd, HWND_TOPMOST,
         exp_g.surface_px.x, exp_g.surface_px.y,
         std::max(16, exp_g.surface_px.width), std::max(16, exp_g.surface_px.height),
         SWP_NOACTIVATE | (st.visual_state == core::VisualState::Hidden ? 0u : SWP_SHOWWINDOW));
+
+    const auto cur_g = current_geom();
+    motion.snap_to(cur_g.metrics, st.config.shape, cur_g.visible, now_ms());
 
     if (device) {
         device->set_target_monitor(mon.hmon);
@@ -304,10 +313,10 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
         position_window(true);
     } else if (compositor && (fx.visual_changed || fx.track_changed || fx.playback_ticked || fx.lyrics_changed || fx.clock_changed || fx.tab_changed || fx.theme_changed || fx.hud_changed || fx.device_changed)) {
         const bool reduced = st.effective_reduced_motion();
+        const bool imm = fx.immediate || reduced;
         const bool starting_collapse =
             fx.visual_changed &&
-            !fx.immediate &&
-            !reduced &&
+            !imm &&
             prev_visual == core::VisualState::Expanded &&
             st.visual_state != core::VisualState::Expanded;
 
@@ -318,11 +327,28 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
         } else if (starting_collapse) {
             settling_collapse = true;
             SetTimer(hwnd, TIMER_REENTER_CHECK, 16, nullptr);
-            SetTimer(hwnd, TIMER_COLLAPSE_REGION, st.config.slow_motion ? 1200u : 320u, nullptr);
+            SetTimer(hwnd, TIMER_COLLAPSE_REGION, st.config.slow_motion ? 1400u : 380u, nullptr);
+        }
+
+        if (fx.visual_changed || fx.tab_changed || fx.theme_changed || fx.track_changed || fx.hud_changed) {
+            const auto target_g = current_geom();
+            const bool tab_only = fx.tab_changed && !fx.visual_changed;
+            const bool expanding = (st.visual_state == core::VisualState::Expanded) && !tab_only;
+            const bool collapsing = (st.visual_state != core::VisualState::Expanded) && !tab_only;
+            motion.retarget(
+                target_g.metrics,
+                st.config.shape,
+                target_g.visible,
+                expanding,
+                collapsing,
+                st.config.slow_motion,
+                imm,
+                now_ms());
         }
 
         sync_window_clip(starting_collapse);
-        const uint64_t gen = compositor->ApplyState(st, fx, mon.dpi_scale, mon.work_area, pending_track_dir);
+        const uint64_t gen = compositor->ApplyState(st, fx, mon.dpi_scale, mon.work_area,
+            pending_track_dir, motion.initial_motion());
         if (starting_collapse) {
             expected_collapse_gen = gen;
         }
@@ -374,7 +400,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 
         case WM_NCHITTEST: {
             const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-            const auto g = ctrl->current_geom();
+            const auto g = ctrl->current_visible_geom();
             const float lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
             const float ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
             return core::point_in_surface_contour(g, lx, ly) ? HTCLIENT : HTTRANSPARENT;
@@ -582,7 +608,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             if (ctrl->sm.state().visual_state == core::VisualState::Expanded && !ctrl->sm.state().panel_pinned) {
                 POINT pt{};
                 if (GetCursorPos(&pt)) {
-                    const auto g = ctrl->current_geom();
+                    const auto g = ctrl->current_visible_geom();
                     const float lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
                     const float ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
                     if (!core::point_in_surface_contour(g, lx, ly)) {
@@ -664,7 +690,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                     if (ctrl->settling_collapse) {
                         POINT pt{};
                         if (GetCursorPos(&pt)) {
-                            const auto g = ctrl->current_geom();
+                            const auto g = ctrl->current_visible_geom();
                             const float lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
                             const float ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
                             if (core::point_in_surface_contour(g, lx, ly)) {
@@ -683,7 +709,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                         !ctrl->dragging_music_vol) {
                         POINT pt{};
                         if (GetCursorPos(&pt)) {
-                            const auto g = ctrl->current_geom();
+                            const auto g = ctrl->current_visible_geom();
                             const float lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
                             const float ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
                             if (!core::point_in_surface_contour(g, lx, ly)) {
@@ -1014,7 +1040,12 @@ int run_app(HINSTANCE hinst, const AppOptions& opts) {
 
     if (hook) UnhookWinEvent(hook);
     g_hook_hwnd = nullptr;
-    SetWindowLongPtrW(ctrl->hwnd, GWLP_USERDATA, 0);
+    if (ctrl->hwnd && IsWindow(ctrl->hwnd)) {
+        DestroyWindow(ctrl->hwnd);
+    }
+    if (ctrl->hwnd) {
+        SetWindowLongPtrW(ctrl->hwnd, GWLP_USERDATA, 0);
+    }
     ctrl.reset();
     if (mutex) CloseHandle(mutex);
     return 0;

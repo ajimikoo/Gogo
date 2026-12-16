@@ -30,6 +30,7 @@ add_library(gogoisland_core STATIC
     src/core/layout.hpp
     src/core/layout.cpp
     src/core/model.hpp
+    src/core/motion.hpp
     src/core/state_machine.hpp
     src/core/state_machine.cpp
 )

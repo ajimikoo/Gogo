@@ -2,6 +2,7 @@
 #include "core/i18n.hpp"
 #include "core/layout.hpp"
 #include "core/model.hpp"
+#include "core/motion.hpp"
 #include "core/state_machine.hpp"
 #include "platform/settings_store.hpp"
 
@@ -24,22 +25,24 @@ void test_shape_metrics_and_dpi_scaling() {
     const auto n_idle = compute_geometry(OverlayShape::Notch, VisualState::Idle, PanelScale::Standard, wa, 1.25f);
     assert(n_idle.visible);
     assert(std::abs(n_idle.metrics.width - 120.0f) < 0.01f);
-    assert(std::abs(n_idle.metrics.height - 19.0f) < 0.01f);
-    assert(std::abs(n_idle.metrics.shoulder - 6.0f) < 0.01f);
+    assert(std::abs(n_idle.metrics.height - 30.0f) < 0.01f);
+    assert(std::abs(n_idle.metrics.corner_radius - 11.0f) < 0.01f);
+    assert(std::abs(n_idle.metrics.shoulder - 10.0f) < 0.01f);
     assert(std::abs(n_idle.metrics.top_gap - 0.0f) < 0.01f);
 
     const auto c_idle = compute_geometry(OverlayShape::Capsule, VisualState::Idle, PanelScale::Standard, wa, 1.50f);
     assert(c_idle.visible);
-    assert(std::abs(c_idle.metrics.width - 108.0f) < 0.01f);
-    assert(std::abs(c_idle.metrics.height - 28.0f) < 0.01f);
-    assert(std::abs(c_idle.metrics.top_gap - 8.0f) < 0.01f);
+    assert(std::abs(c_idle.metrics.width - 120.0f) < 0.01f);
+    assert(std::abs(c_idle.metrics.height - 30.0f) < 0.01f);
+    assert(std::abs(c_idle.metrics.corner_radius - 15.0f) < 0.01f);
+    assert(std::abs(c_idle.metrics.top_gap - 10.0f) < 0.01f);
     assert(std::abs(c_idle.body_dip.center_x() - n_idle.body_dip.center_x()) < 0.01f);
     assert(std::abs(c_idle.surface_dip.width - n_idle.surface_dip.width) < 0.01f);
     assert(std::abs(c_idle.surface_dip.x - n_idle.surface_dip.x) < 0.01f);
 
     const auto large = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Large, wa, 2.0f);
-    assert(std::abs(large.metrics.width - 380.0f * 1.15f) < 0.1f);
-    assert(large.body_px.width > 800);
+    assert(std::abs(large.metrics.width - 480.0f * 1.15f) < 0.1f);
+    assert(large.body_px.width > 1000);
 }
 
 void test_hide_when_idle_independence_gi01() {
@@ -84,7 +87,7 @@ void test_contour_hit_testing_and_concave_shoulders() {
 
     // Expanded Music control rects >= 32 DIP target check
     const auto exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f);
-    assert(exp.metrics.shoulder == 20.0f && exp.metrics.corner_radius == 36.0f);
+    assert(exp.metrics.shoulder == 20.0f && exp.metrics.corner_radius == 34.0f);
     for (const auto visual : {VisualState::Idle, VisualState::CompactMusic, VisualState::Expanded}) {
         for (const auto scale : {PanelScale::Small, PanelScale::Standard, PanelScale::Large}) {
             const auto shape = compute_geometry(OverlayShape::Notch, visual, scale, wa, 1.25f);
@@ -397,7 +400,9 @@ void test_music_lyrics_inline_volume_and_session_arrows() {
     const WorkAreaDip wa{0.0f, 0.0f, 1920.0f, 1040.0f};
     const auto base_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false);
     const auto lyric_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, true);
-    assert(std::abs((lyric_exp.local_body.height - base_exp.local_body.height) - 26.0f) < 0.01f);
+    // S01 retains Selat 05 Music shell height (232 DIP) even when lyrics are enabled
+    assert(std::abs(base_exp.local_body.height - 232.0f) < 0.01f);
+    assert(std::abs(lyric_exp.local_body.height - 232.0f) < 0.01f);
 
     // Without 2+ sessions, arrow areas fall back to Body; with 2+ sessions, hit SessionPrev/SessionNext
     assert(hit_test_local_dip(base_exp, base_exp.session_prev_hit.center_x(), base_exp.session_prev_hit.center_y(), PanelTab::Music, false, false) == HitZone::Body);
@@ -455,6 +460,333 @@ void test_music_lyrics_inline_volume_and_session_arrows() {
     assert(!sm.state().music_volume_open);
 }
 
+void test_selat05_sprint01_geometry_matrix_and_symmetry() {
+    auto rects_overlap = [](const RectDip& a, const RectDip& b) {
+        return a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y;
+    };
+
+    const WorkAreaDip monitors[] = {
+        {0.0f, 0.0f, 1920.0f, 1032.0f},     // Primary 1080p
+        {-1920.0f, -120.0f, 1280.0f, 760.0f}, // Negative origin left/above monitor
+        {0.0f, 0.0f, 460.0f, 680.0f},       // Narrow work area
+    };
+
+    for (const auto& wa : monitors) {
+        for (float dpi : {1.0f, 1.25f, 1.50f, 2.0f}) {
+            for (PanelScale scale : {PanelScale::Small, PanelScale::Standard, PanelScale::Large}) {
+                const float f = scale_factor(scale);
+                const bool is_wide_desktop = (wa.width >= 720.0f);
+
+                const auto n_idle = compute_geometry(OverlayShape::Notch, VisualState::Idle, scale, wa, dpi);
+                const auto c_idle = compute_geometry(OverlayShape::Capsule, VisualState::Idle, scale, wa, dpi);
+                const auto n_comp = compute_geometry(OverlayShape::Notch, VisualState::CompactMusic, scale, wa, dpi);
+                const auto c_comp = compute_geometry(OverlayShape::Capsule, VisualState::CompactMusic, scale, wa, dpi);
+                const auto n_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, scale, wa, dpi);
+                const auto c_exp = compute_geometry(OverlayShape::Capsule, VisualState::Expanded, scale, wa, dpi);
+
+                if (is_wide_desktop) {
+                    assert(std::abs(n_comp.metrics.width - 192.0f * f) < 0.05f);
+                    assert(std::abs(n_comp.metrics.height - 30.0f * f) < 0.05f);
+                    assert(std::abs(c_comp.metrics.width - 192.0f * f) < 0.05f);
+                    assert(std::abs(c_comp.metrics.corner_radius - 15.0f * f) < 0.05f);
+                    assert(std::abs(c_comp.cover_radius - 9.0f * f) < 0.01f);
+                    assert(std::abs(c_comp.cover_x - c_comp.local_body.x - 10.0f * f) < 0.01f);
+                    assert(std::abs(n_exp.metrics.width - 480.0f * f) < 0.05f);
+                    assert(std::abs(n_exp.metrics.height - 232.0f * f) < 0.05f);
+                    assert(std::abs(c_exp.metrics.width - 480.0f * f) < 0.05f);
+                    assert(std::abs(c_exp.metrics.height - 232.0f * f) < 0.05f);
+                    assert(std::abs(c_exp.metrics.corner_radius - 34.0f * f) < 0.05f);
+                    assert(std::abs(c_exp.metrics.top_gap - 10.0f) < 0.05f);
+                }
+
+                for (const auto& compact : {n_comp, c_comp}) {
+                    const auto& idle = compact.shape == OverlayShape::Notch ? n_idle : c_idle;
+                    const float left = compact.cover_x - compact.local_body.x;
+                    const float right = compact.local_body.right() - compact.compact_wave_x - WAVE_WIDTH_DIP;
+                    assert(std::abs(left - right) < 0.01f);
+                    ShellMotionModel transition;
+                    transition.snap_to(idle.metrics, idle.shape, true, 0);
+                    for (const auto& goal : {compact, idle}) {
+                        const uint64_t start = goal.state == VisualState::Idle ? 500 : 0;
+                        transition.retarget(goal.metrics, goal.shape, true, false, true, false, false, start);
+                        for (uint64_t dt = 0; dt <= 500; dt += 10) {
+                            const auto frame = transition.sample(start + dt);
+                            assert(frame.height == idle.metrics.height);
+                            assert(frame.corner_radius == idle.metrics.corner_radius);
+                            assert(frame.shoulder == idle.metrics.shoulder);
+                            assert(frame.top_gap == idle.metrics.top_gap);
+                        }
+                        assert(std::abs(transition.sample(start + 500).width - goal.metrics.width) < 0.1f);
+                    }
+                }
+                for (const auto& g : {n_idle, c_idle, n_comp, c_comp, n_exp, c_exp}) {
+                    // Host surface always contains visual body + Notch shoulders inside work area
+                    assert(g.local_body.x >= g.metrics.shoulder - 0.01f);
+                    assert(g.local_body.right() + g.metrics.shoulder <= g.surface_dip.width + 0.01f);
+                    assert(g.local_body.bottom() <= g.surface_dip.height + 0.01f);
+                    // Center X remains aligned across states
+                    assert(std::abs(g.body_dip.center_x() - n_idle.body_dip.center_x()) < 0.1f);
+                    // Physical pixel L/R padding within <= 1 px symmetry
+                    const int left_gap_px = g.body_px.x - g.surface_px.x;
+                    const int right_gap_px = g.surface_px.right() - g.body_px.right();
+                    assert(std::abs(left_gap_px - right_gap_px) <= 1);
+                    // Respects negative origin work_area bounds cleanly
+                    assert(g.body_dip.x >= wa.x + SCREEN_MARGIN_DIP - 0.1f);
+                    assert(g.body_dip.right() <= wa.x + wa.width - SCREEN_MARGIN_DIP + 0.1f);
+                }
+
+                // Minimum 32x32 DIP interactive targets across ALL scales & monitors, zero overlap
+                for (const auto& g : {n_exp, c_exp}) {
+                    const RectDip music_targets[] = {
+                        g.tab_music, g.tab_time, g.tab_device,
+                        g.session_prev_hit, g.session_next_hit,
+                        g.lyric_hit, g.prev_hit, g.play_hit, g.next_hit, g.music_vol_hit,
+                        g.seek_hit,
+                    };
+                    for (const auto& r : music_targets) {
+                        assert(r.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                        assert(r.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                        assert(g.local_body.contains(r.center_x(), r.center_y()));
+                    }
+                    assert(g.music_vol_mute_hit.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                    assert(g.music_vol_mute_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                    assert(g.music_vol_track_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                    assert(g.device_mute_hit.width >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                    assert(g.device_mute_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+                    assert(g.device_vol_hit.height >= MIN_BUTTON_TARGET_DIP - 0.01f);
+
+                    // Zero intersection between distinct active hit zones
+                    assert(!rects_overlap(g.tab_music, g.tab_time));
+                    assert(!rects_overlap(g.tab_time, g.tab_device));
+                    assert(!rects_overlap(g.seek_hit, g.prev_hit));
+                    assert(!rects_overlap(g.seek_hit, g.play_hit));
+                    assert(!rects_overlap(g.seek_hit, g.next_hit));
+                    assert(!rects_overlap(g.seek_hit, g.lyric_hit));
+                    assert(!rects_overlap(g.seek_hit, g.music_vol_hit));
+                    assert(!rects_overlap(g.lyric_hit, g.prev_hit));
+                    assert(!rects_overlap(g.prev_hit, g.play_hit));
+                    assert(!rects_overlap(g.play_hit, g.next_hit));
+                    assert(!rects_overlap(g.next_hit, g.music_vol_hit));
+                    assert(!rects_overlap(g.music_vol_mute_hit, g.music_vol_track_hit));
+                    assert(!rects_overlap(g.device_mute_hit, g.device_vol_hit));
+                }
+            }
+        }
+    }
+}
+
+void test_selat05_sprint01_audit_state_machine_regressions() {
+    // AUDIT.md Spec #2 & #3: 1 -> 2 -> 1 session count change while same track stays active,
+    // and external paused seek updates active lyric index immediately.
+    AppState init{};
+    init.config.lyrics_enabled = true;
+    MediaTrack tr{};
+    tr.simulated = false;
+    tr.playing = true;
+    tr.session_id = L"spotify.exe";
+    tr.source_app = L"Spotify";
+    tr.title = L"Track A";
+    tr.artist = L"Artist A";
+    tr.duration_sec = 200;
+    tr.position_sec = 5;
+    tr.anchor_position_sec = 5;
+    tr.anchor_mono_ms = 1000;
+    tr.cover_hash = 42;
+    tr.accent = FALLBACK_ACCENT;
+    init.media = tr;
+    init.selected_session_id = L"spotify.exe";
+    init.sessions = {{L"spotify.exe", L"Spotify", L"Track A", L"Artist A", true}};
+
+    StateMachine sm(init);
+    sm.handle_event(AppEvent{.type = EventType::SummonFromKeyboard}, 1000);
+    LyricsState lyr{};
+    lyr.status = LyricsStatus::Synced;
+    lyr.track_key = L"spotify.exe|Track A|Artist A";
+    lyr.lines = {{0, L"Line 0"}, {20000, L"Line 1"}, {60000, L"Line 2"}};
+    sm.handle_event(AppEvent{.type = EventType::LyricsUpdated, .lyrics = lyr}, 1100);
+    assert(sm.state().active_lyric_idx == 0);
+
+    // 1 -> 2 sessions with identical track A metadata must update UI control visibility!
+    std::vector<MediaSessionInfo> two = {
+        {L"spotify.exe", L"Spotify", L"Track A", L"Artist A", true},
+        {L"edge.exe", L"Edge", L"Video B", L"Creator B", false},
+    };
+    auto fx = sm.handle_event(AppEvent{
+        .type = EventType::RealMediaUpdated,
+        .real_media = tr,
+        .real_sessions = two,
+    }, 1200);
+    assert(fx.track_changed);
+
+    // External paused seek jumping over two lines updates lyrics_changed immediately
+    tr.playing = false;
+    tr.position_sec = 65;
+    tr.anchor_position_sec = 65;
+    tr.anchor_mono_ms = 2000;
+    fx = sm.handle_event(AppEvent{
+        .type = EventType::RealMediaUpdated,
+        .real_media = tr,
+        .real_sessions = two,
+    }, 2000);
+    assert(std::abs(sm.state().active_lyric_idx - 2) == 0);
+    assert(fx.lyrics_changed);
+}
+
+void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
+    const WorkAreaDip wa{0.0f, 0.0f, 1920.0f, 1032.0f};
+
+    // Prepared Sprint 02 Wide Music (568x232) & Mode Grid (480/568x244) metrics
+    for (OverlayShape shape : {OverlayShape::Notch, OverlayShape::Capsule}) {
+        const auto m_gen = expanded_metrics_dip(shape, PanelLayoutVariant::General, PanelScale::Standard);
+        const auto m_mus = expanded_metrics_dip(shape, PanelLayoutVariant::Music, PanelScale::Standard);
+        const auto m_wide = expanded_metrics_dip(shape, PanelLayoutVariant::MusicWideLyrics, PanelScale::Standard);
+        const auto m_grid = expanded_metrics_dip(shape, PanelLayoutVariant::Grid, PanelScale::Standard);
+        const auto m_grid_w = expanded_metrics_dip(shape, PanelLayoutVariant::GridWide, PanelScale::Standard);
+        assert(m_gen.width == 480.0f && m_gen.height == 218.0f);
+        assert(m_mus.width == 480.0f && m_mus.height == 232.0f);
+        assert(m_wide.width == 568.0f && m_wide.height == 232.0f);
+        assert(m_grid.width == 480.0f && m_grid.height == 244.0f);
+        assert(m_grid_w.width == 568.0f && m_grid_w.height == 244.0f);
+
+        const auto compact = compute_geometry(shape, VisualState::CompactMusic, PanelScale::Standard, wa, 1.0f);
+        const auto exp = compute_geometry(shape, VisualState::Expanded, PanelScale::Standard, wa, 1.0f);
+        for (const auto& cell : exp.grid_cells) {
+            assert(cell.width >= MIN_BUTTON_TARGET_DIP && cell.height >= MIN_BUTTON_TARGET_DIP);
+        }
+
+        // Open trajectory: overshoot <= 2.0%, settles within 320-440 ms
+        ShellMotionModel motion;
+        motion.snap_to(compact.metrics, shape, true, 0);
+        motion.retarget(exp.metrics, shape, true, true, false, false, false, 0);
+
+        float peak_w = compact.metrics.width;
+        float peak_h = compact.metrics.height;
+        // Model response only. Screen presentation is measured separately.
+        const auto first = motion.sample(10);
+        const auto pose = motion.sample(0);
+        assert(pose.width > compact.metrics.width && pose.width < first.width);
+        assert(pose.height > compact.metrics.height && pose.height < first.height);
+        assert(motion.initial_motion().initial_width == pose.width);
+        assert(motion.initial_motion().initial_height == pose.height);
+        assert(pose.width - compact.metrics.width < 0.02f * (exp.metrics.width - compact.metrics.width));
+        assert(first.width >= compact.metrics.width + 0.04f * (exp.metrics.width - compact.metrics.width));
+        assert(first.height >= compact.metrics.height + 0.04f * (exp.metrics.height - compact.metrics.height));
+        for (uint64_t hz : {60ULL, 100ULL, 120ULL, 144ULL}) {
+            const auto early = motion.sample(2000 / hz);
+            assert(early.width >= compact.metrics.width + 2.0f);
+            assert(early.height >= compact.metrics.height + 2.0f);
+        }
+        uint64_t last_unsettled_open_ms = 0;
+        for (uint64_t t = 10; t <= 600; t += 10) {
+            const auto s = motion.sample(t);
+            peak_w = std::max(peak_w, s.width);
+            peak_h = std::max(peak_h, s.height);
+            if (std::abs(s.width - exp.metrics.width) > 1.0f ||
+                std::abs(s.height - exp.metrics.height) > 1.0f) {
+                last_unsettled_open_ms = t;
+            }
+        }
+        const uint64_t settle_open_ms = last_unsettled_open_ms + 10;
+        const float overshoot_pct = ((peak_w - exp.metrics.width) / (exp.metrics.width - compact.metrics.width)) * 100.0f;
+        assert(overshoot_pct <= 2.0f);
+        assert(peak_h <= exp.metrics.height + 0.02f * (exp.metrics.height - compact.metrics.height));
+        assert(settle_open_ms >= 320 && settle_open_ms <= 380);
+
+        // Mid-transition visible contour hit testing:
+        // At t=20ms, outer corner & unreached bottom PlayPause are Outside live contour, while live center is Body.
+        const auto live_early = motion.live_contour_geometry(exp, 20);
+        assert(!motion.controls_clickable(exp, 20, true));
+        assert(hit_test_local_dip(exp, exp.local_body.x + 8.0f, exp.local_body.bottom() - 8.0f,
+            PanelTab::Music, false, false, &live_early, false) == HitZone::Outside);
+        assert(hit_test_local_dip(exp, exp.play_hit.center_x(), exp.play_hit.center_y(),
+            PanelTab::Music, false, false, &live_early, false) == HitZone::Outside);
+        assert(hit_test_local_dip(exp, live_early.local_body.center_x(), live_early.local_body.center_y(),
+            PanelTab::Music, false, false, &live_early, false) == HitZone::Body);
+
+        // At t=120ms, height covers top tabs physically, but controls_clickable=false rejects hidden tab clicks
+        const auto live_mid = motion.live_contour_geometry(exp, 120);
+        assert(!motion.controls_clickable(exp, 120, true));
+        if (live_mid.local_body.contains(exp.tab_music.center_x(), exp.tab_music.center_y())) {
+            assert(hit_test_local_dip(exp, exp.tab_music.center_x(), exp.tab_music.center_y(),
+                PanelTab::Music, false, false, &live_mid, false) == HitZone::Body);
+        }
+
+        // Once settled, controls become clickable normally
+        const auto live_settled = motion.live_contour_geometry(exp, 460);
+        assert(motion.controls_clickable(exp, 460, true));
+        assert(hit_test_local_dip(exp, exp.play_hit.center_x(), exp.play_hit.center_y(),
+            PanelTab::Music, false, false, &live_settled, true) == HitZone::PlayPause);
+
+        // Close trajectory: settles cleanly within 240-360 ms
+        motion.retarget(compact.metrics, shape, true, false, true, false, false, 500);
+        uint64_t last_unsettled_close_ms = 0;
+        for (uint64_t t = 510; t <= 1000; t += 10) {
+            const auto s = motion.sample(t);
+            if (std::abs(s.width - compact.metrics.width) > 1.0f ||
+                std::abs(s.height - compact.metrics.height) > 1.0f) {
+                last_unsettled_close_ms = t - 500;
+            }
+        }
+        const uint64_t settle_close_ms = last_unsettled_close_ms + 10;
+        assert(settle_close_ms >= 240 && settle_close_ms <= 360);
+
+        // Derive fractions from the measured model duration for each shape.
+        for (uint64_t quarter : {1ULL, 2ULL, 3ULL}) {
+            const auto rev_t = settle_open_ms * quarter / 4;
+            motion.snap_to(compact.metrics, shape, true, 0);
+            motion.retarget(exp.metrics, shape, true, true, false, false, false, 0);
+            const float before_rev_w = motion.sample(rev_t).width;
+            const float before_rev_h = motion.sample(rev_t).height;
+            motion.retarget(compact.metrics, shape, true, false, true, false, false, rev_t);
+            const float at_rev_w = motion.sample(rev_t).width;
+            assert(std::abs(at_rev_w - before_rev_w) < 0.05f);
+            assert(std::abs(motion.sample(rev_t).height - before_rev_h) < 0.05f);
+            // Reverse back to open 40ms later preserves continuity and settles <= 1 px error
+            motion.retarget(exp.metrics, shape, true, true, false, false, false, rev_t + 40);
+            assert(motion.initial_motion().initial_width == 0.0f);
+            assert(motion.initial_motion().initial_height == 0.0f);
+            assert(std::abs(motion.sample(rev_t + 600).width - exp.metrics.width) <= 0.5f);
+            assert(std::abs(motion.sample(rev_t + 600).height - exp.metrics.height) <= 0.5f);
+        }
+
+        // Reduced motion immediate snap
+        motion.snap_to(compact.metrics, shape, true, 0);
+        motion.retarget(exp.metrics, shape, true, true, false, true, false, 0);
+        assert(motion.initial_motion().initial_width == 0.0f);
+        assert(std::abs(motion.sample(40).width - first.width) < 0.02f * exp.metrics.width);
+        motion.snap_to(compact.metrics, shape, true, 0);
+        motion.retarget(exp.metrics, shape, true, true, false, false, true, 100);
+        assert(std::abs(motion.sample(100).width - exp.metrics.width) < 0.01f);
+        assert(std::abs(motion.sample(100).height - exp.metrics.height) < 0.01f);
+    }
+}
+
+void test_monitor_centering_across_taskbar_edges() {
+    const WorkAreaDip taskbar_right{0.0f, 0.0f, 1860.0f, 1080.0f, 0.0f, 1920.0f};
+    const WorkAreaDip taskbar_left{60.0f, 0.0f, 1860.0f, 1080.0f, 0.0f, 1920.0f};
+    const WorkAreaDip taskbar_bottom{0.0f, 0.0f, 1920.0f, 1032.0f, 0.0f, 1920.0f};
+    const WorkAreaDip taskbar_top{0.0f, 48.0f, 1920.0f, 1032.0f, 0.0f, 1920.0f};
+
+    for (const auto& wa : {taskbar_right, taskbar_left, taskbar_bottom, taskbar_top}) {
+        for (VisualState vs : {VisualState::Idle, VisualState::CompactMusic, VisualState::Expanded}) {
+            const auto g = compute_geometry(OverlayShape::Notch, vs, PanelScale::Standard, wa, 1.0f);
+            assert(std::abs(g.body_dip.center_x() - 960.0f) < 0.01f);
+            assert(std::abs(g.surface_dip.center_x() - 960.0f) < 0.01f);
+        }
+    }
+    assert(std::abs(compute_geometry(OverlayShape::Notch, VisualState::Idle, PanelScale::Standard, taskbar_top, 1.0f).body_dip.y - 48.0f) < 0.01f);
+    assert(std::abs(compute_geometry(OverlayShape::Capsule, VisualState::Idle, PanelScale::Standard, taskbar_top, 1.0f).body_dip.y - (48.0f + CAPSULE_TOP_GAP_DIP)) < 0.01f);
+
+    const WorkAreaDip secondary_right{1920.0f, 0.0f, 1860.0f, 1080.0f, 1920.0f, 1920.0f};
+    assert(std::abs(compute_geometry(OverlayShape::Notch, VisualState::Idle, PanelScale::Standard, secondary_right, 1.0f).body_dip.center_x() - 2880.0f) < 0.01f);
+
+    // Narrow monitor with large right taskbar clamps expanded panel inside work_area
+    const WorkAreaDip narrow_right{0.0f, 0.0f, 600.0f, 1080.0f, 0.0f, 1024.0f};
+    const auto clamped = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, narrow_right, 1.0f);
+    assert(clamped.body_dip.right() <= narrow_right.x + narrow_right.width - SCREEN_MARGIN_DIP + 0.01f);
+    assert(clamped.surface_dip.right() <= narrow_right.x + narrow_right.width + 0.01f);
+}
+
 } // namespace
 
 int main() {
@@ -467,6 +799,10 @@ int main() {
     test_m1_settings_persistence_roundtrip();
     test_playback_projection_paused_idle_power_and_reduced_motion();
     test_music_lyrics_inline_volume_and_session_arrows();
-    std::cout << "All gogoisland_core_tests passed (9/9).\n";
+    test_selat05_sprint01_geometry_matrix_and_symmetry();
+    test_selat05_sprint01_audit_state_machine_regressions();
+    test_selat05_sprint01_spring_reversals_and_visible_hit_testing();
+    test_monitor_centering_across_taskbar_edges();
+    std::cout << "All gogoisland_core_tests passed (13/13).\n";
     return 0;
 }

@@ -26,8 +26,6 @@ ThemePalette resolve_theme_palette(bool high_contrast);
 
 struct SurfaceResources {
     winrt::Windows::UI::Composition::CompositionDrawingSurface shadow_atlas{nullptr};
-    winrt::Windows::UI::Composition::CompositionDrawingSurface left_ear{nullptr};
-    winrt::Windows::UI::Composition::CompositionDrawingSurface right_ear{nullptr};
     winrt::Windows::UI::Composition::CompositionDrawingSurface idle_clock{nullptr};
 
     winrt::Windows::UI::Composition::CompositionDrawingSurface cover_art{nullptr};
@@ -103,6 +101,25 @@ private:
     winrt::com_ptr<IDWriteTextFormat> fmt_tab_;
     winrt::com_ptr<IDWriteTextFormat> fmt_badge_;
     winrt::com_ptr<IDWriteInlineObject> ellipsis_;
+
+    // Surface rasterization caches to prevent unnecessary redraws / texture uploads
+    bool has_cover_cache_ = false;
+    uint64_t cached_cover_hash_ = 0;
+    uint32_t cached_cover_seed_ = 0;
+    core::Rgb cached_cover_accent_{};
+    float cached_cover_dip_ = 0.0f;
+    bool cached_cover_bgra_empty_ = true;
+
+    uint32_t cached_pos_sec_ = UINT32_MAX;
+    uint32_t cached_dur_sec_ = UINT32_MAX;
+    bool cached_time_hc_ = false;
+
+    std::wstring cached_lyric_text_;
+    int cached_lyric_idx_ = -2;
+    core::LyricsStatus cached_lyric_status_ = core::LyricsStatus::Disabled;
+    bool cached_lyric_enabled_ = false;
+    bool cached_lyric_hc_ = false;
+    float cached_lyric_w_ = 0.0f;
 
     SurfaceResources res_{};
 };

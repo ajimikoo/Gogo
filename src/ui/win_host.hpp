@@ -16,6 +16,7 @@ struct AppOptions {
     bool click_test = false;
     bool benchmark = false;
     uint32_t benchmark_runs = 1;
+    uint32_t motion_trials = 0;
     uint32_t static_secs = 10;
     uint32_t warmup_secs = 0;
     uint32_t idle_secs = 0;

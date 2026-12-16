@@ -42,6 +42,8 @@ MonitorInfoDip make_monitor_info(HMONITOR mon, const MONITORINFOEXW& mi, HWND fa
         static_cast<float>(mi.rcWork.top) / out.dpi_scale,
         static_cast<float>(mi.rcWork.right - mi.rcWork.left) / out.dpi_scale,
         static_cast<float>(mi.rcWork.bottom - mi.rcWork.top) / out.dpi_scale,
+        static_cast<float>(mi.rcMonitor.left) / out.dpi_scale,
+        static_cast<float>(mi.rcMonitor.right - mi.rcMonitor.left) / out.dpi_scale,
     };
     return out;
 }
@@ -95,7 +97,7 @@ MonitorInfoDip query_monitor_info(HWND hwnd) {
     MonitorInfoDip fallback{};
     fallback.dpi_scale = 1.0f;
     fallback.mon_rect = {0, 0, 1920, 1080};
-    fallback.work_area = {0.0f, 0.0f, 1920.0f, 1032.0f};
+    fallback.work_area = {0.0f, 0.0f, 1920.0f, 1032.0f, 0.0f, 1920.0f};
     return fallback;
 }
 

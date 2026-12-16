@@ -79,7 +79,7 @@ struct PixelRegionProbe {
         out_span_w = 0;
         out_span_h = 0;
         if (!mem_dc || !bits) return;
-        BitBlt(mem_dc, 0, 0, width, height, scr_dc, screen_rc.left, screen_rc.top, SRCCOPY);
+        if (!BitBlt(mem_dc, 0, 0, width, height, scr_dc, screen_rc.left, screen_rc.top, SRCCOPY) || !GdiFlush()) return;
         const uint32_t* px = static_cast<const uint32_t*>(bits);
         auto is_dark = [](uint32_t bgra) {
             const int r = static_cast<int>((bgra >> 16) & 0xFF);
@@ -87,19 +87,6 @@ struct PixelRegionProbe {
             const int b = static_cast<int>(bgra & 0xFF);
             return (r < 90 && g < 90 && b < 90);
         };
-        const int probe_y = std::clamp(height / 10, 12, std::max(12, height - 1));
-        int min_x = width, max_x = -1;
-        // Scan a middle horizontal band clear of Notch shoulders
-        const int y_row = std::min(height - 1, std::max(probe_y, 24));
-        for (int x = 0; x < width; ++x) {
-            if (is_dark(px[y_row * width + x])) {
-                min_x = std::min(min_x, x);
-                max_x = std::max(max_x, x);
-            }
-        }
-        if (max_x >= min_x) {
-            out_span_w = max_x - min_x + 1;
-        }
         const int cx = width / 2;
         int min_y = height, max_y = -1;
         for (int y = 0; y < height; ++y) {
@@ -110,12 +97,22 @@ struct PixelRegionProbe {
         }
         if (max_y >= min_y) {
             out_span_h = max_y - min_y + 1;
+            // Sample through the body, away from the shoulders and rounded corners.
+            const int row = (min_y + max_y) / 2;
+            int left = width, right = -1;
+            for (int x = 0; x < width; ++x) {
+                if (is_dark(px[row * width + x])) {
+                    left = std::min(left, x);
+                    right = x;
+                }
+            }
+            if (right >= left) out_span_w = right - left + 1;
         }
     }
 
     void destroy() {
-        if (dib) { DeleteObject(dib); dib = nullptr; bits = nullptr; }
         if (mem_dc) { DeleteDC(mem_dc); mem_dc = nullptr; }
+        if (dib) { DeleteObject(dib); dib = nullptr; bits = nullptr; }
         if (scr_dc) { ReleaseDC(nullptr, scr_dc); scr_dc = nullptr; }
         if (white_bg) { DestroyWindow(white_bg); white_bg = nullptr; }
     }
@@ -125,7 +122,8 @@ struct PixelRegionProbe {
 
 struct MotionCurveMetrics {
     double first_visible_ms = -1.0;
-    int first_visible_refreshes = -1;
+    double tenth_ms = -1.0;
+    double halfway_ms = -1.0;
     double visual_settle_ms = -1.0;
     double batch_complete_ms = -1.0;
     double overshoot_pct = 0.0;
@@ -149,16 +147,13 @@ MotionCurveMetrics measure_transition_curve(
     }
     probe.measure_overlay_span(m.start_w_px, m.start_h_px);
 
-    const uint64_t expected_batch_gen = ctrl.compositor ? (ctrl.compositor->anim_batch_count() + 1) : 0;
-    (void)expected_batch_gen;
-
     const auto t0 = std::chrono::steady_clock::now();
     if (open_expand) {
         ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
     } else {
         ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
     }
-    const uint64_t target_anim_gen = open_expand ? 0 : ctrl.expected_collapse_gen;
+    const uint64_t target_anim_gen = ctrl.compositor->animation_generation();
 
     struct FrameSample {
         double t_ms;
@@ -168,14 +163,11 @@ MotionCurveMetrics measure_transition_curve(
     std::vector<FrameSample> samples;
     samples.reserve(64);
 
-    int refreshes = 0;
     while (true) {
-        DwmFlush();
-        ++refreshes;
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_SETTLE_ANIM) {
-                if (open_expand || static_cast<uint64_t>(msg.wParam) == target_anim_gen) {
+                if (static_cast<uint64_t>(msg.wParam) == target_anim_gen) {
                     if (m.batch_complete_ms < 0.0) {
                         m.batch_complete_ms = std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - t0).count();
@@ -185,14 +177,17 @@ MotionCurveMetrics measure_transition_curve(
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        const double t_ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - t0).count();
+        // Avoid imposing a full DWM wait before the first readback. BitBlt can
+        // itself block, so this is still an observation bound, not presentation.
+        if (m.first_visible_ms >= 0.0 || samples.size() >= 10) DwmFlush();
         int sw = 0, sh = 0;
         probe.measure_overlay_span(sw, sh);
+        const double t_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        if (!sw || !sh || !m.start_w_px || !m.start_h_px) return MotionCurveMetrics{};
         if (m.first_visible_ms < 0.0 &&
             (std::abs(sw - m.start_w_px) >= 2 || std::abs(sh - m.start_h_px) >= 2)) {
             m.first_visible_ms = t_ms;
-            m.first_visible_refreshes = refreshes;
         }
         samples.push_back(FrameSample{t_ms, sw, sh});
         if (t_ms >= static_cast<double>(max_sample_ms) && m.batch_complete_ms >= 0.0) {
@@ -208,7 +203,13 @@ MotionCurveMetrics measure_transition_curve(
         m.end_h_px = samples.back().h_px;
         m.peak_w_px = m.start_w_px;
         m.peak_h_px = m.start_h_px;
+        const int travel = m.end_w_px - m.start_w_px;
         for (const auto& s : samples) {
+            if (std::abs(travel) >= 8) {
+                const double progress = static_cast<double>(s.w_px - m.start_w_px) / travel;
+                if (progress >= 0.10 && m.tenth_ms < 0) m.tenth_ms = s.t_ms;
+                if (progress >= 0.50 && m.halfway_ms < 0) m.halfway_ms = s.t_ms;
+            }
             if (open_expand) {
                 m.peak_w_px = std::max(m.peak_w_px, s.w_px);
                 m.peak_h_px = std::max(m.peak_h_px, s.h_px);
@@ -217,20 +218,20 @@ MotionCurveMetrics measure_transition_curve(
                 m.peak_h_px = std::min(m.peak_h_px, s.h_px);
             }
         }
-        const double delta_w = static_cast<double>(std::abs(m.end_w_px - m.start_w_px));
-        if (delta_w >= 8.0) {
-            const double over_w = open_expand
-                ? std::max(0, m.peak_w_px - m.end_w_px)
-                : std::max(0, m.end_w_px - m.peak_w_px);
-            m.overshoot_pct = (over_w / delta_w) * 100.0;
-        }
+        const auto overshoot = [open_expand](int start, int end, int peak) {
+            const int delta = std::abs(end - start);
+            if (delta < 8) return 0.0;
+            return 100.0 * std::max(0, open_expand ? peak - end : end - peak) / delta;
+        };
+        m.overshoot_pct = std::max(overshoot(m.start_w_px, m.end_w_px, m.peak_w_px),
+                                   overshoot(m.start_h_px, m.end_h_px, m.peak_h_px));
         m.visual_settle_ms = 0.0;
         for (const auto& s : samples) {
-            if (std::abs(s.w_px - m.end_w_px) > 2 || std::abs(s.h_px - m.end_h_px) > 2) {
+            if (std::abs(s.w_px - m.end_w_px) > 1 || std::abs(s.h_px - m.end_h_px) > 1) {
                 m.visual_settle_ms = s.t_ms;
             }
         }
-        // Advance one frame past last >2px delta to record settling frame timestamp
+        // Advance one frame past last >1px delta (per MOTION_SPEC <= 1 px settled error)
         for (const auto& s : samples) {
             if (s.t_ms > m.visual_settle_ms) {
                 m.visual_settle_ms = s.t_ms;
@@ -401,16 +402,16 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
     ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleSimulatedMedia});
     capture("cpp_notch_compact_lightbg");
 
-    // Expansion filmstrip covering calibrated ~280-360ms Apple curve
+    // Expansion filmstrip covering Selat 05 calibrated 320-440ms open curve
     ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
     Sleep(50);
     snap_now("film_expand_050ms");
-    Sleep(70);
-    snap_now("film_expand_120ms");
-    Sleep(80);
-    snap_now("film_expand_200ms");
+    Sleep(90);
+    snap_now("film_expand_140ms");
     Sleep(100);
-    snap_now("film_expand_300ms");
+    snap_now("film_expand_240ms");
+    Sleep(130);
+    snap_now("film_expand_370ms");
     capture("cpp_notch_expanded_lightbg");
 
     // Multi-session < > arrows + Lyrics ON + Inline Music Volume row
@@ -467,7 +468,7 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
 
     core::DeviceStatus hud_dev = ctrl.sm.state().device;
     hud_dev.audio_available = true;
-    hud_dev.volume_pct = 72;
+    hud_dev.volume_pct = (hud_dev.volume_pct == 72) ? 64 : 72;
     hud_dev.muted = false;
     ctrl.dispatch(core::AppEvent{.type = core::EventType::RealDeviceUpdated, .device = hud_dev});
     capture("cpp_hud_volume");
@@ -492,13 +493,24 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
     platform::GpuUtilMonitor gpu_mon;
     const auto init_res = platform::query_process_resource_stats();
     const uint32_t hz = platform::display_refresh_hz(ctrl.hwnd);
+    const double period_ms = 1000.0 / static_cast<double>(std::max(1u, hz));
     const auto dwm0 = platform::query_dwm_timing(ctrl.hwnd);
+    SYSTEM_POWER_STATUS sps{};
+    GetSystemPowerStatus(&sps);
+    const char* power_src = (sps.ACLineStatus == 1) ? "AC" : (sps.ACLineStatus == 0) ? "Battery" : "Unknown";
+    const int scale_pct = static_cast<int>(std::lround(core::scale_factor(ctrl.sm.state().config.scale) * 100.0f));
+    const int dpi_pct = static_cast<int>(std::lround(ctrl.mon.dpi_scale * 100.0f));
 
-    char hdr[512]{};
+    char hdr[640]{};
     snprintf(hdr, sizeof(hdr),
-        "measurement_info hz=%u logical_cpus=%u etw_status=unavailable(kernel_etw_requires_elevation_using_dwm_timing_and_pixel_probe)\n"
+        "measurement_info hz=%u refresh_period_ms=%.2f dpi_pct=%d panel_scale_pct=%d power=%s logical_cpus=%u "
+        "etw_status=unavailable(kernel_etw_requires_elevation_using_cpu_dispatch_dwm_flush_and_pixel_probe)\n"
         "initial_mem priv_ws_mb=%.2f(exact=%s) priv_commit_mb=%.2f total_ws_mb=%.2f shared_ws_mb=%.2f handles=%u threads=%u\n",
         hz,
+        period_ms,
+        dpi_pct,
+        scale_pct,
+        power_src,
         init_res.logical_cpus,
         init_res.mem.private_ws_mb, init_res.mem.private_ws_exact ? "true" : "false",
         init_res.mem.private_commit_mb,
@@ -527,25 +539,33 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
                 const char* sname = (s == core::OverlayShape::Notch) ? "notch" : "capsule";
                 ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
                 ctrl.dispatch(core::AppEvent{.type = core::EventType::SetShape, .shape = s});
-                Sleep(450);
-                pump_messages_briefly();
+                // Shape changes need dispatcher time before the first compact sample.
+                const auto ready = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+                do {
+                    pump_messages_briefly();
+                    DwmFlush();
+                } while (std::chrono::steady_clock::now() < ready);
 
-                const auto exp_m = measure_transition_curve(ctrl, probe, true, 520);
-                const auto col_m = measure_transition_curve(ctrl, probe, false, 450);
+                const auto trials = opts.motion_trials ? opts.motion_trials : std::max(1u, opts.benchmark_runs);
+                for (uint32_t trial = 0; trial < trials; ++trial) {
+                    const auto exp_m = measure_transition_curve(ctrl, probe, true, 520);
+                    const auto col_m = measure_transition_curve(ctrl, probe, false, 450);
 
-                char mbuf[512]{};
-                snprintf(mbuf, sizeof(mbuf),
-                    "motion_probe_%s input_to_first_visible_ms=%.2f refreshes_to_first=%d "
-                    "visual_expand_settle_ms=%.1f batch_expand_ms=%.1f expand_overshoot_pct=%.2f "
-                    "visual_collapse_settle_ms=%.1f batch_collapse_ms=%.1f "
-                    "span_w_px=%d->%d(peak=%d) span_h_px=%d->%d\n",
-                    sname,
-                    exp_m.first_visible_ms, exp_m.first_visible_refreshes,
-                    exp_m.visual_settle_ms, exp_m.batch_complete_ms, exp_m.overshoot_pct,
-                    col_m.visual_settle_ms, col_m.batch_complete_ms,
-                    exp_m.start_w_px, exp_m.end_w_px, exp_m.peak_w_px,
-                    exp_m.start_h_px, exp_m.end_h_px);
-                out += mbuf;
+                    char mbuf[512]{};
+                    snprintf(mbuf, sizeof(mbuf),
+                        "motion_probe_%s dispatch_to_probe_ms=%.2f elapsed_periods=%.2f within_two_periods=%s "
+                        "width_10_ms=%.2f width_50_ms=%.2f visual_expand_settle_ms=%.1f batch_expand_ms=%.1f expand_overshoot_pct=%.2f "
+                        "visual_collapse_settle_ms=%.1f batch_collapse_ms=%.1f "
+                        "span_w_px=%d->%d(peak=%d) span_h_px=%d->%d\n",
+                        sname,
+                        exp_m.first_visible_ms, exp_m.first_visible_ms / period_ms,
+                        exp_m.first_visible_ms < 0 ? "unknown" : exp_m.first_visible_ms <= 2 * period_ms ? "yes" : "no",
+                        exp_m.tenth_ms, exp_m.halfway_ms, exp_m.visual_settle_ms, exp_m.batch_complete_ms, exp_m.overshoot_pct,
+                        col_m.visual_settle_ms, col_m.batch_complete_ms,
+                        exp_m.start_w_px, exp_m.end_w_px, exp_m.peak_w_px,
+                        exp_m.start_h_px, exp_m.end_h_px);
+                    out += mbuf;
+                }
             }
             ctrl.dispatch(core::AppEvent{.type = core::EventType::SetShape, .shape = orig_shape});
             Sleep(350);
@@ -553,25 +573,30 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
         }
     }
 
-    // 2. Half-Cycle Reversal, Rapid Hover Enter/Leave & Reduced Motion Mid-Flight Checks
+    // 2. Fixed-delay reversals, rapid hover and reduced motion mid-flight.
     if (opts.reversal_test || opts.rapid_hover_test || opts.benchmark) {
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
-        Sleep(350);
-        pump_messages_briefly();
+        auto test_reversal_at_ms = [&](int wait_ms) -> bool {
+            ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
+            Sleep(420);
+            pump_messages_briefly();
+            ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
+            Sleep(static_cast<DWORD>(wait_ms));
+            pump_messages_briefly();
+            ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
+            Sleep(60);
+            pump_messages_briefly();
+            ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
+            const bool expanded = (ctrl.sm.state().visual_state == core::VisualState::Expanded);
+            Sleep(540);
+            pump_messages_briefly();
+            return expanded && ctrl.motion.is_settled(ctrl.now_ms(), 0.5f, 5.0f);
+        };
 
-        // Reversal check: expand 120ms -> collapse 110ms -> re-expand -> settle
         const auto rev_t0 = std::chrono::steady_clock::now();
         const uint64_t batches_before_rev = ctrl.compositor->anim_batch_count();
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
-        for (int f = 0; f < 7; ++f) { DwmFlush(); pump_messages_briefly(); }
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = false});
-        ctrl.sm.tick(ctrl.now_ms() + core::HOVER_CLOSE_MS + 1);
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::TickTimers});
-        for (int f = 0; f < 6; ++f) { DwmFlush(); pump_messages_briefly(); }
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
-        const bool reversal_expanded = (ctrl.sm.state().visual_state == core::VisualState::Expanded);
-        Sleep(380);
-        pump_messages_briefly();
+        const bool rev_90_ok = test_reversal_at_ms(90);
+        const bool rev_180_ok = test_reversal_at_ms(180);
+        const bool rev_270_ok = test_reversal_at_ms(270);
         const double rev_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rev_t0).count();
         const uint64_t rev_batches = ctrl.compositor->anim_batch_count() - batches_before_rev;
 
@@ -591,26 +616,45 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
         ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
         Sleep(60);
         ctrl.dispatch(core::AppEvent{.type = core::EventType::SetReducedMotion, .flag = true});
-        const bool rm_snapped = (ctrl.sm.state().visual_state == core::VisualState::CompactMusic);
+        const bool rm_snapped = ctrl.sm.state().visual_state == core::VisualState::CompactMusic &&
+            ctrl.motion.is_settled(ctrl.now_ms());
         ctrl.dispatch(core::AppEvent{.type = core::EventType::SetReducedMotion, .flag = false});
 
-        char rbuf[320]{};
+        char rbuf[420]{};
         snprintf(rbuf, sizeof(rbuf),
-            "interaction_stress half_cycle_reversal_ok=%s reversal_wall_ms=%.1f reversal_batches=%llu "
+            "interaction_stress rev_90ms_ok=%s rev_180ms_ok=%s rev_270ms_ok=%s reversal_wall_ms=%.1f reversal_batches=%llu "
             "rapid_hover_dwell_ok=%s reduced_motion_midflight_snap=%s\n",
-            reversal_expanded ? "true" : "false", rev_ms, static_cast<unsigned long long>(rev_batches),
+            rev_90_ok ? "true" : "false",
+            rev_180_ok ? "true" : "false",
+            rev_270_ok ? "true" : "false",
+            rev_ms, static_cast<unsigned long long>(rev_batches),
             rapid_ok ? "true" : "false",
             rm_snapped ? "true" : "false");
         out += rbuf;
     }
 
-    // 3. Multi-Run 50-Cycle Animation Workload (separating DWM timing, app commits, CPU & GPU)
+    // 3. Multi-Run 50-Cycle Animation Workload (separating CPU dispatch, animation scheduling, DWM flush & presentation note)
     const uint32_t runs = std::max(1u, opts.benchmark_runs);
+    const double slow_frame_thresh_ms = period_ms * 1.5;
     for (uint32_t run_idx = 1; run_idx <= runs; ++run_idx) {
         ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
         Sleep(400);
         pump_messages_briefly();
 
+        // Matched control for DwmFlush stalls when no transition is running.
+        std::vector<double> stationary;
+        for (int i = 0; i < 50; ++i) {
+            const auto t = std::chrono::steady_clock::now();
+            DwmFlush();
+            pump_messages_briefly();
+            stationary.push_back(std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t).count());
+        }
+        std::sort(stationary.begin(), stationary.end());
+        char control[160]{};
+        snprintf(control, sizeof(control), "stationary_flush_%u samples=50 median_ms=%.3f p95_ms=%.3f max_ms=%.3f\n",
+            run_idx, stationary[24], stationary[47], stationary.back());
+        out += control;
         const auto dwm_start = platform::query_dwm_timing(ctrl.hwnd);
         const uint64_t commits_start = ctrl.compositor->commit_count();
         const uint64_t batches_start = ctrl.compositor->anim_batch_count();
@@ -618,16 +662,22 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
         const auto anim_t0 = std::chrono::steady_clock::now();
 
         std::vector<double> vsync_ms;
+        std::vector<double> dispatch_us;
         vsync_ms.reserve(50 * 24);
+        dispatch_us.reserve(100);
         for (int i = 0; i < 50; ++i) {
+            const auto d0 = std::chrono::steady_clock::now();
             ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
+            dispatch_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - d0).count());
             for (int f = 0; f < 14; ++f) {
                 const auto s = std::chrono::steady_clock::now();
                 DwmFlush();
                 pump_messages_briefly();
                 vsync_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s).count());
             }
+            const auto d1 = std::chrono::steady_clock::now();
             ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
+            dispatch_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - d1).count());
             for (int f = 0; f < 10; ++f) {
                 const auto s = std::chrono::steady_clock::now();
                 DwmFlush();
@@ -645,7 +695,12 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
         const uint64_t app_commits = ctrl.compositor->commit_count() - commits_start;
         const uint64_t app_batches = ctrl.compositor->anim_batch_count() - batches_start;
 
+        uint64_t gt_1_5x_period = 0;
+        for (double v : vsync_ms) {
+            if (v > slow_frame_thresh_ms) ++gt_1_5x_period;
+        }
         std::sort(vsync_ms.begin(), vsync_ms.end());
+        std::sort(dispatch_us.begin(), dispatch_us.end());
 
         char gbuf[64]{};
         std::string gpu_str;
@@ -670,17 +725,19 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
             }()
             : std::string("unavailable(win11_dwm_timing_static_without_etw)");
 
-        char run_buf[640]{};
+        char run_buf[720]{};
         snprintf(run_buf, sizeof(run_buf),
             "run_%u cycles=50 app_commits=%llu app_anim_batches=%llu anim_cpu_pct=%.4f app_gpu_pct=%s "
+            "cpu_dispatch_us(med=%.1f p95=%.1f max=%.1f) "
             "priv_ws_mb=%.2f priv_commit_mb=%.2f total_ws_mb=%.2f handles=%u threads=%u "
-            "dwm_flush_ms(samples=%zu med=%.3f p95=%.3f p99=%.3f max=%.3f) "
-            "dwm_timing(%s)\n",
+            "dwm_flush_ms(samples=%zu med=%.3f p95=%.3f p99=%.3f max=%.3f gt_1_5x_period=%llu) "
+            "presentation_etw(%s)\n",
             run_idx,
             static_cast<unsigned long long>(app_commits),
             static_cast<unsigned long long>(app_batches),
             anim_cpu_pct,
             gpu_str.c_str(),
+            pct_sorted(dispatch_us, 50), pct_sorted(dispatch_us, 95), pct_sorted(dispatch_us, 100),
             res_end.mem.private_ws_mb,
             res_end.mem.private_commit_mb,
             res_end.mem.total_ws_mb,
@@ -688,6 +745,7 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
             res_end.thread_count,
             vsync_ms.size(),
             pct_sorted(vsync_ms, 50), pct_sorted(vsync_ms, 95), pct_sorted(vsync_ms, 99), pct_sorted(vsync_ms, 100),
+            static_cast<unsigned long long>(gt_1_5x_period),
             dwm_stats_str.c_str());
         out += run_buf;
     }
@@ -735,7 +793,12 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
             out += sbuf;
         };
 
-        // CompactMusic stationary check (half of static_secs, min 5s)
+        // CompactMusic stationary check (wait for any queued collapse batch / region timers from cycles to drain first)
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
+        ctrl.settling_collapse = false;
+        ctrl.sync_window_clip(false);
+        Sleep(1100);
+        pump_messages_briefly();
         measure_static("compact_music", std::max(5u, opts.static_secs / 2));
 
         // Pause media -> enters Idle state -> verify 0 extra commits
@@ -846,8 +909,60 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
             std::filesystem::create_directories(opts.perf_csv.parent_path());
             csv.open(opts.perf_csv, std::ios::binary | std::ios::trunc);
             csv << "second,private_ws_mib,private_commit_mib,total_ws_mib,handles,threads,cpu_pct,gpu_pct,commits_delta,wakeups_delta\n";
+            run_idle_loop(opts.idle_secs, &csv);
+        } else {
+            // Unpolled passive idle window (no 1 Hz Toolhelp32/PDH harness self-polling overhead)
+            const uint64_t commits_0 = ctrl.compositor->commit_count();
+            const uint64_t wakeups_0 = ctrl.msg_wakeups;
+            const auto r0 = platform::query_process_resource_stats();
+            const auto t0 = std::chrono::steady_clock::now();
+            SetTimer(ctrl.hwnd, 98, std::clamp(opts.idle_secs, 1u, 3600u) * 1000u, nullptr);
+            MSG msg{};
+            uint64_t pointer_commits = 0;
+            uint64_t timer_commits = 0;
+            uint64_t other_commits = 0;
+            while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                ++ctrl.msg_wakeups;
+                if (msg.message == WM_TIMER && msg.wParam == 98) {
+                    break;
+                }
+                const auto before = ctrl.compositor->commit_count();
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+                const auto delta = ctrl.compositor->commit_count() - before;
+                if (msg.message == WM_MOUSELEAVE || (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST)) {
+                    pointer_commits += delta;
+                } else if (msg.message == WM_TIMER) {
+                    timer_commits += delta;
+                } else {
+                    other_commits += delta;
+                }
+            }
+            KillTimer(ctrl.hwnd, 98);
+            const double wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const auto r1 = platform::query_process_resource_stats();
+            const double avg_cpu = static_cast<double>(r1.cpu_100ns - r0.cpu_100ns)
+                / 1e5 / std::max(0.001, wall_s) / static_cast<double>(r1.logical_cpus);
+            char pbuf[320]{};
+            snprintf(pbuf, sizeof(pbuf),
+                "passive_idle_summary secs=%.2f avg_cpu_pct=%.4f priv_ws_mb=%.2f priv_commit_mb=%.2f total_ws_mb=%.2f "
+                "handles=%u threads=%u msg_wakeups=%llu commits_delta=%llu\n",
+                wall_s,
+                avg_cpu,
+                r1.mem.private_ws_mb,
+                r1.mem.private_commit_mb,
+                r1.mem.total_ws_mb,
+                r1.handle_count,
+                r1.thread_count,
+                static_cast<unsigned long long>(ctrl.msg_wakeups - wakeups_0),
+                static_cast<unsigned long long>(ctrl.compositor->commit_count() - commits_0));
+            out += pbuf;
+            snprintf(pbuf, sizeof(pbuf), "idle_dispatch_commits pointer=%llu timer=%llu other=%llu\n",
+                static_cast<unsigned long long>(pointer_commits),
+                static_cast<unsigned long long>(timer_commits),
+                static_cast<unsigned long long>(other_commits));
+            out += pbuf;
         }
-        run_idle_loop(opts.idle_secs, csv.is_open() ? &csv : nullptr);
     }
 
     (void)dwm0;
