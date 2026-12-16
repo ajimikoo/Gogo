@@ -1,6 +1,10 @@
 # GogoIsland · GitHub, CI dan rilis
 
-Dokumen persyaratan untuk coding agent. Workflow belum dijalankan. Gunakan satu repositori GogoIsland terpisah dari GogoJarvis.
+## Label PR
+
+Pilih satu label pada PR dari branch repositori ini ke main. Untuk versi 0.2.0, `release:patch` menghasilkan 0.2.1 dan `release:minor` menghasilkan 0.3.0. Bot menambahkan commit VERSION dan CHANGELOG.md ke branch PR dan menjalankan CI. Tunggu commit bot dan CI sebelum merge. Sinkronkan main terlebih dahulu bila PR rilis lain sudah masuk.
+
+Tanpa label atau dengan `release:skip`, bot tidak menaikkan versi. Menghapus atau mengganti label membatalkan atau mengganti bagian otomatis. Beberapa label sekaligus menghasilkan kesalahan. Perubahan VERSION manual tetap mengikuti workflow rilis. PR dari fork tidak diubah. Untuk major, gunakan persiapan manual dengan bukti M5.
 
 ## Versi dan kanal
 
@@ -9,13 +13,14 @@ Dokumen persyaratan untuk coding agent. Workflow belum dijalankan. Gunakan satu 
 - Selama M0–M5, kenaikan patch untuk perbaikan dan minor untuk fitur yang siap diuji. Contoh v0.0.1 → v0.0.2 → v0.1.0. Semua v0.x.y berstatus GitHub Pre-release, tanpa label Latest dan di luar kanal pembaruan stabil. GitHub Pre-release ditetapkan eksplisit meskipun nomor versi tidak memiliki akhiran beta.
 - v1.0.0 menjadi rilis stabil pertama. Jangan pernah menaikkannya otomatis. Fitur roadmap v1.x dan v2.0 tidak menghambat v1.0.0.
 
-## Workflow yang perlu dibuat
+## Workflow
 
 | Berkas di .github/workflows | Pemicu | Pekerjaan |
 |---|---|---|
 | ci.yml | pull_request dan push ke main | Build dan pengujian di Windows x64, tanpa membuat tag atau release |
 | prepare-version.yml | workflow_dispatch dari main | Pilihan initial, patch, minor atau stable. Hitung versi berikut, perbarui versi, lockfile dan changelog melalui PR. initial memakai 0.0.1 jika belum ada tag |
-| release.yml | workflow_dispatch dari main dengan versi yang sudah digabung dan pilihan simulasi | Validasi versi, uji ulang, build dan kemas dari SHA pemicu, verifikasi artefak, buat tag, unggah aset dan terbitkan GitHub Release |
+| pr-version.yml | Perubahan label atau commit PR ke main | Siapkan versi 0.x pada branch PR |
+| release.yml | Perubahan VERSION 0.x di main atau workflow_dispatch manual | Validasi versi, uji ulang, build dan kemas dari SHA pemicu, verifikasi artefak, buat tag, unggah aset dan terbitkan GitHub Release |
 | maintenance.yml | Seminggu sekali dan manual | Cek kebijakan lisensi, workflow, dan integritas repositori |
 
 ### CI
