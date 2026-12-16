@@ -122,6 +122,8 @@ struct PixelRegionProbe {
 
 struct MotionCurveMetrics {
     double first_visible_ms = -1.0;
+    double tenth_ms = -1.0;
+    double halfway_ms = -1.0;
     double visual_settle_ms = -1.0;
     double batch_complete_ms = -1.0;
     double overshoot_pct = 0.0;
@@ -201,7 +203,13 @@ MotionCurveMetrics measure_transition_curve(
         m.end_h_px = samples.back().h_px;
         m.peak_w_px = m.start_w_px;
         m.peak_h_px = m.start_h_px;
+        const int travel = m.end_w_px - m.start_w_px;
         for (const auto& s : samples) {
+            if (std::abs(travel) >= 8) {
+                const double progress = static_cast<double>(s.w_px - m.start_w_px) / travel;
+                if (progress >= 0.10 && m.tenth_ms < 0) m.tenth_ms = s.t_ms;
+                if (progress >= 0.50 && m.halfway_ms < 0) m.halfway_ms = s.t_ms;
+            }
             if (open_expand) {
                 m.peak_w_px = std::max(m.peak_w_px, s.w_px);
                 m.peak_h_px = std::max(m.peak_h_px, s.h_px);
@@ -538,20 +546,21 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
                     DwmFlush();
                 } while (std::chrono::steady_clock::now() < ready);
 
-                for (uint32_t trial = 0; trial < std::max(1u, opts.benchmark_runs); ++trial) {
+                const auto trials = opts.motion_trials ? opts.motion_trials : std::max(1u, opts.benchmark_runs);
+                for (uint32_t trial = 0; trial < trials; ++trial) {
                     const auto exp_m = measure_transition_curve(ctrl, probe, true, 520);
                     const auto col_m = measure_transition_curve(ctrl, probe, false, 450);
 
                     char mbuf[512]{};
                     snprintf(mbuf, sizeof(mbuf),
                         "motion_probe_%s dispatch_to_probe_ms=%.2f elapsed_periods=%.2f within_two_periods=%s "
-                        "visual_expand_settle_ms=%.1f batch_expand_ms=%.1f expand_overshoot_pct=%.2f "
+                        "width_10_ms=%.2f width_50_ms=%.2f visual_expand_settle_ms=%.1f batch_expand_ms=%.1f expand_overshoot_pct=%.2f "
                         "visual_collapse_settle_ms=%.1f batch_collapse_ms=%.1f "
                         "span_w_px=%d->%d(peak=%d) span_h_px=%d->%d\n",
                         sname,
                         exp_m.first_visible_ms, exp_m.first_visible_ms / period_ms,
                         exp_m.first_visible_ms < 0 ? "unknown" : exp_m.first_visible_ms <= 2 * period_ms ? "yes" : "no",
-                        exp_m.visual_settle_ms, exp_m.batch_complete_ms, exp_m.overshoot_pct,
+                        exp_m.tenth_ms, exp_m.halfway_ms, exp_m.visual_settle_ms, exp_m.batch_complete_ms, exp_m.overshoot_pct,
                         col_m.visual_settle_ms, col_m.batch_complete_ms,
                         exp_m.start_w_px, exp_m.end_w_px, exp_m.peak_w_px,
                         exp_m.start_h_px, exp_m.end_h_px);
@@ -632,6 +641,20 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
         Sleep(400);
         pump_messages_briefly();
 
+        // Matched control for DwmFlush stalls when no transition is running.
+        std::vector<double> stationary;
+        for (int i = 0; i < 50; ++i) {
+            const auto t = std::chrono::steady_clock::now();
+            DwmFlush();
+            pump_messages_briefly();
+            stationary.push_back(std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t).count());
+        }
+        std::sort(stationary.begin(), stationary.end());
+        char control[160]{};
+        snprintf(control, sizeof(control), "stationary_flush_%u samples=50 median_ms=%.3f p95_ms=%.3f max_ms=%.3f\n",
+            run_idx, stationary[24], stationary[47], stationary.back());
+        out += control;
         const auto dwm_start = platform::query_dwm_timing(ctrl.hwnd);
         const uint64_t commits_start = ctrl.compositor->commit_count();
         const uint64_t batches_start = ctrl.compositor->anim_batch_count();
@@ -895,13 +918,25 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
             const auto t0 = std::chrono::steady_clock::now();
             SetTimer(ctrl.hwnd, 98, std::clamp(opts.idle_secs, 1u, 3600u) * 1000u, nullptr);
             MSG msg{};
+            uint64_t pointer_commits = 0;
+            uint64_t timer_commits = 0;
+            uint64_t other_commits = 0;
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
                 ++ctrl.msg_wakeups;
                 if (msg.message == WM_TIMER && msg.wParam == 98) {
                     break;
                 }
+                const auto before = ctrl.compositor->commit_count();
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+                const auto delta = ctrl.compositor->commit_count() - before;
+                if (msg.message == WM_MOUSELEAVE || (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST)) {
+                    pointer_commits += delta;
+                } else if (msg.message == WM_TIMER) {
+                    timer_commits += delta;
+                } else {
+                    other_commits += delta;
+                }
             }
             KillTimer(ctrl.hwnd, 98);
             const double wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -921,6 +956,11 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
                 r1.thread_count,
                 static_cast<unsigned long long>(ctrl.msg_wakeups - wakeups_0),
                 static_cast<unsigned long long>(ctrl.compositor->commit_count() - commits_0));
+            out += pbuf;
+            snprintf(pbuf, sizeof(pbuf), "idle_dispatch_commits pointer=%llu timer=%llu other=%llu\n",
+                static_cast<unsigned long long>(pointer_commits),
+                static_cast<unsigned long long>(timer_commits),
+                static_cast<unsigned long long>(other_commits));
             out += pbuf;
         }
     }

@@ -27,7 +27,8 @@ public:
         const core::AppEffects& effects,
         float dpi_scale,
         const core::WorkAreaDip& work_area,
-        int track_switch_dir = 0);
+        int track_switch_dir = 0,
+        core::ShellStart start = {});
 
     void SetHoveredZone(core::HitZone zone, bool force = false);
     void BounceZone(core::HitZone zone, bool pressed_down = false);
@@ -59,7 +60,9 @@ private:
         float target,
         core::SpringTuning tuning,
         bool slow_motion,
-        bool immediate);
+        bool immediate,
+        float velocity = 0.0f,
+        float initial = 0.0f);
 
     HWND hwnd_ = nullptr;
     UINT settle_notify_msg_ = 0;

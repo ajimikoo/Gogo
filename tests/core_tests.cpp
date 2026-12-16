@@ -640,6 +640,15 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
         float peak_w = compact.metrics.width;
         float peak_h = compact.metrics.height;
         // Model response only. Screen presentation is measured separately.
+        const auto first = motion.sample(10);
+        const auto pose = motion.sample(0);
+        assert(pose.width > compact.metrics.width && pose.width < first.width);
+        assert(pose.height > compact.metrics.height && pose.height < first.height);
+        assert(motion.initial_motion().initial_width == pose.width);
+        assert(motion.initial_motion().initial_height == pose.height);
+        assert(pose.width - compact.metrics.width < 0.02f * (exp.metrics.width - compact.metrics.width));
+        assert(first.width >= compact.metrics.width + 0.04f * (exp.metrics.width - compact.metrics.width));
+        assert(first.height >= compact.metrics.height + 0.04f * (exp.metrics.height - compact.metrics.height));
         for (uint64_t hz : {60ULL, 100ULL, 120ULL, 144ULL}) {
             const auto early = motion.sample(2000 / hz);
             assert(early.width >= compact.metrics.width + 2.0f);
@@ -659,7 +668,7 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
         const float overshoot_pct = ((peak_w - exp.metrics.width) / (exp.metrics.width - compact.metrics.width)) * 100.0f;
         assert(overshoot_pct <= 2.0f);
         assert(peak_h <= exp.metrics.height + 0.02f * (exp.metrics.height - compact.metrics.height));
-        assert(settle_open_ms >= 320 && settle_open_ms <= 440);
+        assert(settle_open_ms >= 320 && settle_open_ms <= 380);
 
         // Mid-transition visible contour hit testing:
         // At t=20ms, outer corner & unreached bottom PlayPause are Outside live contour, while live center is Body.
@@ -712,11 +721,17 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
             assert(std::abs(motion.sample(rev_t).height - before_rev_h) < 0.05f);
             // Reverse back to open 40ms later preserves continuity and settles <= 1 px error
             motion.retarget(exp.metrics, shape, true, true, false, false, false, rev_t + 40);
+            assert(motion.initial_motion().initial_width == 0.0f);
+            assert(motion.initial_motion().initial_height == 0.0f);
             assert(std::abs(motion.sample(rev_t + 600).width - exp.metrics.width) <= 0.5f);
             assert(std::abs(motion.sample(rev_t + 600).height - exp.metrics.height) <= 0.5f);
         }
 
         // Reduced motion immediate snap
+        motion.snap_to(compact.metrics, shape, true, 0);
+        motion.retarget(exp.metrics, shape, true, true, false, true, false, 0);
+        assert(motion.initial_motion().initial_width == 0.0f);
+        assert(std::abs(motion.sample(40).width - first.width) < 0.02f * exp.metrics.width);
         motion.snap_to(compact.metrics, shape, true, 0);
         motion.retarget(exp.metrics, shape, true, true, false, false, true, 100);
         assert(std::abs(motion.sample(100).width - exp.metrics.width) < 0.01f);

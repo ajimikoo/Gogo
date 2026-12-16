@@ -14,9 +14,9 @@ struct SpringTuning {
 };
 
 struct ShellMotionConfig {
-    SpringTuning open_width{0.82f, 51};
-    SpringTuning open_height{0.85f, 55};
-    SpringTuning open_radius{0.84f, 56};
+    SpringTuning open_width{0.82f, 47};
+    SpringTuning open_height{0.85f, 49};
+    SpringTuning open_radius{0.84f, 48};
     SpringTuning close_width{0.90f, 43};
     SpringTuning close_height{0.91f, 40};
     SpringTuning close_radius{0.90f, 42};
@@ -26,8 +26,7 @@ struct ShellMotionConfig {
 
 inline constexpr ShellMotionConfig SELAT05_MOTION{};
 
-// Exact analytical damped spring matching Windows.UI.Composition SpringScalarNaturalMotionAnimation
-// (where Period acts as the natural time constant tau = 1 / omega_n).
+// Analytic estimate used for hit testing. Validate against the separate pixel probe.
 struct SpringScalar {
     float pos0 = 0.0f;
     float vel0 = 0.0f;
@@ -113,9 +112,17 @@ struct SpringScalar {
     }
 };
 
+struct ShellStart {
+    float width = 0.0f;
+    float height = 0.0f;
+    float initial_width = 0.0f;
+    float initial_height = 0.0f;
+};
+
 class ShellMotionModel {
 public:
     void snap_to(const StateMetricsDip& m, OverlayShape shape, bool visible, uint64_t now_ms) {
+        primed_ = false;
         visible_target_ = visible;
         const float shoulder = (shape == OverlayShape::Notch) ? m.shoulder : 0.0f;
         width_.snap(m.width, now_ms);
@@ -152,11 +159,31 @@ public:
             : SELAT05_MOTION.tab_resize;
         const auto r_t = expanding ? SELAT05_MOTION.open_radius : SELAT05_MOTION.close_radius;
 
+        const bool launch = expanding && is_settled(now_ms) && m.width > width_.target;
+        primed_ = launch && !slow_motion && width_.target > 0.0f;
         width_.set_target(now_ms, m.width, w_t, slow_motion, false);
         height_.set_target(now_ms, m.height, h_t, slow_motion, false);
+        // Give a resting shell an initial velocity proportional to travel. During
+        // a reversal set_target already carries the actual derivative forward.
+        if (launch) {
+            const float rate = slow_motion ? 1.0f : 4.0f;
+            width_.vel0 = rate * (m.width - width_.pos0);
+            height_.vel0 = rate * (m.height - height_.pos0);
+            // Composition otherwise spends the first submitted frame at the
+            // identical resting pose. Start partway through the first interval
+            // (3 ms, below half a 144 Hz frame), never on reversals.
+            if (primed_) {
+                width_.eval_at(now_ms + 3, width_.pos0, width_.vel0);
+                height_.eval_at(now_ms + 3, height_.pos0, height_.vel0);
+            }
+        }
         radius_.set_target(now_ms, m.corner_radius, r_t, slow_motion, false);
         shoulder_.set_target(now_ms, target_sh, SELAT05_MOTION.auxiliary, slow_motion, false);
         top_gap_.set_target(now_ms, m.top_gap, SELAT05_MOTION.auxiliary, slow_motion, false);
+    }
+
+    ShellStart initial_motion() const {
+        return {width_.vel0, height_.vel0, primed_ ? width_.pos0 : 0.0f, primed_ ? height_.pos0 : 0.0f};
     }
 
     StateMetricsDip sample(uint64_t now_ms) const {
@@ -203,7 +230,7 @@ public:
         const auto m = sample(now_ms);
         const float w_ratio = m.width / std::max(1.0f, target_geom.metrics.width);
         const float h_ratio = m.height / std::max(1.0f, target_geom.metrics.height);
-        return w_ratio >= 0.90f && h_ratio >= 0.90f;
+        return w_ratio >= 0.90f && h_ratio >= 0.96f;
     }
 
     bool is_settled(uint64_t now_ms, float eps_pos = 0.25f, float eps_vel = 2.0f) const {
@@ -214,6 +241,7 @@ public:
     float target_height() const { return height_.target; }
 
 private:
+    bool primed_ = false;
     bool visible_target_ = true;
     SpringScalar width_{};
     SpringScalar height_{};

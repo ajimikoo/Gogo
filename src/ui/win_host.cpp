@@ -347,7 +347,8 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
         }
 
         sync_window_clip(starting_collapse);
-        const uint64_t gen = compositor->ApplyState(st, fx, mon.dpi_scale, mon.work_area, pending_track_dir);
+        const uint64_t gen = compositor->ApplyState(st, fx, mon.dpi_scale, mon.work_area,
+            pending_track_dir, motion.initial_motion());
         if (starting_collapse) {
             expected_collapse_gen = gen;
         }

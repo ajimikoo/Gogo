@@ -217,7 +217,7 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     transport.Children().InsertAtTop(controls_layer_);
     props_.InsertScalar(L"PanelHeight", 1.0f);
     auto room = compositor_.CreateExpressionAnimation(
-        L"Clamp((p.Height / p.PanelHeight - 0.94) / 0.06, 0.0, 1.0)");
+        L"Clamp((p.Height / p.PanelHeight - 0.90) / 0.10, 0.0, 1.0)");
     room.SetReferenceParameter(L"p", props_);
     transport.StartAnimation(L"Opacity", room);
 
@@ -488,7 +488,9 @@ void IslandCompositor::start_scalar_spring(
     float target,
     core::SpringTuning tuning,
     bool slow_motion,
-    bool immediate) {
+    bool immediate,
+    float velocity,
+    float initial) {
     const auto it = prop_targets_.find(prop_name);
     const bool same = (it != prop_targets_.end() && std::abs(it->second - target) < 0.01f);
     if (immediate) {
@@ -500,7 +502,10 @@ void IslandCompositor::start_scalar_spring(
         return;
     }
     prop_targets_[prop_name] = target;
-    props_.StartAnimation(prop_name, make_scalar_spring(target, tuning, slow_motion));
+    auto spring = make_scalar_spring(target, tuning, slow_motion);
+    if (initial > 0.0f) spring.InitialValue(initial);
+    if (velocity != 0.0f) spring.InitialVelocity(velocity);
+    props_.StartAnimation(prop_name, spring);
 }
 
 void IslandCompositor::sync_tab_visuals(
@@ -926,7 +931,8 @@ uint64_t IslandCompositor::ApplyState(
     const core::AppEffects& effects,
     float dpi_scale,
     const core::WorkAreaDip& work_area,
-    int track_switch_dir) {
+    int track_switch_dir,
+    core::ShellStart start) {
     cached_work_area_ = work_area;
     surfaces_->check_or_recover_device(dpi_scale, state);
 
@@ -1056,8 +1062,8 @@ uint64_t IslandCompositor::ApplyState(
         : core::SELAT05_MOTION.tab_resize;
     const auto r_tune = is_opening ? core::SELAT05_MOTION.open_radius : core::SELAT05_MOTION.close_radius;
 
-    start_scalar_spring(L"Width", m.width, w_tune, slow_motion, immediate);
-    start_scalar_spring(L"Height", m.height, h_tune, slow_motion, immediate);
+    start_scalar_spring(L"Width", m.width, w_tune, slow_motion, immediate, start.width, start.initial_width);
+    start_scalar_spring(L"Height", m.height, h_tune, slow_motion, immediate, start.height, start.initial_height);
     start_scalar_spring(L"CornerRadius", m.corner_radius, r_tune, slow_motion, immediate);
 
     const bool is_notch = (state.config.shape == core::OverlayShape::Notch);
@@ -1076,7 +1082,7 @@ uint64_t IslandCompositor::ApplyState(
         : core::compute_geometry(state.config.shape, core::VisualState::CompactMusic, state.config.scale, work_area, dpi_scale);
     start_scalar_spring(L"CoverX", cov_g.cover_x, w_tune, slow_motion, immediate);
     start_scalar_spring(L"CoverY", cov_g.cover_y, h_tune, slow_motion, immediate);
-    start_scalar_spring(L"CoverSize", cov_g.cover_size, {0.84f, 52}, slow_motion, immediate);
+    start_scalar_spring(L"CoverSize", cov_g.cover_size, h_tune, slow_motion, immediate);
     start_scalar_spring(L"CoverRadius", cov_g.cover_radius, {0.86f, 50}, slow_motion, immediate);
 
     // Persistent connected waveform position: Compact right pill <-> Expanded song row right (clear of '>' arrow)
@@ -1166,32 +1172,19 @@ uint64_t IslandCompositor::ApplyState(
                         0, 130, ease_out, false);
                 }
 
-                const bool fresh_open = (last_visual_ != core::VisualState::Expanded);
-                // Smooth Apple staggered cascade (140-210ms content transitions; reverse mid-flight from current pos)
-                if (fresh_open && tabs_layer_.Opacity() < 0.05f) {
-                    tabs_layer_.Offset({0.0f, -8.0f, 0.0f});
-                    tabs_layer_.Scale(float3{0.95f, 0.95f, 1.0f});
-                }
-                animate_op(tabs_layer_, 1.0f, 20, 150, ease_out);
-                animate_vec3(tabs_layer_, L"Offset", float3{}, float3{0.0f, 0.0f, 0.0f}, 20, 165, ease_out, false);
-                animate_vec3(tabs_layer_, L"Scale", float3{}, float3{1.0f, 1.0f, 1.0f}, 20, 165, ease_out, false);
+                // Keep current offsets on interrupted closes. The shell already clips the content.
+                animate_op(tabs_layer_, 1.0f, 0, 145, ease_out);
+                animate_vec3(tabs_layer_, L"Offset", float3{}, float3{0.0f, 0.0f, 0.0f}, 0, 145, ease_out, false);
+                animate_vec3(tabs_layer_, L"Scale", float3{}, float3{1.0f, 1.0f, 1.0f}, 0, 145, ease_out, false);
 
-                if (fresh_open && meta_layer_.Opacity() < 0.05f) {
-                    meta_layer_.Offset({6.0f, -10.0f, 0.0f});
-                    meta_layer_.Scale(float3{0.94f, 0.94f, 1.0f});
-                }
-                animate_op(meta_layer_, hero_op, 40, 160, ease_out);
-                animate_vec3(meta_layer_, L"Offset", float3{}, float3{0.0f, 0.0f, 0.0f}, 40, 175, ease_out, false);
-                animate_vec3(meta_layer_, L"Scale", float3{}, float3{1.0f, 1.0f, 1.0f}, 40, 175, ease_out, false);
+                animate_op(meta_layer_, hero_op, 12, 145, ease_out);
+                animate_vec3(meta_layer_, L"Offset", float3{}, float3{0.0f, 0.0f, 0.0f}, 12, 155, ease_out, false);
+                animate_vec3(meta_layer_, L"Scale", float3{}, float3{1.0f, 1.0f, 1.0f}, 12, 155, ease_out, false);
 
                 // The height gate handles clearance. Keep the local motion inside the panel.
-                if (fresh_open && controls_layer_.Opacity() < 0.05f) {
-                    controls_layer_.Offset({0.0f, -4.0f, 0.0f});
-                    controls_layer_.Scale(float3{0.93f, 0.93f, 1.0f});
-                }
-                animate_op(controls_layer_, hero_op, 60, 165, ease_out);
-                animate_vec3(controls_layer_, L"Offset", float3{}, float3{0.0f, 0.0f, 0.0f}, 60, 180, ease_out, false);
-                animate_vec3(controls_layer_, L"Scale", float3{}, float3{1.0f, 1.0f, 1.0f}, 60, 180, ease_out, false);
+                animate_op(controls_layer_, hero_op, 24, 145, ease_out);
+                animate_vec3(controls_layer_, L"Offset", float3{}, float3{0.0f, 0.0f, 0.0f}, 24, 155, ease_out, false);
+                animate_vec3(controls_layer_, L"Scale", float3{}, float3{1.0f, 1.0f, 1.0f}, 24, 155, ease_out, false);
             } else {
                 animate_op(meta_layer_, hero_op, 0, 150, ease_out);
                 animate_op(controls_layer_, hero_op, 0, 150, ease_out);
