@@ -34,6 +34,7 @@ public:
     void ScrubPlaybackLive(const core::AppState& state, float dpi_scale, bool update_text);
     uint64_t commit_count() const { return commits_; }
     uint64_t anim_batch_count() const { return anim_batches_; }
+    uint64_t animation_generation() const { return anim_gen_; }
 
 private:
     void build_visual_tree(const core::AppState& state);

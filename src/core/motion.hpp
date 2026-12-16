@@ -14,11 +14,11 @@ struct SpringTuning {
 };
 
 struct ShellMotionConfig {
-    SpringTuning open_width{0.82f, 54};
-    SpringTuning open_height{0.85f, 58};
+    SpringTuning open_width{0.82f, 51};
+    SpringTuning open_height{0.85f, 55};
     SpringTuning open_radius{0.84f, 56};
-    SpringTuning close_width{0.90f, 44};
-    SpringTuning close_height{0.91f, 41};
+    SpringTuning close_width{0.90f, 43};
+    SpringTuning close_height{0.91f, 40};
     SpringTuning close_radius{0.90f, 42};
     SpringTuning tab_resize{0.86f, 50};
     SpringTuning auxiliary{0.88f, 48};

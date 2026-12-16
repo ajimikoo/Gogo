@@ -638,10 +638,18 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
         motion.retarget(exp.metrics, shape, true, true, false, false, false, 0);
 
         float peak_w = compact.metrics.width;
+        float peak_h = compact.metrics.height;
+        // Model response only. Screen presentation is measured separately.
+        for (uint64_t hz : {60ULL, 100ULL, 120ULL, 144ULL}) {
+            const auto early = motion.sample(2000 / hz);
+            assert(early.width >= compact.metrics.width + 2.0f);
+            assert(early.height >= compact.metrics.height + 2.0f);
+        }
         uint64_t last_unsettled_open_ms = 0;
         for (uint64_t t = 10; t <= 600; t += 10) {
             const auto s = motion.sample(t);
             peak_w = std::max(peak_w, s.width);
+            peak_h = std::max(peak_h, s.height);
             if (std::abs(s.width - exp.metrics.width) > 1.0f ||
                 std::abs(s.height - exp.metrics.height) > 1.0f) {
                 last_unsettled_open_ms = t;
@@ -650,6 +658,7 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
         const uint64_t settle_open_ms = last_unsettled_open_ms + 10;
         const float overshoot_pct = ((peak_w - exp.metrics.width) / (exp.metrics.width - compact.metrics.width)) * 100.0f;
         assert(overshoot_pct <= 2.0f);
+        assert(peak_h <= exp.metrics.height + 0.02f * (exp.metrics.height - compact.metrics.height));
         assert(settle_open_ms >= 320 && settle_open_ms <= 440);
 
         // Mid-transition visible contour hit testing:
@@ -690,17 +699,21 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
         const uint64_t settle_close_ms = last_unsettled_close_ms + 10;
         assert(settle_close_ms >= 240 && settle_close_ms <= 360);
 
-        // Reversals at 25%, 50%, 75% of ~360ms open preserve live position without snapping
-        for (uint64_t rev_t : {90ULL, 180ULL, 270ULL}) {
+        // Derive fractions from the measured model duration for each shape.
+        for (uint64_t quarter : {1ULL, 2ULL, 3ULL}) {
+            const auto rev_t = settle_open_ms * quarter / 4;
             motion.snap_to(compact.metrics, shape, true, 0);
             motion.retarget(exp.metrics, shape, true, true, false, false, false, 0);
             const float before_rev_w = motion.sample(rev_t).width;
+            const float before_rev_h = motion.sample(rev_t).height;
             motion.retarget(compact.metrics, shape, true, false, true, false, false, rev_t);
             const float at_rev_w = motion.sample(rev_t).width;
             assert(std::abs(at_rev_w - before_rev_w) < 0.05f);
+            assert(std::abs(motion.sample(rev_t).height - before_rev_h) < 0.05f);
             // Reverse back to open 40ms later preserves continuity and settles <= 1 px error
             motion.retarget(exp.metrics, shape, true, true, false, false, false, rev_t + 40);
             assert(std::abs(motion.sample(rev_t + 600).width - exp.metrics.width) <= 0.5f);
+            assert(std::abs(motion.sample(rev_t + 600).height - exp.metrics.height) <= 0.5f);
         }
 
         // Reduced motion immediate snap
