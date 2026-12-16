@@ -19,7 +19,7 @@ Tanpa label atau dengan `release:skip`, bot tidak menaikkan versi. Menghapus ata
 |---|---|---|
 | ci.yml | pull_request dan push ke main | Build dan pengujian di Windows x64, tanpa membuat tag atau release |
 | prepare-version.yml | workflow_dispatch dari main | Pilihan initial, patch, minor atau stable. Hitung versi berikut, perbarui versi, lockfile dan changelog melalui PR. initial memakai 0.0.1 jika belum ada tag |
-| pr-version.yml | Perubahan label atau commit PR ke main | Siapkan versi 0.x pada branch PR |
+| pr-version.yml | pull_request ke main dari repo yang sama atau workflow_dispatch dari main | Siapkan versi 0.x pada branch PR menggunakan skrip dari main |
 | release.yml | Perubahan VERSION 0.x di main atau workflow_dispatch manual | Validasi versi, uji ulang, build dan kemas dari SHA pemicu, verifikasi artefak, buat tag, unggah aset dan terbitkan GitHub Release |
 | maintenance.yml | Seminggu sekali dan manual | Cek kebijakan lisensi, workflow, dan integritas repositori |
 
