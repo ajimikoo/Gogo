@@ -2,7 +2,11 @@
 
 Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`CMakeLists.txt` & `VS_VERSION_INFO`).
 
-## [Unreleased]
+## [v0.2.0] (Pre-release · Prototipe)
+
+- Basis commit: `a8ad5ea`
+- Selat 05 Sprint 01.1 menyamakan tinggi Idle dan Music menjadi 30 DIP dengan lebar dinamis, memperhalus animasi hover dan lengkungan Notch, serta memperbaiki simetri Capsule dan posisi di monitor.
+- Perubahan VERSION seri 0.x di main otomatis menerbitkan Pre-release dengan EXE, ZIP, dan SHA256SUMS.txt.
 
 - Dokumentasi privasi diselaraskan dengan perilaku sebenarnya: README, `SECURITY.md`, dan `BUILD_FROM_SOURCE.md` kini menyatakan bahwa tidak ada koneksi jaringan otomatis, dan menyebut secara eksplisit pencarian lirik opt-in ke `lrclib.net` (judul, artis, durasi) yang hanya berjalan saat tombol **Lirik** dinyalakan.
 
