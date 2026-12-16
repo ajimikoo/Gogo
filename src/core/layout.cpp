@@ -120,8 +120,8 @@ OverlayGeometry compute_geometry(
 
     if (state == VisualState::CompactMusic || state == VisualState::Idle) {
         g.cover_size = 22.0f * f;
-        g.cover_radius = 6.0f * f;
-        g.cover_x = lx + 9.0f * f;
+        g.cover_radius = (shape == OverlayShape::Capsule ? 9.0f : 6.0f) * f;
+        g.cover_x = lx + (shape == OverlayShape::Capsule ? 10.0f : 9.0f) * f;
         g.cover_y = ly + (body_h - g.cover_size) * 0.5f;
 
         g.title_x = g.cover_x + g.cover_size + 8.0f * f;

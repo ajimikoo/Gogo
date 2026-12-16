@@ -40,6 +40,10 @@ void test_shape_metrics_and_dpi_scaling() {
     const auto large = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Large, wa, 2.0f);
     assert(std::abs(large.metrics.width - 380.0f * 1.15f) < 0.1f);
     assert(large.body_px.width > 800);
+
+    const auto c_compact = compute_geometry(OverlayShape::Capsule, VisualState::CompactMusic, PanelScale::Standard, wa, 1.0f);
+    assert(std::abs((c_compact.cover_x - c_compact.local_body.x) - 10.0f) < 0.01f);
+    assert(std::abs(c_compact.cover_radius - 9.0f) < 0.01f);
 }
 
 void test_hide_when_idle_independence_gi01() {

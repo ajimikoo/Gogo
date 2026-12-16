@@ -1066,9 +1066,10 @@ uint64_t IslandCompositor::ApplyState(
 
     // Persistent connected waveform position: Compact right pill <-> Expanded song row right (clear of '>' session arrow)
     const float f = core::scale_factor(state.config.scale);
+    const float compact_wave_inset = is_notch ? 30.0f : 29.0f;
     const float wave_x = expanded
         ? (g.local_body.right() - 72.0f * f)
-        : (cov_g.local_body.right() - 30.0f * f);
+        : (cov_g.local_body.right() - compact_wave_inset * f);
     const float wave_y = expanded
         ? (g.cover_y + 11.0f * f)
         : (cov_g.local_body.y + cov_g.local_body.height * 0.5f - 7.0f);
