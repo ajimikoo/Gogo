@@ -48,7 +48,14 @@ struct SurfaceResources {
     winrt::Windows::UI::Composition::CompositionDrawingSurface tab_labels[3]{nullptr, nullptr, nullptr};
 
     winrt::Windows::UI::Composition::CompositionDrawingSurface placeholder_time{nullptr};
-    winrt::Windows::UI::Composition::CompositionDrawingSurface placeholder_device{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface session_pill{nullptr};
+
+    winrt::Windows::UI::Composition::CompositionDrawingSurface device_mute_icon{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface device_muted_icon{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface device_info{nullptr};
+
+    winrt::Windows::UI::Composition::CompositionDrawingSurface hud_icon{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface hud_text{nullptr};
 };
 
 class D2DSurfaceFactory {
@@ -57,8 +64,10 @@ public:
 
     void recreate_device_resources(float dpi_scale, const core::AppState& state);
     void rebuild_chrome_and_tabs(float dpi_scale, const core::AppState& state);
-    void update_idle_clock(uint8_t hour, uint8_t minute, float dpi_scale, bool high_contrast);
+    void update_idle_status(const core::AppState& state, float dpi_scale);
     void rebuild_media_surfaces(const core::AppState& state, float dpi_scale);
+    void rebuild_device_surfaces(const core::AppState& state, float dpi_scale);
+    void rebuild_hud_surfaces(const core::AppState& state, float dpi_scale);
     void update_time_labels(uint32_t position_sec, uint32_t duration_sec, float dpi_scale, bool high_contrast);
     void check_or_recover_device(float dpi_scale, const core::AppState& state);
 

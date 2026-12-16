@@ -10,28 +10,28 @@ Produk pertama direncanakan pada **v0.0.1**. Target kelengkapan produk adalah **
 
 | Keadaan | Notch | Capsule | Komposisi |
 |---|---|---|---|
-| Idle | 120 × 30 | 108 × 28 | Jam dan baterai jika ada |
-| Compact Music | 176 × 34 | 164 × 32 | Sampul 24 DIP, judul satu baris dan gelombang |
-| Expanded | 380 × 228 | 360 × 212 | Musik, Waktu, Perangkat. Tinggi fleksibel |
+| Idle | 120 × 19 | 108 × 28 | Mata Gogo atau jam dan baterai jika ada |
+| Compact Music | 176 × 34 | 164 × 32 | Sampul 22 DIP, judul satu baris dan gelombang |
+| Expanded | 380 × 164 | 360 × 158 | Musik, Waktu, Perangkat. Tinggi fleksibel |
 | HUD | 244 × 48 | 232 × 44 | Ikon, indikator, nilai |
 | Hidden | — | — | Tidak ada area input |
 
-Notch menempel pada bagian atas area kerja. Gunakan bahu cekung 10 DIP per sisi di luar lebar badan dan radius bawah 11 DIP saat diam, 12 saat ringkas, 32 saat panel terbuka. Cerminkan kedua sisi terhadap pusat badan dalam piksel fisik. Capsule berjarak 8 DIP dari atas. Radius ujung setengah tinggi dalam keadaan ringkas, 32 DIP saat terbuka. Hormati taskbar di atas. Bayangan dan bahu transparan tidak menyerap klik.
+Notch menempel pada bagian atas area kerja. Bahu cekung dan sudut bawah mengikuti ukuran panel. Saat diam gunakan bahu 6 DIP dan radius bawah 6 DIP. Saat musik ringkas gunakan 10 dan 12 DIP. Saat terbuka gunakan 20 dan 36 DIP. Cerminkan kedua sisi terhadap pusat badan dalam piksel fisik. Capsule berjarak 8 DIP dari atas. Radius ujung setengah tinggi dalam keadaan ringkas, 26 DIP saat terbuka. Hormati taskbar di atas. Bayangan dan bahu transparan tidak menyerap klik.
 
 Gunakan spasi 4, 8, 12, 16 dan 20 DIP. Ukuran kecil, standar dan besar memakai 90%, 100%, 115%. Jaga margin layar 12 DIP. Jika ruang sempit, hilangkan gelombang dekoratif dahulu lalu potong judul dengan elipsis. Pertahankan target tombol dan pembesaran teks. Jangan mengorbankan area klik agar mirip gambar.
 
-[Perbandingan bentuk](references/forms.png) · [Pengaturan](references/settings.png) · [Panel musik](references/music.png). Gambar menunjukkan arah visual. Gunakan ukuran tabel untuk prototipe. Musik memakai tombol jeda bulat dengan glyph gelap dan warna aksen dari sampul. Gelombang dekoratif diam saat tidak berinteraksi. Tidak ada pengambilan audio untuk visualisasi.
+[Notch](references/laguna/notch.png) · [Capsule](references/laguna/capsule.png) · [Panel musik](references/laguna/music.png). Panel musik memakai sampul 48 DIP, judul dan artis, lalu baris waktu dan kontrol transport. Gelombang dekoratif diam saat tidak berinteraksi. Tidak ada pengambilan audio untuk visualisasi.
 
 ## 2. Warna dan teks
 
 | Peran | Nilai awal | Aturan |
 |---|---|---|
 | Permukaan | #000000 | Solid, tetap hitam ketika sampul berubah |
-| Kontrol sekunder | #202024 | Bedakan hover dan fokus |
+| Kontrol sekunder | #1A2231 | Bedakan hover dan fokus |
 | Teks utama | #F5F5F7 | Segoe UI Semibold 14 DIP |
-| Teks sekunder | #B3B3BB | Segoe UI Regular 12 DIP |
+| Teks sekunder | #B3C1D6 | Segoe UI Regular 12 DIP |
 | Angka waktu | #FFFFFF | 28 DIP, angka berlebar tetap |
-| Aksen cadangan | #80C7FF | Progress, garis fokus, status aktif |
+| Aksen cadangan | #05CEEC | Progress, garis fokus, status aktif |
 | Peringatan | #FFB45C | Selalu sertakan ikon dan label |
 
 Hitung aksen dari versi kecil sampul. Hindari pergantian warna saat metadata lagu yang sama diperbarui. Jika kontras gagal, pakai aksen cadangan. Target kontras teks biasa 4,5 banding 1 dan kontrol 3 banding 1. Saat Windows memakai kontras tinggi, gunakan warna sistem. Judul panjang memakai elipsis, nama lengkap tersedia melalui fokus dan pembaca layar. Tidak ada marquee terus-menerus.
@@ -82,8 +82,8 @@ Saat animasi dibalik, mulai dari posisi dan kecepatan saat ini. Jangan memulai u
 
 ## 7. Identitas
 
-[Mockup khusus logo](references/identity.png) memperbesar tanda di kiri atas [Settings](references/settings.png). Pertahankan dua kapsul pendek sejajar yang naik ke kanan. Kapsul lavender di kiri belakang, kapsul biru di kanan depan. Warna awal untuk pengujian #ADBEFF dan #006CFF. Pertahankan warna merek saat aksen musik berubah. Tulis GogoIsland dengan G dan I kapital. Gunakan simbol saja untuk tray dan ikon aplikasi. Beri ruang kosong minimal setengah tinggi simbol di samping nama.
+[Gogo Laguna](assets/logo.svg) adalah maskot dengan jambul berbentuk ombak dan dua mata. Pertahankan siluet 2D dan gradasi linear dari #05CEEC ke #214DFF. Mata putih memiliki aksen #A4F6FF. Gunakan logo utama pada aplikasi dan Settings. Aksen sampul musik tetap adaptif dan tidak mengubah logo.
 
-Buat master SVG transparan dan varian monokrom dengan celah diagonal. Untuk tray, uji ukuran aktual 16, 20, 24 dan 32 px pada permukaan terang, gelap serta kontras tinggi. Jika dua kapsul menyatu, sesuaikan jarak dan ketebalan pada varian kecil. Uji celah monokrom setidaknya satu piksel fisik. Sertakan frame 48, 64, 128 dan 256 px untuk Explorer dan installer. Jangan memakai potongan gambar mockup sebagai ikon rilis.
+Tray memakai [Laguna solid](assets/logo-solid.svg) #146EFF dengan [gambar khusus 16 px](assets/logo-tray.svg) untuk ukuran terkecil. Gunakan [siluet monokrom](assets/logo-mono.svg) untuk kontras tinggi. Ketiga ICO menyediakan frame 16, 20, 24, 32, 48, 64, 128 dan 256 px. Periksa keterbacaan dan tepi transparan di latar terang dan gelap.
 
-Master 256 × 256 menggunakan kapsul 170 × 86 berpusat di (81, 120) dan (175, 136), keduanya diputar −36°. Pertahankan tumpang tindih saat mengecilkan ikon berwarna. Hanya versi monokrom yang memerlukan celah. Kriteria lulus mencakup dua bentuk yang tetap terbaca, tidak ada pinggiran putih, ikon tray kembali setelah Explorer restart dan logo tidak dikira sakelar. Nilai hasil dari tangkapan layar Windows pada ukuran asli.
+Saat diam, tampilkan sepasang mata sian dan biru pada permukaan hitam. Mata bersifat dekoratif tanpa timer animasi. Matikan opsi **Gogo saat diam** untuk menampilkan jam dan indikator baterai bila tersedia. Sembunyikan saat diam tetap diutamakan.

@@ -14,8 +14,18 @@ struct UiStrings {
     const wchar_t* time_placeholder_desc;
     const wchar_t* device_placeholder_title;
     const wchar_t* device_placeholder_desc;
+    const wchar_t* device_unavailable;
+    const wchar_t* device_muted;
+    const wchar_t* device_volume;
+    const wchar_t* device_brightness;
+    const wchar_t* device_charging;
+    const wchar_t* device_battery;
+    const wchar_t* hud_volume;
+    const wchar_t* hud_muted;
+    const wchar_t* hud_brightness;
     const wchar_t* tray_tooltip;
     const wchar_t* tray_show_panel;
+    const wchar_t* tray_settings;
     const wchar_t* tray_toggle_sim;
     const wchar_t* tray_play_pause;
     const wchar_t* tray_next_track;
@@ -25,6 +35,8 @@ struct UiStrings {
     const wchar_t* tray_pause_display;
     const wchar_t* tray_slow_motion;
     const wchar_t* tray_quit;
+    const wchar_t* first_run_title;
+    const wchar_t* first_run_body;
 };
 
 inline const UiStrings& ui_strings(Language lang) {
@@ -36,10 +48,20 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Simulasi lokal",
         L"Timer & Stopwatch · M3",
         L"Timer dan stopwatch offline siap pada M3.",
-        L"Perangkat · M2",
-        L"Audio, baterai & kecerahan nyata siap pada M2.",
+        L"Perangkat",
+        L"Audio & baterai langsung dari Windows.",
+        L"Tidak tersedia",
+        L"Dibisukan",
+        L"Volume",
+        L"Kecerahan",
+        L"Mengisi",
+        L"Baterai",
+        L"Volume",
+        L"Bisu",
+        L"Kecerahan",
         L"GogoIsland · Native Windows",
         L"Buka / Tutup Panel",
+        L"Pengaturan...",
         L"Simulasi Musik Lokal",
         L"Putar / Jeda Musik",
         L"Lagu Berikutnya",
@@ -49,6 +71,8 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Jeda tampilan sementara",
         L"Animasi Lambat (0.35x)",
         L"Keluar",
+        L"GogoIsland siap di tepi atas",
+        L"Arahkan kursor ke island untuk kontrol musik, atau klik kanan ikon tray untuk Pengaturan.",
     };
     static constexpr UiStrings kEn{
         L"Music",
@@ -58,10 +82,20 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Local simulation",
         L"Timer & Stopwatch · M3",
         L"Offline timer and stopwatch arrive in M3.",
-        L"Device · M2",
-        L"Real audio, battery & brightness arrive in M2.",
+        L"Device",
+        L"Live Windows audio & battery.",
+        L"Unavailable",
+        L"Muted",
+        L"Volume",
+        L"Brightness",
+        L"Charging",
+        L"Battery",
+        L"Volume",
+        L"Muted",
+        L"Brightness",
         L"GogoIsland · Native Windows",
         L"Show / Hide Panel",
+        L"Settings...",
         L"Simulate Local Music",
         L"Play / Pause Music",
         L"Next Track",
@@ -71,6 +105,8 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Pause overlay display",
         L"Slow Motion (0.35x)",
         L"Quit",
+        L"GogoIsland is ready at the top",
+        L"Hover the island for media controls, or right-click the tray icon for Settings.",
     };
     return (lang == Language::En) ? kEn : kId;
 }

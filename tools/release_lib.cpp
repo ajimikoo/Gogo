@@ -358,7 +358,8 @@ bool package_portable_bundle(
         }
     }
 
-    const char* asset_files[] = {"gogoisland.ico", "gogoisland-mono.ico", "logo.svg", "logo-mono.svg"};
+    const char* asset_files[] = {"gogoisland.ico", "gogoisland-mono.ico", "logo.svg", "logo-mono.svg",
+                                 "logo-solid.svg", "logo-tray.svg", "gogoisland-tray.ico"};
     for (const char* a : asset_files) {
         if (std::filesystem::exists(repo_root / "assets" / a)) {
             std::filesystem::copy_file(repo_root / "assets" / a, stage_dir / "assets" / a, std::filesystem::copy_options::overwrite_existing, ec);
@@ -396,7 +397,16 @@ bool package_portable_bundle(
         return false;
     }
 
-    const std::string sums = out_zip_sha256 + "  " + out_zip_name + "\n";
+    const auto standalone = out_dir / "GogoIsland.exe";
+    std::filesystem::copy_file(exe_path, standalone, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        out_err = "Gagal menyalin EXE ke folder distribusi.";
+        return false;
+    }
+    std::string exe_hash;
+    if (!sha256_file_hex(standalone, exe_hash, out_err)) return false;
+    const std::string sums = out_zip_sha256 + "  " + out_zip_name + "\n"
+        + exe_hash + "  GogoIsland.exe\n";
     if (!write_text_file(out_dir / "SHA256SUMS.txt", sums)) {
         out_err = "Gagal menulis SHA256SUMS.txt.";
         return false;

@@ -50,12 +50,24 @@ endif()
 add_executable(GogoIsland WIN32
     src/platform/win_util.hpp
     src/platform/win_util.cpp
+    src/platform/perf_metrics.hpp
+    src/platform/perf_metrics.cpp
+    src/platform/settings_store.hpp
+    src/platform/settings_store.cpp
+    src/platform/gsmtc_bridge.hpp
+    src/platform/gsmtc_bridge.cpp
+    src/platform/device_bridge.hpp
+    src/platform/device_bridge.cpp
     src/ui/d2d_surfaces.hpp
     src/ui/d2d_surfaces.cpp
     src/ui/island_compositor.hpp
     src/ui/island_compositor.cpp
     src/ui/tray_icon.hpp
     src/ui/tray_icon.cpp
+    src/ui/settings_window.hpp
+    src/ui/settings_window.cpp
+    src/ui/benchmark_runner.hpp
+    src/ui/benchmark_runner.cpp
     src/ui/win_host.hpp
     src/ui/win_host.cpp
     src/main.cpp
@@ -68,8 +80,11 @@ target_link_libraries(GogoIsland PRIVATE
     d2d1
     d3d11
     dxgi
+    dxva2
     dwrite
     dwmapi
+    pdh
+    wtsapi32
     shell32
     user32
     gdi32
@@ -102,8 +117,12 @@ if(MSVC)
     target_link_options(release_tool PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>)
 endif()
 
-add_executable(gogoisland_core_tests tests/core_tests.cpp)
-target_link_libraries(gogoisland_core_tests PRIVATE gogoisland_core)
+add_executable(gogoisland_core_tests
+    tests/core_tests.cpp
+    src/platform/settings_store.hpp
+    src/platform/settings_store.cpp
+)
+target_link_libraries(gogoisland_core_tests PRIVATE gogoisland_core shell32 ole32)
 if(MSVC)
     target_compile_options(gogoisland_core_tests PRIVATE /W4 /WX /utf-8 /EHsc)
 endif()

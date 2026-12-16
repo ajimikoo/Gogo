@@ -1,31 +1,42 @@
 #include "win_util.hpp"
+#include "perf_metrics.hpp"
 
 #include <psapi.h>
+#include <shellscalingapi.h>
 #include <wincodec.h>
 #include <winrt/base.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <vector>
 
 namespace gogo::platform {
 
-MonitorInfoDip query_monitor_info(HWND hwnd) {
-    MonitorInfoDip out{};
-    HMONITOR mon = hwnd
-        ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)
-        : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    if (GetMonitorInfoW(mon, &mi)) {
-        out.mon_rect = mi.rcMonitor;
-    } else {
-        mi.rcWork = {0, 0, 1920, 1032};
-        out.mon_rect = {0, 0, 1920, 1080};
+namespace {
+
+float query_dpi_scale_for_monitor(HMONITOR mon, HWND fallback_hwnd) {
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, MONITOR_DPI_TYPE, UINT*, UINT*);
+    static auto fn = []() -> GetDpiForMonitorFn {
+        HMODULE mod = GetModuleHandleW(L"shcore.dll");
+        if (!mod) mod = LoadLibraryW(L"shcore.dll");
+        return mod ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(mod, "GetDpiForMonitor")) : nullptr;
+    }();
+    UINT dx = 96, dy = 96;
+    if (mon && fn && SUCCEEDED(fn(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx > 0) {
+        return static_cast<float>(dx) / 96.0f;
     }
-    UINT dpi = hwnd ? GetDpiForWindow(hwnd) : GetDpiForSystem();
+    UINT dpi = fallback_hwnd ? GetDpiForWindow(fallback_hwnd) : GetDpiForSystem();
     if (dpi == 0) dpi = 96;
-    out.dpi_scale = static_cast<float>(dpi) / 96.0f;
+    return static_cast<float>(dpi) / 96.0f;
+}
+
+MonitorInfoDip make_monitor_info(HMONITOR mon, const MONITORINFOEXW& mi, HWND fallback_hwnd) {
+    MonitorInfoDip out{};
+    out.hmon = mon;
+    out.mon_rect = mi.rcMonitor;
+    out.device_name = mi.szDevice;
+    out.dpi_scale = query_dpi_scale_for_monitor(mon, fallback_hwnd);
     out.work_area = core::WorkAreaDip{
         static_cast<float>(mi.rcWork.left) / out.dpi_scale,
         static_cast<float>(mi.rcWork.top) / out.dpi_scale,
@@ -35,11 +46,92 @@ MonitorInfoDip query_monitor_info(HWND hwnd) {
     return out;
 }
 
+BOOL CALLBACK enum_mon_proc(HMONITOR mon, HDC, LPRECT, LPARAM lp) {
+    auto* list = reinterpret_cast<std::vector<DisplayMonitorEntry>*>(lp);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        return TRUE;
+    }
+    DisplayMonitorEntry e{};
+    e.device_name = mi.szDevice;
+    e.is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    e.info = make_monitor_info(mon, mi, nullptr);
+
+    const int w = mi.rcMonitor.right - mi.rcMonitor.left;
+    const int h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    const int pct = static_cast<int>(std::lround(e.info.dpi_scale * 100.0f));
+    wchar_t label[160]{};
+    swprintf_s(
+        label,
+        L"%ls (%dx%d @ %d%%)%ls",
+        mi.szDevice,
+        w,
+        h,
+        pct,
+        e.is_primary ? L" [Primary]" : L"");
+    e.friendly_label = label;
+    list->push_back(std::move(e));
+    return TRUE;
+}
+
+} // namespace
+
+std::vector<DisplayMonitorEntry> enumerate_monitors() {
+    std::vector<DisplayMonitorEntry> list;
+    EnumDisplayMonitors(nullptr, nullptr, enum_mon_proc, reinterpret_cast<LPARAM>(&list));
+    return list;
+}
+
+MonitorInfoDip query_monitor_info(HWND hwnd) {
+    HMONITOR mon = hwnd
+        ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)
+        : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi)) {
+        return make_monitor_info(mon, mi, hwnd);
+    }
+    MonitorInfoDip fallback{};
+    fallback.dpi_scale = 1.0f;
+    fallback.mon_rect = {0, 0, 1920, 1080};
+    fallback.work_area = {0.0f, 0.0f, 1920.0f, 1032.0f};
+    return fallback;
+}
+
+MonitorInfoDip query_monitor_info_by_device(HWND hwnd, const std::wstring& monitor_device) {
+    const auto mons = enumerate_monitors();
+    if (!monitor_device.empty()) {
+        for (const auto& m : mons) {
+            if (m.device_name == monitor_device) {
+                return m.info;
+            }
+        }
+    }
+    for (const auto& m : mons) {
+        if (m.is_primary) {
+            return m.info;
+        }
+    }
+    if (!mons.empty()) {
+        return mons[0].info;
+    }
+    return query_monitor_info(hwnd);
+}
+
 bool is_high_contrast_active() {
     HIGHCONTRASTW hc{};
     hc.cbSize = sizeof(hc);
     if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) {
         return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    }
+    return false;
+}
+
+bool is_system_reduced_motion_active() {
+    BOOL client_anim = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &client_anim, 0)) {
+        return client_anim == FALSE;
     }
     return false;
 }
@@ -53,6 +145,16 @@ std::pair<uint8_t, uint8_t> current_local_hh_mm() {
     SYSTEMTIME st{};
     GetLocalTime(&st);
     return {static_cast<uint8_t>(st.wHour), static_cast<uint8_t>(st.wMinute)};
+}
+
+std::wstring current_local_clock_text() {
+    wchar_t buf[32]{};
+    if (GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, nullptr, nullptr, buf, static_cast<int>(std::size(buf))) > 0) {
+        return std::wstring(buf);
+    }
+    const auto [hh, mm] = current_local_hh_mm();
+    swprintf_s(buf, L"%02u:%02u", hh, mm);
+    return std::wstring(buf);
 }
 
 bool is_foreground_fullscreen_on_monitor(HWND self_hwnd, RECT mon_rect) {
@@ -164,11 +266,7 @@ HRGN build_contour_rgn(const core::OverlayGeometry& g) {
 }
 
 double process_private_ws_mb() {
-    PROCESS_MEMORY_COUNTERS_EX pmc{};
-    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
-        return static_cast<double>(pmc.PrivateUsage) / (1024.0 * 1024.0);
-    }
-    return 0.0;
+    return query_process_memory_stats().private_ws_mb;
 }
 
 uint64_t process_cpu_100ns() {

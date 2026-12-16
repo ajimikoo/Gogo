@@ -1,26 +1,21 @@
 #include "win_host.hpp"
+#include "app_controller.hpp"
+#include "benchmark_runner.hpp"
 
 #include <dwmapi.h>
 #include <windowsx.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <fstream>
-#include <vector>
 
 namespace gogo::ui {
 namespace {
 
-constexpr UINT_PTR TIMER_STATE_DEADLINE = 1;
-constexpr UINT_PTR TIMER_REENTER_CHECK = 2;
-constexpr UINT_PTR TIMER_HOVER_GUARD = 3;
-constexpr UINT_PTR TIMER_COLLAPSE_REGION = 4;
-constexpr UINT_PTR TIMER_PLAYBACK = 5;
-constexpr UINT_PTR TIMER_CLOCK = 6;
-
-constexpr UINT WM_SYNC_FULLSCREEN = WM_APP + 20;
-constexpr UINT WM_SETTLE_ANIM = WM_APP + 21;
+constexpr GUID kGuidConsoleDisplayState = {
+    0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}
+};
 
 static HWND g_hook_hwnd = nullptr;
 
@@ -30,518 +25,301 @@ void CALLBACK win_event_proc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWOR
     }
 }
 
-void pump_briefly() {
-    MSG msg{};
-    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+void sync_clock(AppController& ctrl) {
+    const auto [hh, mm] = platform::current_local_hh_mm();
+    ctrl.dispatch(core::AppEvent{
+        .type = core::EventType::ClockUpdated,
+        .hour = hh,
+        .minute = mm,
+        .text = platform::current_local_clock_text(),
+    });
+}
+
+void sync_clock_and_system_prefs(AppController& ctrl) {
+    sync_clock(ctrl);
+    ctrl.dispatch(core::AppEvent{
+        .type = core::EventType::SetHighContrast,
+        .flag = platform::is_high_contrast_active(),
+    });
+    ctrl.dispatch(core::AppEvent{
+        .type = core::EventType::SetSystemReducedMotion,
+        .flag = platform::is_system_reduced_motion_active(),
+    });
+}
+
+void resync_after_wake_or_unlock(AppController& ctrl) {
+    ctrl.suppress_dev_hud_until_ms = ctrl.now_ms() + 1200;
+    if (ctrl.gsmtc) {
+        ctrl.gsmtc->request_refresh(true);
+    }
+    if (ctrl.device) {
+        ctrl.device->refresh_audio_endpoint();
+        ctrl.device->refresh_power_and_brightness();
+    }
+    sync_clock_and_system_prefs(ctrl);
+    ctrl.dispatch(core::AppEvent{
+        .type = core::EventType::FullscreenChanged,
+        .flag = platform::is_foreground_fullscreen_on_monitor(ctrl.hwnd, ctrl.mon.mon_rect),
+    });
+}
+
+} // namespace
+
+void AppController::update_hotkey() {
+    UnregisterHotKey(hwnd, HOTKEY_SUMMON_ID);
+    if (!automated_mode && sm.state().config.hotkey_enabled) {
+        RegisterHotKey(hwnd, HOTKEY_SUMMON_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 'I');
     }
 }
 
-struct AppController {
-    HWND hwnd = nullptr;
-    HINSTANCE hinst = nullptr;
-    UINT summon_msg = 0;
+void AppController::update_accessible_label() {
+    const auto& st = sm.state();
+    const auto& s = core::ui_strings(st.config.language);
+    std::wstring name = L"GogoIsland";
+    if (st.visual_state == core::VisualState::Expanded) {
+        name += L" - ";
+        if (st.active_tab == core::PanelTab::Music && st.media.has_value()) {
+            name += st.media->title + L" - " + st.media->artist;
+        } else if (st.active_tab == core::PanelTab::Time) {
+            name += s.tab_time;
+        } else {
+            name += s.tab_device;
+        }
+    } else if (st.visual_state == core::VisualState::Hud && st.hud.has_value()) {
+        name += (st.hud->kind == core::HudKind::Brightness) ? L" Brightness" : L" Volume";
+    }
+    SetWindowTextW(hwnd, name.c_str());
+}
 
-    core::StateMachine sm;
-    platform::MonitorInfoDip mon{};
-    std::unique_ptr<IslandCompositor> compositor;
-    std::unique_ptr<TrayManager> tray;
+void AppController::position_window(bool immediate) {
+    const auto& st = sm.state();
+    mon = platform::query_monitor_info_by_device(hwnd, st.config.monitor_device);
+    const auto exp_g = core::compute_geometry(
+        st.config.shape, core::VisualState::Expanded, st.config.scale, mon.work_area, mon.dpi_scale);
 
-    HWND prev_foreground = nullptr;
-    bool automated_mode = false;
-    bool tracking_mouse = false;
-    bool cursor_hand = false;
-    bool dragging_seek = false;
-    bool settling_collapse = false;
-    int pending_track_dir = 0;
-    uint64_t expected_collapse_gen = 0;
-    std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
+    SetWindowPos(
+        hwnd, HWND_TOPMOST,
+        exp_g.surface_px.x, exp_g.surface_px.y,
+        std::max(16, exp_g.surface_px.width), std::max(16, exp_g.surface_px.height),
+        SWP_NOACTIVATE | (st.visual_state == core::VisualState::Hidden ? 0u : SWP_SHOWWINDOW));
 
-    explicit AppController(core::AppState initial_state)
-        : sm(std::move(initial_state)) {}
+    if (device) {
+        device->set_target_monitor(mon.hmon);
+    }
+    if (compositor) {
+        compositor->SetDpiAndSurface(mon.dpi_scale, exp_g, st);
+        core::AppEffects fx{};
+        fx.visual_changed = true;
+        fx.track_changed = st.media.has_value();
+        fx.device_changed = true;
+        fx.theme_changed = true;
+        fx.immediate = immediate;
+        compositor->ApplyState(st, fx, mon.dpi_scale, mon.work_area);
+    }
+    sync_window_clip(false);
+}
 
-    uint64_t now_ms() const {
-        return static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - start_time).count());
+void AppController::set_transparent_exstyle(bool enable) {
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    const LONG_PTR next = enable ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+    if (next != ex) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+    }
+}
+
+void AppController::sync_window_clip(bool collapsing_now) {
+    const auto& st = sm.state();
+    if (st.visual_state == core::VisualState::Hidden && !collapsing_now) {
+        set_transparent_exstyle(true);
+        HRGN empty = CreateRectRgn(0, 0, 0, 0);
+        if (empty && SetWindowRgn(hwnd, empty, FALSE) == 0) {
+            DeleteObject(empty);
+        }
+        ShowWindow(hwnd, SW_HIDE);
+        return;
     }
 
-    core::OverlayGeometry current_geom() const {
-        const auto& st = sm.state();
-        return core::compute_geometry(
-            st.config.shape, st.visual_state, st.config.scale, mon.work_area, mon.dpi_scale);
+    if (!IsWindowVisible(hwnd)) {
+        ShowWindow(hwnd, SW_SHOWNA);
     }
 
-    void position_window(bool immediate) {
-        mon = platform::query_monitor_info(hwnd);
-        const auto& st = sm.state();
-        const auto exp_g = core::compute_geometry(
-            st.config.shape, core::VisualState::Expanded, st.config.scale, mon.work_area, mon.dpi_scale);
-
-        SetWindowPos(
-            hwnd, HWND_TOPMOST,
-            exp_g.surface_px.x, exp_g.surface_px.y,
-            std::max(16, exp_g.surface_px.width), std::max(16, exp_g.surface_px.height),
-            SWP_NOACTIVATE | (st.visual_state == core::VisualState::Hidden ? 0u : SWP_SHOWWINDOW));
-
-        if (compositor) {
-            compositor->SetDpiAndSurface(mon.dpi_scale, exp_g, st);
-            core::AppEffects fx{};
-            fx.visual_changed = true;
-            fx.track_changed = st.media.has_value();
-            fx.theme_changed = true;
-            fx.immediate = immediate;
-            compositor->ApplyState(st, fx, mon.dpi_scale, mon.work_area);
-        }
-        sync_window_clip(false);
-    }
-
-    void set_transparent_exstyle(bool enable) {
-        const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        const LONG_PTR next = enable ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
-        if (next != ex) {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-        }
-    }
-
-    void sync_window_clip(bool collapsing_now) {
-        const auto& st = sm.state();
-        if (st.visual_state == core::VisualState::Hidden && !collapsing_now) {
-            set_transparent_exstyle(true);
-            HRGN empty = CreateRectRgn(0, 0, 0, 0);
-            if (empty && SetWindowRgn(hwnd, empty, FALSE) == 0) {
-                DeleteObject(empty);
-            }
-            ShowWindow(hwnd, SW_HIDE);
-            return;
-        }
-
-        if (!IsWindowVisible(hwnd)) {
-            ShowWindow(hwnd, SW_SHOWNA);
-        }
-
-        if (st.visual_state == core::VisualState::Expanded) {
-            // Unclip GPU visuals completely while open so spring & curves are anti-aliased
-            set_transparent_exstyle(false);
-            SetWindowRgn(hwnd, nullptr, FALSE);
-            return;
-        }
-
-        if (collapsing_now || settling_collapse) {
-            // Unclipped during smooth GPU collapse; clicks pass straight through until ScopedBatch settles
-            SetWindowRgn(hwnd, nullptr, FALSE);
-            set_transparent_exstyle(true);
-            return;
-        }
-
+    if (st.visual_state == core::VisualState::Expanded) {
         set_transparent_exstyle(false);
-        const auto g = current_geom();
-        HRGN rgn = platform::build_contour_rgn(g);
-        if (rgn && SetWindowRgn(hwnd, rgn, FALSE) == 0) {
-            DeleteObject(rgn);
-        }
+        SetWindowRgn(hwnd, nullptr, FALSE);
+        return;
     }
 
-    void sync_timers() {
-        const uint64_t now = now_ms();
-        if (const auto deadline = sm.next_deadline_ms()) {
-            const UINT wait = static_cast<UINT>(std::clamp<uint64_t>(
-                (*deadline > now) ? (*deadline - now) : 8ULL, 8ULL, 1000ULL));
-            SetTimer(hwnd, TIMER_STATE_DEADLINE, wait, nullptr);
-        } else {
-            KillTimer(hwnd, TIMER_STATE_DEADLINE);
-        }
-
-        const auto& st = sm.state();
-        if (!automated_mode && st.visual_state == core::VisualState::Expanded && !st.panel_pinned) {
-            SetTimer(hwnd, TIMER_HOVER_GUARD, 40, nullptr);
-        } else {
-            KillTimer(hwnd, TIMER_HOVER_GUARD);
-        }
-
-        if (st.media.has_value() && st.media->playing && st.visual_state != core::VisualState::Hidden) {
-            SetTimer(hwnd, TIMER_PLAYBACK, 1000, nullptr);
-        } else {
-            KillTimer(hwnd, TIMER_PLAYBACK);
-        }
-
-        if (st.visual_state == core::VisualState::Idle) {
-            SYSTEMTIME lt{};
-            GetLocalTime(&lt);
-            const UINT ms = static_cast<UINT>(std::max(1, 60 - static_cast<int>(lt.wSecond))) * 1000u;
-            SetTimer(hwnd, TIMER_CLOCK, ms, nullptr);
-        } else {
-            KillTimer(hwnd, TIMER_CLOCK);
-        }
+    if (collapsing_now || settling_collapse) {
+        // Keep unclipped GPU surface while collapse spring settles; clicks pass through via WS_EX_TRANSPARENT
+        SetWindowRgn(hwnd, nullptr, FALSE);
+        set_transparent_exstyle(true);
+        return;
     }
 
-    void dispatch(core::AppEvent ev) {
-        if (ev.type == core::EventType::PrevTrackClicked) {
-            pending_track_dir = -1;
-        } else if (ev.type == core::EventType::NextTrackClicked) {
-            pending_track_dir = 1;
-        } else {
-            pending_track_dir = 0;
-        }
-        const auto prev_visual = sm.state().visual_state;
-        const core::AppEffects fx = sm.handle_event(ev, now_ms());
-        apply_effects(fx, prev_visual);
+    set_transparent_exstyle(false);
+    const auto g = current_geom();
+    HRGN rgn = platform::build_contour_rgn(g);
+    if (rgn && SetWindowRgn(hwnd, rgn, FALSE) == 0) {
+        DeleteObject(rgn);
+    }
+}
+
+void AppController::sync_timers() {
+    const uint64_t now = now_ms();
+    const auto& st = sm.state();
+
+    if (const auto deadline = sm.next_deadline_ms()) {
+        const UINT wait = static_cast<UINT>(std::clamp<uint64_t>(
+            (*deadline > now) ? (*deadline - now) : 8ULL, 8ULL, 1000ULL));
+        SetTimer(hwnd, TIMER_STATE_DEADLINE, wait, nullptr);
+    } else {
+        KillTimer(hwnd, TIMER_STATE_DEADLINE);
+    }
+
+    if (!automated_mode && st.visual_state == core::VisualState::Expanded && !st.panel_pinned) {
+        SetTimer(hwnd, TIMER_HOVER_GUARD, 40, nullptr);
+    } else {
+        KillTimer(hwnd, TIMER_HOVER_GUARD);
+    }
+
+    // Only tick visible Expanded Music progress timer; Compact/Idle/Hidden use 0 playback timers
+    const bool need_playback_timer =
+        (st.visual_state == core::VisualState::Expanded) &&
+        (st.active_tab == core::PanelTab::Music) &&
+        st.media.has_value() &&
+        st.media->playing &&
+        st.media->can_seek &&
+        st.media->duration_sec > 0;
+    if (need_playback_timer) {
+        SetTimer(hwnd, TIMER_PLAYBACK, 1000, nullptr);
+    } else {
+        KillTimer(hwnd, TIMER_PLAYBACK);
+    }
+
+    if (st.visual_state == core::VisualState::Idle && !st.config.show_mascot) {
+        SYSTEMTIME lt{};
+        GetLocalTime(&lt);
+        const UINT ms = static_cast<UINT>(std::max(1, 60 - static_cast<int>(lt.wSecond))) * 1000u;
+        SetTimer(hwnd, TIMER_CLOCK, ms, nullptr);
+    } else {
+        KillTimer(hwnd, TIMER_CLOCK);
+    }
+}
+
+void AppController::dispatch(core::AppEvent ev) {
+    if (ev.type == core::EventType::PrevTrackClicked) {
+        pending_track_dir = -1;
+    } else if (ev.type == core::EventType::NextTrackClicked) {
+        pending_track_dir = 1;
+    } else {
         pending_track_dir = 0;
     }
-
-    void apply_effects(const core::AppEffects& fx, core::VisualState prev_visual) {
-        if (fx.take_focus) {
-            HWND fg = GetForegroundWindow();
-            if (fg && fg != hwnd) prev_foreground = fg;
-            SetForegroundWindow(hwnd);
-        }
-        if (fx.restore_previous_focus && prev_foreground && IsWindow(prev_foreground)) {
-            SetForegroundWindow(prev_foreground);
-            prev_foreground = nullptr;
-        }
-
-        const auto& st = sm.state();
-        const bool was_scale_change = fx.immediate && fx.visual_changed;
-        if (was_scale_change) {
-            position_window(true);
-        } else if (compositor && (fx.visual_changed || fx.track_changed || fx.playback_ticked || fx.clock_changed || fx.tab_changed || fx.theme_changed)) {
-            const bool starting_collapse =
-                fx.visual_changed &&
-                !fx.immediate &&
-                !st.config.reduced_motion &&
-                prev_visual == core::VisualState::Expanded &&
-                st.visual_state != core::VisualState::Expanded;
-
-            if (st.visual_state == core::VisualState::Expanded) {
-                settling_collapse = false;
-                KillTimer(hwnd, TIMER_REENTER_CHECK);
-                KillTimer(hwnd, TIMER_COLLAPSE_REGION);
-            } else if (starting_collapse) {
-                settling_collapse = true;
-                SetTimer(hwnd, TIMER_REENTER_CHECK, 16, nullptr);
-                SetTimer(hwnd, TIMER_COLLAPSE_REGION, st.config.slow_motion ? 1200u : 440u, nullptr);
-            }
-
-            sync_window_clip(starting_collapse);
-            const uint64_t gen = compositor->ApplyState(st, fx, mon.dpi_scale, mon.work_area, pending_track_dir);
-            if (starting_collapse) {
-                expected_collapse_gen = gen;
-            }
-        }
-
-        if (fx.sync_tray && tray) {
-            tray->add_or_update(st);
-        }
-
-        sync_timers();
-
-        if (fx.exit) {
-            PostQuitMessage(0);
-        }
+    if (ev.type == core::EventType::SetShowMascot && !ev.flag) {
+        sync_clock(*this);
     }
-};
-
-std::string run_click_probe(AppController& ctrl) {
-    core::AppEvent reset_ev{};
-    reset_ev.type = core::EventType::EscapePressed;
-    ctrl.dispatch(reset_ev);
-    ctrl.settling_collapse = false;
-    ctrl.sync_window_clip(false);
-    pump_briefly();
-
-    const wchar_t* cls = L"GogoIslandClickBackdrop";
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = ctrl.hinst;
-    wc.lpszClassName = cls;
-    RegisterClassExW(&wc);
-
-    const auto g = ctrl.current_geom();
-    HWND backdrop = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        cls, L"", WS_POPUP,
-        g.surface_px.x - 40, g.surface_px.y,
-        g.surface_px.width + 80, g.surface_px.height + 40,
-        nullptr, nullptr, ctrl.hinst, nullptr);
-
-    ShowWindow(backdrop, SW_SHOWNOACTIVATE);
-    SetWindowPos(ctrl.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(backdrop, ctrl.hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    pump_briefly();
-
-    auto to_screen = [&](float local_dip_x, float local_dip_y) -> POINT {
-        return POINT{
-            g.surface_px.x + static_cast<LONG>(std::lround(local_dip_x * g.dpi_scale)),
-            g.surface_px.y + static_cast<LONG>(std::lround(local_dip_y * g.dpi_scale)),
-        };
-    };
-
-    const POINT solid_pt = to_screen(g.local_body.center_x(), g.local_body.center_y());
-    const POINT shoulder_pt = to_screen(g.local_body.x - 7.0f, g.local_body.y + 8.0f);
-    const POINT margin_pt = to_screen(g.local_body.center_x(), g.local_body.bottom() + 8.0f);
-
-    const HWND hit_solid = WindowFromPoint(solid_pt);
-    const HWND hit_shoulder = WindowFromPoint(shoulder_pt);
-    const HWND hit_margin = WindowFromPoint(margin_pt);
-
-    const bool solid_ok = (hit_solid == ctrl.hwnd);
-    const bool shoulder_ok = (hit_shoulder == backdrop);
-    const bool margin_ok = (hit_margin == backdrop);
-    const bool pass = solid_ok && shoulder_ok && margin_ok;
-
-    DestroyWindow(backdrop);
-
-    char buf[256]{};
-    snprintf(buf, sizeof(buf),
-        "click_through_probe: pass=%s solid_is_overlay=%s shoulder_is_backdrop=%s margin_is_backdrop=%s",
-        pass ? "true" : "false",
-        solid_ok ? "true" : "false",
-        shoulder_ok ? "true" : "false",
-        margin_ok ? "true" : "false");
-    return std::string(buf);
+    const auto prev_visual = sm.state().visual_state;
+    const auto prev_sel_sess = sm.state().selected_session_id;
+    const core::AppEffects fx = sm.handle_event(ev, now_ms());
+    if (gsmtc && ev.type == core::EventType::CycleMediaSession &&
+        sm.state().selected_session_id != prev_sel_sess) {
+        gsmtc->set_preferred_session(sm.state().selected_session_id);
+    }
+    apply_effects(fx, prev_visual);
+    pending_track_dir = 0;
 }
 
-std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path& dir) {
-    std::filesystem::create_directories(dir);
-    std::string out;
-
-    auto wait_settled = [&]() {
-        pump_briefly();
-        Sleep(550);
-        for (int i = 0; i < 6; ++i) {
-            DwmFlush();
-            pump_briefly();
-        }
-    };
-
-    auto snap_now = [&](const char* name) {
-        for (int i = 0; i < 2; ++i) {
-            DwmFlush();
-            pump_briefly();
-        }
-        const auto g = ctrl.current_geom();
-        const int pad = static_cast<int>(std::lround(22.0f * g.dpi_scale));
-        const RECT rc{
-            std::max<LONG>(ctrl.mon.mon_rect.left, static_cast<LONG>(g.body_px.x - pad)),
-            std::max<LONG>(ctrl.mon.mon_rect.top, static_cast<LONG>(g.body_px.y - pad)),
-            std::min<LONG>(ctrl.mon.mon_rect.right, static_cast<LONG>(g.body_px.right() + pad)),
-            std::min<LONG>(ctrl.mon.mon_rect.bottom, static_cast<LONG>(g.body_px.bottom() + pad)),
-        };
-        const auto path = dir / (std::string(name) + ".png");
-        platform::save_screen_rect_png(rc, path);
-        out += std::string("snapshot:") + name + "=" + path.string() + "\n";
-    };
-
-    auto capture = [&](const char* name) {
-        wait_settled();
-        snap_now(name);
-    };
-
-    auto set_shape = [&](core::OverlayShape s) {
-        core::AppEvent ev{};
-        ev.type = core::EventType::SetShape;
-        ev.shape = s;
-        ctrl.dispatch(ev);
-    };
-    auto set_hover = [&](bool in) {
-        core::AppEvent ev{};
-        ev.type = core::EventType::PointerHoverChanged;
-        ev.flag = in;
-        ctrl.dispatch(ev);
-        if (!in) {
-            Sleep(core::HOVER_CLOSE_MS + 20);
-            ctrl.dispatch(core::AppEvent{.type = core::EventType::TickTimers});
-        }
-    };
-
-    // Light backdrop window to verify zero white fringes over bright surfaces
-    const wchar_t* wcls = L"GogoIslandWhiteBackdrop";
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = ctrl.hinst;
-    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
-    wc.lpszClassName = wcls;
-    RegisterClassExW(&wc);
-    HWND light_bg = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        wcls, L"", WS_POPUP,
-        ctrl.mon.mon_rect.left + 400, ctrl.mon.mon_rect.top, 900, 380,
-        nullptr, nullptr, ctrl.hinst, nullptr);
-    ShowWindow(light_bg, SW_SHOWNOACTIVATE);
-    SetWindowPos(ctrl.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(light_bg, ctrl.hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-
-    // Notch Idle -> Compact -> Filmstrip Expand -> Expanded -> Light backdrop checks
-    set_shape(core::OverlayShape::Notch);
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::ClearMedia});
-    capture("cpp_notch_idle");
-
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleSimulatedMedia});
-    capture("cpp_notch_compact_lightbg");
-
-    // Capture 4 mid-motion expansion frames to verify Apple spring progression
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
-    Sleep(50);
-    snap_now("film_expand_050ms");
-    Sleep(60);
-    snap_now("film_expand_110ms");
-    Sleep(70);
-    snap_now("film_expand_180ms");
-    Sleep(100);
-    snap_now("film_expand_280ms");
-    capture("cpp_notch_expanded_lightbg");
-
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = core::PanelTab::Time});
-    capture("cpp_notch_time_tab");
-
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = core::PanelTab::Device});
-    capture("cpp_notch_device_tab");
-
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::SelectTab, .tab = core::PanelTab::Music});
-    set_hover(false);
-
-    // Capsule Compact -> Expanded
-    set_shape(core::OverlayShape::Capsule);
-    capture("cpp_capsule_compact_lightbg");
-
-    set_hover(true);
-    capture("cpp_capsule_expanded_lightbg");
-    set_hover(false);
-
-    DestroyWindow(light_bg);
-    set_shape(core::OverlayShape::Notch);
-    wait_settled();
-    return out;
-}
-
-std::string run_benchmark_suite(AppController& ctrl, uint32_t static_secs) {
-    const double initial_ws_mb = platform::process_private_ws_mb();
-    const uint32_t hz = platform::display_refresh_hz(ctrl.hwnd);
-
-    // Ensure media active for Compact <-> Expanded comparison
-    if (!ctrl.sm.state().media.has_value()) {
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleSimulatedMedia});
-        pump_briefly();
+void AppController::apply_effects(const core::AppEffects& fx, core::VisualState prev_visual) {
+    if (fx.take_focus) {
+        HWND fg = GetForegroundWindow();
+        if (fg && fg != hwnd) prev_foreground = fg;
+        SetForegroundWindow(hwnd);
+    }
+    if (fx.restore_previous_focus && prev_foreground && IsWindow(prev_foreground)) {
+        SetForegroundWindow(prev_foreground);
+        prev_foreground = nullptr;
     }
 
-    auto measure_settle = [&](bool hover_in) -> double {
-        const auto t0 = std::chrono::steady_clock::now();
-        core::AppEvent ev{};
-        ev.type = core::EventType::PointerHoverChanged;
-        ev.flag = hover_in;
-        ctrl.dispatch(ev);
-        if (!hover_in) {
-            // Step past 80ms dwell immediately for isolated close-spring measurement
-            ctrl.sm.tick(ctrl.now_ms() + core::HOVER_CLOSE_MS + 1);
-            core::AppEffects fx{};
-            fx.visual_changed = true;
-            ctrl.apply_effects(fx, core::VisualState::Expanded);
-        }
-        const uint64_t target_gen = hover_in ? 0 : ctrl.expected_collapse_gen;
-        MSG m{};
-        SetTimer(ctrl.hwnd, 98, 2500, nullptr);
-        while (GetMessageW(&m, nullptr, 0, 0) > 0) {
-            if (m.message == WM_SETTLE_ANIM) {
-                if (hover_in || static_cast<uint64_t>(m.wParam) == target_gen) {
-                    const double dt = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - t0).count();
-                    KillTimer(ctrl.hwnd, 98);
-                    return dt;
-                }
+    if (fx.hotkey_changed) {
+        update_hotkey();
+    }
+
+    if (fx.remote_cmd != core::AppEffects::RemoteCmd::None) {
+        using RC = core::AppEffects::RemoteCmd;
+        if (gsmtc) {
+            switch (fx.remote_cmd) {
+                case RC::PlayPause: gsmtc->send_play_pause(fx.remote_session_id); break;
+                case RC::Prev: gsmtc->send_prev(fx.remote_session_id); break;
+                case RC::Next: gsmtc->send_next(fx.remote_session_id); break;
+                case RC::SeekSec: gsmtc->send_seek_sec(fx.remote_session_id, fx.remote_seek_sec); break;
+                default: break;
             }
-            if (m.message == WM_TIMER && m.wParam == 98) break;
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
         }
-        KillTimer(ctrl.hwnd, 98);
-        return -1.0;
-    };
-
-    const double expand_settle_ms = measure_settle(true);
-    const double collapse_settle_ms = measure_settle(false);
-
-    const auto anim_t0 = std::chrono::steady_clock::now();
-    const uint64_t cpu_t0 = platform::process_cpu_100ns();
-    std::vector<double> vsync_ms;
-    vsync_ms.reserve(50 * 24);
-
-    for (int i = 0; i < 50; ++i) {
-        core::AppEvent open_ev{};
-        open_ev.type = core::EventType::PointerHoverChanged;
-        open_ev.flag = true;
-        ctrl.dispatch(open_ev);
-        for (int f = 0; f < 14; ++f) {
-            const auto s = std::chrono::steady_clock::now();
-            DwmFlush();
-            pump_briefly();
-            vsync_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s).count());
-        }
-
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
-        for (int f = 0; f < 10; ++f) {
-            const auto s = std::chrono::steady_clock::now();
-            DwmFlush();
-            pump_briefly();
-            vsync_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s).count());
+        if (device) {
+            if (fx.remote_cmd == RC::ToggleMute) {
+                suppress_dev_hud_until_ms = now_ms() + 300;
+                device->toggle_mute();
+            } else if (fx.remote_cmd == RC::SetVolumePct) {
+                suppress_dev_hud_until_ms = now_ms() + 300;
+                device->set_volume_pct(fx.remote_volume_pct);
+            }
         }
     }
 
-    const double anim_wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - anim_t0).count();
-    const uint64_t anim_cpu = platform::process_cpu_100ns() - cpu_t0;
-    SYSTEM_INFO si{};
-    GetSystemInfo(&si);
-    const double ncpu = std::max(1.0, static_cast<double>(si.dwNumberOfProcessors));
-    const double anim_cpu_pct = static_cast<double>(anim_cpu) / 1e5 / std::max(0.001, anim_wall_s) / ncpu;
-
-    std::sort(vsync_ms.begin(), vsync_ms.end());
-    auto pct = [&](int q) {
-        const size_t idx = std::min(vsync_ms.size() - 1, (vsync_ms.size() * static_cast<size_t>(q) + 99) / 100 - 1);
-        return vsync_ms[idx];
-    };
-
-    // Pause media & let collapse springs finish completely before static measurement
-    if (ctrl.sm.state().media.has_value() && ctrl.sm.state().media->playing) {
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::PlayPauseClicked});
+    const auto& st = sm.state();
+    if (fx.save_config && !automated_mode && settings_writer) {
+        settings_writer->request_save(st.config);
     }
-    ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
-    Sleep(950);
-    pump_briefly();
 
-    const uint64_t commits_before = ctrl.compositor->commit_count();
-    const uint64_t idle_cpu_start = platform::process_cpu_100ns();
-    const auto idle_t0 = std::chrono::steady_clock::now();
-    SetTimer(ctrl.hwnd, 99, std::clamp(static_secs, 1u, 3600u) * 1000u, nullptr);
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_TIMER && msg.wParam == 99) {
-            break;
+    const bool was_scale_change = (fx.immediate && fx.monitor_changed) ||
+        (fx.immediate && fx.visual_changed && (fx.theme_changed || fx.monitor_changed));
+    if (was_scale_change || (fx.immediate && fx.visual_changed && !st.effective_reduced_motion() && fx.save_config)) {
+        position_window(true);
+    } else if (compositor && (fx.visual_changed || fx.track_changed || fx.playback_ticked || fx.clock_changed || fx.tab_changed || fx.theme_changed || fx.hud_changed || fx.device_changed)) {
+        const bool reduced = st.effective_reduced_motion();
+        const bool starting_collapse =
+            fx.visual_changed &&
+            !fx.immediate &&
+            !reduced &&
+            prev_visual == core::VisualState::Expanded &&
+            st.visual_state != core::VisualState::Expanded;
+
+        if (st.visual_state == core::VisualState::Expanded || reduced || fx.immediate) {
+            settling_collapse = false;
+            KillTimer(hwnd, TIMER_REENTER_CHECK);
+            KillTimer(hwnd, TIMER_COLLAPSE_REGION);
+        } else if (starting_collapse) {
+            settling_collapse = true;
+            SetTimer(hwnd, TIMER_REENTER_CHECK, 16, nullptr);
+            SetTimer(hwnd, TIMER_COLLAPSE_REGION, st.config.slow_motion ? 1200u : 320u, nullptr);
         }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+
+        sync_window_clip(starting_collapse);
+        const uint64_t gen = compositor->ApplyState(st, fx, mon.dpi_scale, mon.work_area, pending_track_dir);
+        if (starting_collapse) {
+            expected_collapse_gen = gen;
+        }
     }
-    KillTimer(ctrl.hwnd, 99);
 
-    const double idle_wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - idle_t0).count();
-    const double idle_cpu_pct = static_cast<double>(platform::process_cpu_100ns() - idle_cpu_start)
-        / 1e5 / std::max(0.001, idle_wall_s) / ncpu;
-    const double post_ws_mb = platform::process_private_ws_mb();
-    const uint64_t extra_commits = ctrl.compositor->commit_count() - commits_before;
+    if (fx.visual_changed || fx.tab_changed || fx.track_changed) {
+        update_accessible_label();
+    }
 
-    char buf[640]{};
-    snprintf(buf, sizeof(buf),
-        "cpp_native hz=%u cycles=50 initial_priv_ws_mb=%.2f post_priv_ws_mb=%.2f\n"
-        "expand_settle_ms=%.1f collapse_settle_ms=%.1f animation_app_cpu_pct=%.4f\n"
-        "dwm_vsync samples=%zu median_ms=%.3f p95_ms=%.3f p99_ms=%.3f max_ms=%.3f\n"
-        "static_secs=%.2f extra_commits=%llu idle_cpu_pct=%.4f",
-        hz, initial_ws_mb, post_ws_mb,
-        expand_settle_ms, collapse_settle_ms, anim_cpu_pct,
-        vsync_ms.size(), pct(50), pct(95), pct(99), pct(100),
-        idle_wall_s, static_cast<unsigned long long>(extra_commits), idle_cpu_pct);
-    return std::string(buf);
+    if (settings_win && (fx.save_config || fx.track_changed || fx.theme_changed)) {
+        settings_win->sync_from_state(st);
+    }
+
+    if (fx.sync_tray && tray) {
+        tray->add_or_update(st);
+    }
+
+    sync_timers();
+
+    if (fx.exit) {
+        PostQuitMessage(0);
+    }
 }
+
+namespace {
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     auto* ctrl = reinterpret_cast<AppController*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -579,10 +357,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
                 TrackMouseEvent(&tme);
                 ctrl->tracking_mouse = true;
-                core::AppEvent ev{};
-                ev.type = core::EventType::PointerHoverChanged;
-                ev.flag = true;
-                ctrl->dispatch(ev);
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
             }
             const auto g = ctrl->current_geom();
             const float lx = static_cast<float>(GET_X_LPARAM(lparam)) / g.dpi_scale;
@@ -597,7 +372,12 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 }
                 return 0;
             }
-            const auto z = core::hit_test_local_dip(g, lx, ly);
+            if (ctrl->dragging_vol && g.device_vol_track.width > 1.0f) {
+                const float ratio = std::clamp((lx - g.device_vol_track.x) / g.device_vol_track.width, 0.0f, 1.0f);
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeRatio, .ratio = ratio});
+                return 0;
+            }
+            const auto z = ctrl->hit_test_now(g, lx, ly);
             ctrl->cursor_hand = (z != core::HitZone::Outside && z != core::HitZone::Body);
             if (ctrl->compositor) {
                 ctrl->compositor->SetHoveredZone(z);
@@ -611,10 +391,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             if (ctrl->compositor && !ctrl->dragging_seek) {
                 ctrl->compositor->SetHoveredZone(core::HitZone::Outside);
             }
-            core::AppEvent ev{};
-            ev.type = core::EventType::PointerHoverChanged;
-            ev.flag = false;
-            ctrl->dispatch(ev);
+            ctrl->dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = false});
             return 0;
         }
 
@@ -624,6 +401,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 
         case WM_CAPTURECHANGED:
             ctrl->dragging_seek = false;
+            ctrl->dragging_vol = false;
             ctrl->tracking_mouse = false;
             return 0;
 
@@ -631,29 +409,47 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             const auto g = ctrl->current_geom();
             const float lx = static_cast<float>(GET_X_LPARAM(lparam)) / g.dpi_scale;
             const float ly = static_cast<float>(GET_Y_LPARAM(lparam)) / g.dpi_scale;
-            const auto z = core::hit_test_local_dip(g, lx, ly);
-            if (z == core::HitZone::SeekBar && ctrl->sm.state().media.has_value() && g.seek_track.width > 1.0f) {
+            const auto z = ctrl->hit_test_now(g, lx, ly);
+            const auto& st = ctrl->sm.state();
+            if (z == core::HitZone::SeekBar && st.media.has_value() && st.media->can_seek &&
+                st.media->duration_sec > 0 && g.seek_track.width > 1.0f) {
                 ctrl->dragging_seek = true;
                 SetCapture(hwnd);
                 const float ratio = std::clamp((lx - g.seek_track.x) / g.seek_track.width, 0.0f, 1.0f);
-                ctrl->dispatch(core::AppEvent{.type = core::EventType::SeekRatio, .ratio = ratio});
-            } else if (ctrl->compositor && (z == core::HitZone::Prev || z == core::HitZone::PlayPause || z == core::HitZone::Next)) {
+                ctrl->sm.handle_event(core::AppEvent{.type = core::EventType::SeekRatio, .ratio = ratio}, ctrl->now_ms());
+                if (ctrl->compositor) {
+                    ctrl->compositor->ScrubPlaybackLive(ctrl->sm.state(), g.dpi_scale, true);
+                }
+            } else if (z == core::HitZone::DeviceVolumeBar && st.device.audio_available && g.device_vol_track.width > 1.0f) {
+                ctrl->dragging_vol = true;
+                SetCapture(hwnd);
+                const float ratio = std::clamp((lx - g.device_vol_track.x) / g.device_vol_track.width, 0.0f, 1.0f);
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeRatio, .ratio = ratio});
+            } else if (ctrl->compositor && (z == core::HitZone::Prev || z == core::HitZone::PlayPause || z == core::HitZone::Next ||
+                       z == core::HitZone::DeviceMute || z == core::HitZone::SessionCycle)) {
                 ctrl->compositor->BounceZone(z, true);
             }
             return 0;
         }
 
         case WM_LBUTTONUP: {
-            if (ctrl->dragging_seek) {
+            if (ctrl->dragging_seek || ctrl->dragging_vol) {
+                const bool was_seek = ctrl->dragging_seek;
                 ctrl->dragging_seek = false;
+                ctrl->dragging_vol = false;
                 ctrl->tracking_mouse = false;
                 ReleaseCapture();
+                const auto g = ctrl->current_geom();
+                const float lx = static_cast<float>(GET_X_LPARAM(lparam)) / g.dpi_scale;
+                if (was_seek && g.seek_track.width > 1.0f) {
+                    const float ratio = std::clamp((lx - g.seek_track.x) / g.seek_track.width, 0.0f, 1.0f);
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SeekRatio, .ratio = ratio});
+                }
                 POINT pt{};
                 if (GetCursorPos(&pt)) {
-                    const auto g = ctrl->current_geom();
-                    const float lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
-                    const float ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
-                    if (!core::point_in_surface_contour(g, lx, ly)) {
+                    const float pt_lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
+                    const float pt_ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
+                    if (!core::point_in_surface_contour(g, pt_lx, pt_ly)) {
                         ctrl->cursor_hand = false;
                         if (ctrl->compositor) ctrl->compositor->SetHoveredZone(core::HitZone::Outside);
                         ctrl->dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = false});
@@ -664,7 +460,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             const auto g = ctrl->current_geom();
             const float lx = static_cast<float>(GET_X_LPARAM(lparam)) / g.dpi_scale;
             const float ly = static_cast<float>(GET_Y_LPARAM(lparam)) / g.dpi_scale;
-            const auto z = core::hit_test_local_dip(g, lx, ly);
+            const auto z = ctrl->hit_test_now(g, lx, ly);
             if (z != core::HitZone::Outside && z != core::HitZone::Body && ctrl->compositor) {
                 ctrl->compositor->BounceZone(z, false);
             }
@@ -687,6 +483,12 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 case core::HitZone::Next:
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::NextTrackClicked});
                     break;
+                case core::HitZone::SessionCycle:
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::CycleMediaSession});
+                    break;
+                case core::HitZone::DeviceMute:
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceMuteToggleClicked});
+                    break;
                 case core::HitZone::SeekBar: {
                     const float ratio = (lx - g.seek_track.x) / std::max(1.0f, g.seek_track.width);
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::SeekRatio, .ratio = ratio});
@@ -698,11 +500,28 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             return 0;
         }
 
+        case WM_MOUSEWHEEL: {
+            const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            const auto g = ctrl->current_geom();
+            const float lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
+            const float ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
+            if (ctrl->hit_test_now(g, lx, ly) == core::HitZone::DeviceVolumeBar) {
+                const int notch = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
+                const int delta_pct = (notch != 0) ? (notch * 2) : (GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? 2 : -2);
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeDelta, .delta = delta_pct});
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+
         case WM_RBUTTONUP:
             ctrl->tracking_mouse = false;
             if (ctrl->tray) {
-                if (auto ev = ctrl->tray->show_context_menu(ctrl->sm.state())) {
-                    ctrl->dispatch(*ev);
+                const auto res = ctrl->tray->show_context_menu(ctrl->sm.state());
+                if (res.open_settings && ctrl->settings_win) {
+                    ctrl->settings_win->open_or_focus(ctrl->sm.state());
+                } else if (res.event) {
+                    ctrl->dispatch(*res.event);
                 }
             }
             if (ctrl->sm.state().visual_state == core::VisualState::Expanded && !ctrl->sm.state().panel_pinned) {
@@ -804,7 +623,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 case TIMER_HOVER_GUARD:
                     if (ctrl->sm.state().visual_state == core::VisualState::Expanded &&
                         !ctrl->sm.state().panel_pinned &&
-                        !ctrl->dragging_seek) {
+                        !ctrl->dragging_seek &&
+                        !ctrl->dragging_vol) {
                         POINT pt{};
                         if (GetCursorPos(&pt)) {
                             const auto g = ctrl->current_geom();
@@ -838,11 +658,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 case TIMER_PLAYBACK:
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::PlaybackTick1s});
                     break;
-                case TIMER_CLOCK: {
-                    const auto [hh, mm] = platform::current_local_hh_mm();
-                    ctrl->dispatch(core::AppEvent{.type = core::EventType::ClockUpdated, .hour = hh, .minute = mm});
+                case TIMER_CLOCK:
+                    sync_clock(*ctrl);
                     break;
-                }
                 default:
                     break;
             }
@@ -851,8 +669,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         case WM_TRAY_ICON: {
             const UINT ev = LOWORD(lparam);
             if (ev == WM_RBUTTONUP && ctrl->tray) {
-                if (auto tev = ctrl->tray->show_context_menu(ctrl->sm.state())) {
-                    ctrl->dispatch(*tev);
+                const auto res = ctrl->tray->show_context_menu(ctrl->sm.state());
+                if (res.open_settings && ctrl->settings_win) {
+                    ctrl->settings_win->open_or_focus(ctrl->sm.state());
+                } else if (res.event) {
+                    ctrl->dispatch(*res.event);
                 }
             } else if (ev == WM_LBUTTONUP) {
                 ctrl->dispatch(core::AppEvent{.type = core::EventType::SummonFromKeyboard});
@@ -860,17 +681,86 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             return 0;
         }
 
+        case WM_GSMTC_UPDATED:
+            if (ctrl->gsmtc) {
+                auto snap = ctrl->gsmtc->latest_snapshot();
+                if (snap.media.has_value() && snap.media->anchor_mono_ms > 0) {
+                    const uint64_t steady_now = platform::monotonic_steady_ms();
+                    const uint64_t age = (steady_now > snap.media->anchor_mono_ms)
+                        ? (steady_now - snap.media->anchor_mono_ms) : 0ULL;
+                    const uint64_t ctrl_now = ctrl->now_ms();
+                    snap.media->anchor_mono_ms = (ctrl_now > age) ? (ctrl_now - age) : 0ULL;
+                }
+                ctrl->dispatch(core::AppEvent{
+                    .type = core::EventType::RealMediaUpdated,
+                    .real_media = std::move(snap.media),
+                    .real_sessions = std::move(snap.sessions),
+                });
+            }
+            return 0;
+
+        case WM_DEVICE_UPDATED:
+            if (ctrl->device) {
+                ctrl->dispatch(core::AppEvent{
+                    .type = core::EventType::RealDeviceUpdated,
+                    .device = ctrl->device->snapshot(),
+                    .suppress_hud = (ctrl->now_ms() < ctrl->suppress_dev_hud_until_ms),
+                });
+            }
+            return 0;
+
+        case WM_WTSSESSION_CHANGE:
+            if (wparam == WTS_SESSION_LOCK) {
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::SessionLockChanged, .flag = true});
+            } else if (wparam == WTS_SESSION_UNLOCK) {
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::SessionLockChanged, .flag = false});
+                resync_after_wake_or_unlock(*ctrl);
+            }
+            return 0;
+
+        case WM_POWERBROADCAST:
+            if (wparam == PBT_POWERSETTINGCHANGE && lparam != 0) {
+                const auto* pbs = reinterpret_cast<const POWERBROADCAST_SETTING*>(lparam);
+                if (pbs->PowerSetting == kGuidConsoleDisplayState && pbs->DataLength >= sizeof(DWORD)) {
+                    const DWORD disp_state = *reinterpret_cast<const DWORD*>(pbs->Data);
+                    const bool off = (disp_state == 0);
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::ScreenOffChanged, .flag = off});
+                    if (!off) {
+                        resync_after_wake_or_unlock(*ctrl);
+                    }
+                }
+            } else if (wparam == PBT_APMSUSPEND) {
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::ScreenOffChanged, .flag = true});
+            } else if (wparam == PBT_APMRESUMESUSPEND || wparam == PBT_APMRESUMEAUTOMATIC) {
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::ScreenOffChanged, .flag = false});
+                resync_after_wake_or_unlock(*ctrl);
+            } else if (wparam == PBT_APMPOWERSTATUSCHANGE && ctrl->device) {
+                ctrl->device->refresh_power_and_brightness();
+                const auto [hh, mm] = platform::current_local_hh_mm();
+                ctrl->dispatch(core::AppEvent{
+                    .type = core::EventType::ClockUpdated,
+                    .hour = hh,
+                    .minute = mm,
+                    .text = platform::current_local_clock_text(),
+                });
+            }
+            return TRUE;
+
+        case WM_HOTKEY:
+            if (wparam == HOTKEY_SUMMON_ID) {
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::SummonFromKeyboard});
+            }
+            return 0;
+
         case WM_DPICHANGED:
         case WM_DISPLAYCHANGE:
             ctrl->position_window(true);
             return 0;
 
+        case WM_TIMECHANGE:
         case WM_SETTINGCHANGE:
         case WM_SYSCOLORCHANGE:
-            ctrl->dispatch(core::AppEvent{
-                .type = core::EventType::SetHighContrast,
-                .flag = platform::is_high_contrast_active(),
-            });
+            sync_clock_and_system_prefs(*ctrl);
             return 0;
 
         case WM_SYNC_FULLSCREEN:
@@ -880,13 +770,39 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             });
             return 0;
 
+        case WM_QUERYENDSESSION:
+            return TRUE;
+
+        case WM_ENDSESSION:
+            if (wparam) {
+                if (ctrl->settings_writer) ctrl->settings_writer->flush_and_stop();
+                ctrl->tray.reset();
+            }
+            return 0;
+
         case WM_DESTROY:
+            UnregisterHotKey(hwnd, HOTKEY_SUMMON_ID);
+            if (ctrl->power_notify) {
+                UnregisterPowerSettingNotification(ctrl->power_notify);
+                ctrl->power_notify = nullptr;
+            }
+            if (ctrl->wts_registered) {
+                WTSUnRegisterSessionNotification(hwnd);
+                ctrl->wts_registered = false;
+            }
             KillTimer(hwnd, TIMER_STATE_DEADLINE);
             KillTimer(hwnd, TIMER_REENTER_CHECK);
             KillTimer(hwnd, TIMER_HOVER_GUARD);
             KillTimer(hwnd, TIMER_COLLAPSE_REGION);
             KillTimer(hwnd, TIMER_PLAYBACK);
             KillTimer(hwnd, TIMER_CLOCK);
+            ctrl->gsmtc.reset();
+            ctrl->device.reset();
+            ctrl->settings_win.reset();
+            if (ctrl->settings_writer) {
+                ctrl->settings_writer->flush_and_stop();
+                ctrl->settings_writer.reset();
+            }
             ctrl->tray.reset();
             return 0;
 
@@ -927,16 +843,28 @@ int run_app(HINSTANCE hinst, const AppOptions& opts) {
     core::AppState init_state{};
     init_state.config = opts.config;
     init_state.config.language = platform::detect_system_language();
+    const std::filesystem::path cfg_path = automated ? std::filesystem::path{} : platform::default_settings_path();
+    if (!automated && !cfg_path.empty()) {
+        init_state.config = platform::load_config_from_path(cfg_path, init_state.config);
+    }
     init_state.high_contrast = platform::is_high_contrast_active();
+    init_state.system_reduced_motion = platform::is_system_reduced_motion_active();
     const auto [hh, mm] = platform::current_local_hh_mm();
     init_state.clock_hour = hh;
     init_state.clock_minute = mm;
-    if (opts.simulate_media && !init_state.playlist.empty()) {
+    init_state.clock_text = platform::current_local_clock_text();
+
+    const bool use_sim = opts.simulate_explicit ? opts.simulate_media : automated;
+    if (use_sim && !init_state.playlist.empty()) {
         init_state.media = init_state.playlist[0];
     }
 
     auto ctrl = std::make_unique<AppController>(std::move(init_state));
     ctrl->automated_mode = automated;
+    ctrl->settings_path = cfg_path;
+    if (!automated && !cfg_path.empty()) {
+        ctrl->settings_writer = std::make_unique<platform::AsyncSettingsWriter>(cfg_path);
+    }
     ctrl->hinst = hinst;
     ctrl->summon_msg = summon_msg;
 
@@ -956,10 +884,23 @@ int run_app(HINSTANCE hinst, const AppOptions& opts) {
     SetWindowLongPtrW(ctrl->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctrl.get()));
     ctrl->compositor = std::make_unique<IslandCompositor>(ctrl->hwnd, WM_SETTLE_ANIM);
     if (!automated) {
+        ctrl->power_notify = RegisterPowerSettingNotification(
+            ctrl->hwnd, &kGuidConsoleDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
+        ctrl->wts_registered = (WTSRegisterSessionNotification(ctrl->hwnd, NOTIFY_FOR_THIS_SESSION) != FALSE);
         ctrl->tray = std::make_unique<TrayManager>(ctrl->hwnd, hinst);
         ctrl->tray->add_or_update(ctrl->sm.state());
+        ctrl->settings_win = std::make_unique<SettingsWindow>(
+            hinst, ctrl->hwnd, [c = ctrl.get()](core::AppEvent ev) { c->dispatch(std::move(ev)); });
+        ctrl->suppress_dev_hud_until_ms = ctrl->now_ms() + 1500;
+        ctrl->device = std::make_unique<platform::DeviceBridge>(ctrl->hwnd, WM_DEVICE_UPDATED);
+        ctrl->gsmtc = std::make_unique<platform::GsmtcBridge>(ctrl->hwnd, WM_GSMTC_UPDATED);
     }
     ctrl->position_window(true);
+    if (!automated && ctrl->tray && !ctrl->sm.state().config.first_run_hint_shown) {
+        ctrl->tray->show_first_run_hint(ctrl->sm.state());
+        ctrl->dispatch(core::AppEvent{.type = core::EventType::SetFirstRunHintShown, .flag = true});
+    }
+    ctrl->update_hotkey();
     ctrl->sync_timers();
 
     std::string report;
@@ -970,9 +911,12 @@ int run_app(HINSTANCE hinst, const AppOptions& opts) {
         report += run_click_probe(*ctrl) + "\n";
     }
     if (opts.benchmark) {
-        report += run_benchmark_suite(*ctrl, opts.static_secs) + "\n";
+        report += run_benchmark_suite(*ctrl, opts) + "\n";
     }
     if (!opts.report_file.empty() && !report.empty()) {
+        if (!opts.report_file.parent_path().empty()) {
+            std::filesystem::create_directories(opts.report_file.parent_path());
+        }
         std::ofstream f(opts.report_file, std::ios::binary);
         f << report;
     }
@@ -991,6 +935,7 @@ int run_app(HINSTANCE hinst, const AppOptions& opts) {
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        ++ctrl->msg_wakeups;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

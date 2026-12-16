@@ -6,6 +6,8 @@ namespace gogo::core {
 
 inline constexpr float SCREEN_MARGIN_DIP = 12.0f;
 inline constexpr float NOTCH_SHOULDER_DIP = 10.0f;
+inline constexpr float NOTCH_IDLE_SHOULDER_DIP = 6.0f;
+inline constexpr float NOTCH_EXPANDED_SHOULDER_DIP = 20.0f;
 inline constexpr float CAPSULE_TOP_GAP_DIP = 8.0f;
 inline constexpr float MIN_BUTTON_TARGET_DIP = 32.0f;
 
@@ -55,10 +57,13 @@ enum class HitZone {
     TabMusic,
     TabTime,
     TabDevice,
+    SessionCycle,
     Prev,
     PlayPause,
     Next,
     SeekBar,
+    DeviceMute,
+    DeviceVolumeBar,
 };
 
 struct OverlayGeometry {
@@ -94,20 +99,24 @@ struct OverlayGeometry {
     RectDip prev_hit{};
     RectDip play_hit{};
     RectDip next_hit{};
+    RectDip session_hit{};
+    RectDip device_mute_hit{};
+    RectDip device_vol_track{};
+    RectDip device_vol_hit{};
 };
 
 StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelScale scale);
 RectDip max_surface_bounds_dip(OverlayShape shape, PanelScale scale, WorkAreaDip work_area);
 RectPx dip_to_px_rect(RectDip r, float dpi_scale);
 OverlayGeometry compute_geometry(
-    OverlayShape shape,
-    VisualState state,
-    PanelScale scale,
-    WorkAreaDip work_area,
-    float dpi_scale);
-
+    OverlayShape shape, VisualState state, PanelScale scale, WorkAreaDip work_area, float dpi_scale);
 bool point_in_rounded_rect(float px, float py, RectDip r, float radius);
-bool point_in_surface_contour(const OverlayGeometry& g, float local_dip_x, float local_dip_y);
-HitZone hit_test_local_dip(const OverlayGeometry& g, float local_dip_x, float local_dip_y);
+bool point_in_surface_contour(const OverlayGeometry& g, float px, float py);
+HitZone hit_test_local_dip(
+    const OverlayGeometry& g,
+    float px,
+    float py,
+    PanelTab active_tab = PanelTab::Music,
+    bool has_multi_sessions = false);
 
 } // namespace gogo::core

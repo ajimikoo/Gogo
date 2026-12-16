@@ -197,7 +197,7 @@ void draw_text_block(
 
     winrt::com_ptr<ID2D1SolidColorBrush> brush;
     winrt::check_hresult(dc->CreateSolidColorBrush(color, brush.put()));
-    dc->DrawTextLayout(D2D1::Point2F(0.0f, 0.0f), layout.get(), brush.get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+    dc->DrawTextLayout(D2D1::Point2F(0.0f, 0.0f), layout.get(), brush.get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
 }
 
 } // namespace
@@ -234,8 +234,8 @@ D2DSurfaceFactory::D2DSurfaceFactory(const winrt::Windows::UI::Composition::Comp
             DWRITE_FONT_STRETCH_NORMAL, size, L"id-ID", out));
     };
 
-    make_fmt(14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fmt_title_.put());
-    make_fmt(12.0f, DWRITE_FONT_WEIGHT_REGULAR, fmt_sub_.put());
+    make_fmt(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fmt_title_.put());
+    make_fmt(11.5f, DWRITE_FONT_WEIGHT_REGULAR, fmt_sub_.put());
     make_fmt(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fmt_idle_clock_.put());
     make_fmt(11.0f, DWRITE_FONT_WEIGHT_MEDIUM, fmt_time_.put());
     make_fmt(11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fmt_tab_.put());
@@ -272,7 +272,9 @@ void D2DSurfaceFactory::recreate_device_resources(float dpi_scale, const core::A
 
     rebuild_chrome_and_tabs(dpi_scale, state);
     rebuild_media_surfaces(state, dpi_scale);
-    update_idle_clock(state.clock_hour, state.clock_minute, dpi_scale, state.high_contrast);
+    rebuild_device_surfaces(state, dpi_scale);
+    rebuild_hud_surfaces(state, dpi_scale);
+    update_idle_status(state, dpi_scale);
 }
 
 void D2DSurfaceFactory::check_or_recover_device(float dpi_scale, const core::AppState& state) {
@@ -310,7 +312,8 @@ void D2DSurfaceFactory::draw_to_surface(
 
 void D2DSurfaceFactory::rebuild_chrome_and_tabs(float dpi_scale, const core::AppState& state) {
     const auto pal = resolve_theme_palette(state.high_contrast);
-    const float shoulder = core::NOTCH_SHOULDER_DIP * core::scale_factor(state.config.scale);
+    // Cache the largest shoulder once. Composition scales both ears with the live radius.
+    const float shoulder = core::NOTCH_EXPANDED_SHOULDER_DIP;
 
     res_.shadow_atlas = create_surface(80.0f, 80.0f, 1.0f);
     draw_to_surface(res_.shadow_atlas, 1.0f, [&](ID2D1DeviceContext* dc) {
@@ -412,58 +415,99 @@ void D2DSurfaceFactory::rebuild_chrome_and_tabs(float dpi_scale, const core::App
         dc->DrawTextLayout(D2D1::Point2F(12.0f, 52.0f), sub_l.get(), sb.get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
     });
 
-    // Sleek minimalist Device view (centered output/battery indicator bar + concise caption)
-    res_.placeholder_device = create_surface(card_w, 96.0f, dpi_scale);
-    draw_to_surface(res_.placeholder_device, dpi_scale, [&](ID2D1DeviceContext* dc) {
-        const float cx = card_w * 0.5f;
-        winrt::com_ptr<ID2D1SolidColorBrush> track;
-        winrt::check_hresult(dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f), track.put()));
-        winrt::com_ptr<ID2D1SolidColorBrush> fill;
-        winrt::check_hresult(dc->CreateSolidColorBrush(to_d2d(core::FALLBACK_ACCENT, 1.0f), fill.put()));
-        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 72.0f, 18.0f, cx + 72.0f, 24.0f), 3.0f, 3.0f), track.get());
-        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 72.0f, 18.0f, cx + 32.0f, 24.0f), 3.0f, 3.0f), fill.get());
-
-        winrt::com_ptr<IDWriteTextLayout> title_l;
-        winrt::check_hresult(dwrite_->CreateTextLayout(
-            str.device_placeholder_title, static_cast<UINT32>(wcslen(str.device_placeholder_title)),
-            fmt_title_.get(), card_w - 24.0f, 22.0f, title_l.put()));
-        title_l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        winrt::com_ptr<ID2D1SolidColorBrush> fb;
-        winrt::check_hresult(dc->CreateSolidColorBrush(pal.fg, fb.put()));
-        dc->DrawTextLayout(D2D1::Point2F(12.0f, 34.0f), title_l.get(), fb.get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-
-        winrt::com_ptr<IDWriteTextLayout> desc_l;
-        winrt::check_hresult(dwrite_->CreateTextLayout(
-            str.device_placeholder_desc, static_cast<UINT32>(wcslen(str.device_placeholder_desc)),
-            fmt_sub_.get(), card_w - 24.0f, 32.0f, desc_l.put()));
-        desc_l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        winrt::com_ptr<ID2D1SolidColorBrush> sb;
-        winrt::check_hresult(dc->CreateSolidColorBrush(pal.sec, sb.put()));
-        dc->DrawTextLayout(D2D1::Point2F(12.0f, 58.0f), desc_l.get(), sb.get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-    });
-
     res_.no_media_prompt = create_surface(card_w, 96.0f, dpi_scale);
     draw_to_surface(res_.no_media_prompt, dpi_scale, [&](ID2D1DeviceContext* dc) {
         draw_text_block(dc, dwrite_.get(), fmt_sub_.get(), nullptr,
             str.no_media_prompt, card_w, 96.0f, DWRITE_TEXT_ALIGNMENT_CENTER, pal.sec, false, true);
     });
+
+    auto draw_speaker = [&](bool muted) {
+        auto s = create_surface(34.0f, 34.0f, dpi_scale);
+        draw_to_surface(s, dpi_scale, [&](ID2D1DeviceContext* dc) {
+            winrt::com_ptr<ID2D1SolidColorBrush> br;
+            winrt::check_hresult(dc->CreateSolidColorBrush(muted ? to_d2d(core::WARNING_AMBER, 1.0f) : pal.fg, br.put()));
+            winrt::com_ptr<ID2D1Factory> f;
+            dc->GetFactory(f.put());
+            winrt::com_ptr<ID2D1PathGeometry> body;
+            winrt::check_hresult(f->CreatePathGeometry(body.put()));
+            winrt::com_ptr<ID2D1GeometrySink> sink;
+            winrt::check_hresult(body->Open(sink.put()));
+            sink->BeginFigure(D2D1::Point2F(9.0f, 14.0f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1::Point2F(13.2f, 14.0f));
+            sink->AddLine(D2D1::Point2F(18.5f, 9.5f));
+            sink->AddLine(D2D1::Point2F(18.5f, 24.5f));
+            sink->AddLine(D2D1::Point2F(13.2f, 20.0f));
+            sink->AddLine(D2D1::Point2F(9.0f, 20.0f));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            winrt::check_hresult(sink->Close());
+            dc->FillGeometry(body.get(), br.get());
+            if (muted) {
+                dc->DrawLine(D2D1::Point2F(21.0f, 13.5f), D2D1::Point2F(26.5f, 20.5f), br.get(), 1.8f);
+                dc->DrawLine(D2D1::Point2F(26.5f, 13.5f), D2D1::Point2F(21.0f, 20.5f), br.get(), 1.8f);
+            } else {
+                winrt::com_ptr<ID2D1PathGeometry> arc;
+                winrt::check_hresult(f->CreatePathGeometry(arc.put()));
+                winrt::com_ptr<ID2D1GeometrySink> as;
+                winrt::check_hresult(arc->Open(as.put()));
+                as->BeginFigure(D2D1::Point2F(21.2f, 13.2f), D2D1_FIGURE_BEGIN_HOLLOW);
+                as->AddArc(D2D1::ArcSegment(D2D1::Point2F(21.2f, 20.8f), D2D1::SizeF(5.5f, 5.5f), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+                as->EndFigure(D2D1_FIGURE_END_OPEN);
+                winrt::check_hresult(as->Close());
+                dc->DrawGeometry(arc.get(), br.get(), 1.7f);
+            }
+        });
+        return s;
+    };
+    res_.device_mute_icon = draw_speaker(false);
+    res_.device_muted_icon = draw_speaker(true);
 }
 
-void D2DSurfaceFactory::update_idle_clock(uint8_t hour, uint8_t minute, float dpi_scale, bool high_contrast) {
-    const auto pal = resolve_theme_palette(high_contrast);
+void D2DSurfaceFactory::update_idle_status(const core::AppState& state, float dpi_scale) {
+    const auto pal = resolve_theme_palette(state.high_contrast);
     if (!res_.idle_clock) {
-        res_.idle_clock = create_surface(96.0f, 28.0f, dpi_scale);
+        res_.idle_clock = create_surface(104.0f, 28.0f, dpi_scale);
+    }
+    if (state.config.show_mascot) {
+        // Draw once into the existing status surface. No idle frame loop or clock timer.
+        draw_to_surface(res_.idle_clock, dpi_scale, [&](ID2D1DeviceContext* dc) {
+            const D2D1_GRADIENT_STOP colors[] = {
+                {0.0f, state.high_contrast ? pal.fg : to_d2d(core::LAGUNA_CYAN)},
+                {1.0f, state.high_contrast ? pal.fg : to_d2d(core::LAGUNA_BLUE)},
+            };
+            winrt::com_ptr<ID2D1GradientStopCollection> stops;
+            winrt::check_hresult(dc->CreateGradientStopCollection(colors, 2, stops.put()));
+            winrt::com_ptr<ID2D1LinearGradientBrush> eyes;
+            winrt::check_hresult(dc->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(50, 9), D2D1::Point2F(54, 19)),
+                stops.get(), eyes.put()));
+            const float scale = core::scale_factor(state.config.scale);
+            for (float offset : {-6.0f, 6.0f}) {
+                const float x = 52.0f + offset * scale;
+                const float r = 2.5f * scale;
+                const float h = 5.25f * scale;
+                dc->FillRoundedRectangle(D2D1::RoundedRect(
+                    D2D1::RectF(x - r, 14.0f - h, x + r, 14.0f + h), r, r), eyes.get());
+            }
+        });
+        return;
+    }
+    std::wstring label = !state.clock_text.empty()
+        ? state.clock_text
+        : format_hhmm(state.clock_hour, state.clock_minute);
+    if (state.config.show_battery && state.device.has_battery) {
+        label += L" · " + std::to_wstring(state.device.battery_pct) + L"%";
     }
     draw_to_surface(res_.idle_clock, dpi_scale, [&](ID2D1DeviceContext* dc) {
         draw_text_block(
-            dc, dwrite_.get(), fmt_idle_clock_.get(), nullptr,
-            format_hhmm(hour, minute), 96.0f, 28.0f,
+            dc, dwrite_.get(), fmt_idle_clock_.get(), ellipsis_.get(),
+            label, 104.0f, 28.0f,
             DWRITE_TEXT_ALIGNMENT_CENTER, pal.fg, true);
     });
 }
 
 void D2DSurfaceFactory::rebuild_media_surfaces(const core::AppState& state, float dpi_scale) {
     if (!state.media.has_value()) {
+        res_.session_pill = nullptr;
         return;
     }
     const auto& track = *state.media;
@@ -477,6 +521,32 @@ void D2DSurfaceFactory::rebuild_media_surfaces(const core::AppState& state, floa
     const float cover_dip = 48.0f * core::scale_factor(state.config.scale);
     res_.cover_art = create_surface(cover_dip, cover_dip, dpi_scale);
     draw_to_surface(res_.cover_art, dpi_scale, [&](ID2D1DeviceContext* dc) {
+        if (!track.cover_bgra.empty() && track.cover_w > 0 && track.cover_h > 0) {
+            D2D1_BITMAP_PROPERTIES props{};
+            props.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+            props.dpiX = 96.0f;
+            props.dpiY = 96.0f;
+            winrt::com_ptr<ID2D1Bitmap> bmp;
+            if (SUCCEEDED(dc->CreateBitmap(
+                    D2D1::SizeU(static_cast<UINT32>(track.cover_w), static_cast<UINT32>(track.cover_h)),
+                    track.cover_bgra.data(),
+                    static_cast<UINT32>(track.cover_w * 4),
+                    &props,
+                    bmp.put())) && bmp) {
+                const float sw = static_cast<float>(track.cover_w);
+                const float sh = static_cast<float>(track.cover_h);
+                const float side = std::min(sw, sh);
+                const float sx = (sw - side) * 0.5f;
+                const float sy = (sh - side) * 0.5f;
+                dc->DrawBitmap(
+                    bmp.get(),
+                    D2D1::RectF(0.0f, 0.0f, cover_dip, cover_dip),
+                    1.0f,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    D2D1::RectF(sx, sy, sx + side, sy + side));
+                return;
+            }
+        }
         draw_procedural_cover(dc, cover_dip, track.cover_seed, track.accent);
     });
 
@@ -498,6 +568,22 @@ void D2DSurfaceFactory::rebuild_media_surfaces(const core::AppState& state, floa
         draw_text_block(dc, dwrite_.get(), fmt_sub_.get(), ellipsis_.get(),
             track.artist, artist_w, 18.0f, DWRITE_TEXT_ALIGNMENT_LEADING, pal.sec);
     });
+
+    if (state.sessions.size() > 1) {
+        const float sw = exp_g.session_hit.width;
+        const float sh = 20.0f;
+        res_.session_pill = create_surface(sw, sh, dpi_scale);
+        const std::wstring app = (!track.source_app.empty() ? track.source_app : L"Media") + L" \x203A";
+        draw_to_surface(res_.session_pill, dpi_scale, [&](ID2D1DeviceContext* dc) {
+            winrt::com_ptr<ID2D1SolidColorBrush> bg;
+            winrt::check_hresult(dc->CreateSolidColorBrush(pal.ctrl, bg.put()));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, sw, sh), 10.0f, 10.0f), bg.get());
+            draw_text_block(dc, dwrite_.get(), fmt_tab_.get(), ellipsis_.get(),
+                app, sw - 8.0f, sh, DWRITE_TEXT_ALIGNMENT_CENTER, pal.sec);
+        });
+    } else {
+        res_.session_pill = nullptr;
+    }
 
     // Sleek minimalist iOS Play / Pause white glyphs (hover/tap highlight pill lives on GPU compositor)
     auto draw_circle_btn = [&](bool is_pause) {
@@ -531,6 +617,126 @@ void D2DSurfaceFactory::rebuild_media_surfaces(const core::AppState& state, floa
     res_.time_elapsed = nullptr;
     res_.time_duration = nullptr;
     update_time_labels(track.position_sec, track.duration_sec, dpi_scale, state.high_contrast);
+}
+
+void D2DSurfaceFactory::rebuild_device_surfaces(const core::AppState& state, float dpi_scale) {
+    const auto pal = resolve_theme_palette(state.high_contrast);
+    const auto& str = core::ui_strings(state.config.language);
+    const auto g = core::compute_geometry(
+        state.config.shape, core::VisualState::Expanded, state.config.scale, core::WorkAreaDip{}, dpi_scale);
+    const float card_w = g.local_body.width - 40.0f;
+
+    res_.device_info = create_surface(card_w, 96.0f, dpi_scale);
+    draw_to_surface(res_.device_info, dpi_scale, [&](ID2D1DeviceContext* dc) {
+        const auto& dev = state.device;
+        std::wstring vol_pct_txt = dev.audio_available
+            ? (dev.muted ? std::wstring(str.device_muted) : (std::to_wstring(dev.volume_pct) + L"%"))
+            : std::wstring(str.device_unavailable);
+
+        winrt::com_ptr<IDWriteTextLayout> pct_l;
+        winrt::check_hresult(dwrite_->CreateTextLayout(
+            vol_pct_txt.c_str(), static_cast<UINT32>(vol_pct_txt.size()),
+            fmt_time_.get(), 72.0f, 22.0f, pct_l.put()));
+        pct_l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        pct_l->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        DWRITE_TRIMMING pct_trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        pct_l->SetTrimming(&pct_trim, ellipsis_.get());
+        winrt::com_ptr<ID2D1SolidColorBrush> fb;
+        winrt::check_hresult(dc->CreateSolidColorBrush(pal.fg, fb.put()));
+        dc->DrawTextLayout(D2D1::Point2F(card_w - 72.0f, 20.0f), pct_l.get(), fb.get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+
+        std::wstring line1 = dev.output_name.empty() ? std::wstring(str.device_volume) : dev.output_name;
+        winrt::com_ptr<IDWriteTextLayout> out_l;
+        winrt::check_hresult(dwrite_->CreateTextLayout(
+            line1.c_str(), static_cast<UINT32>(line1.size()),
+            fmt_sub_.get(), card_w - 12.0f, 20.0f, out_l.put()));
+        DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        out_l->SetTrimming(&trim, ellipsis_.get());
+        out_l->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        winrt::com_ptr<ID2D1SolidColorBrush> sb;
+        winrt::check_hresult(dc->CreateSolidColorBrush(pal.sec, sb.put()));
+        dc->DrawTextLayout(D2D1::Point2F(4.0f, 48.0f), out_l.get(), sb.get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+
+        std::wstring line2;
+        if (state.config.show_battery && dev.has_battery) {
+            line2 = std::wstring(str.device_battery) + L": " + std::to_wstring(dev.battery_pct) + L"%";
+            if (dev.charging) line2 += L" · " + std::wstring(str.device_charging);
+        }
+        if (dev.brightness_supported) {
+            if (!line2.empty()) line2 += L"   ·   ";
+            line2 += std::wstring(str.device_brightness) + L": " + std::to_wstring(dev.brightness_pct) + L"%";
+        }
+        if (!line2.empty()) {
+            winrt::com_ptr<IDWriteTextLayout> b_l;
+            winrt::check_hresult(dwrite_->CreateTextLayout(
+                line2.c_str(), static_cast<UINT32>(line2.size()),
+                fmt_sub_.get(), card_w - 8.0f, 20.0f, b_l.put()));
+            b_l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            dc->DrawTextLayout(D2D1::Point2F(4.0f, 70.0f), b_l.get(), sb.get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+        }
+    });
+}
+
+void D2DSurfaceFactory::rebuild_hud_surfaces(const core::AppState& state, float dpi_scale) {
+    const auto pal = resolve_theme_palette(state.high_contrast);
+    const auto& str = core::ui_strings(state.config.language);
+    if (!state.hud.has_value()) {
+        return;
+    }
+    const auto& hud = *state.hud;
+
+    res_.hud_icon = create_surface(24.0f, 24.0f, dpi_scale);
+    draw_to_surface(res_.hud_icon, dpi_scale, [&](ID2D1DeviceContext* dc) {
+        const D2D1_COLOR_F col = (hud.kind == core::HudKind::Mute)
+            ? to_d2d(core::WARNING_AMBER, 1.0f)
+            : pal.fg;
+        winrt::com_ptr<ID2D1SolidColorBrush> br;
+        winrt::check_hresult(dc->CreateSolidColorBrush(col, br.put()));
+        if (hud.kind == core::HudKind::Brightness) {
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(12.0f, 12.0f), 4.2f, 4.2f), br.get());
+            for (int i = 0; i < 8; ++i) {
+                const float a = static_cast<float>(i) * (3.14159265f / 4.0f);
+                dc->DrawLine(
+                    D2D1::Point2F(12.0f + 6.5f * std::cos(a), 12.0f + 6.5f * std::sin(a)),
+                    D2D1::Point2F(12.0f + 9.2f * std::cos(a), 12.0f + 9.2f * std::sin(a)),
+                    br.get(), 1.5f);
+            }
+        } else {
+            winrt::com_ptr<ID2D1Factory> f;
+            dc->GetFactory(f.put());
+            winrt::com_ptr<ID2D1PathGeometry> body;
+            winrt::check_hresult(f->CreatePathGeometry(body.put()));
+            winrt::com_ptr<ID2D1GeometrySink> sink;
+            winrt::check_hresult(body->Open(sink.put()));
+            sink->BeginFigure(D2D1::Point2F(5.0f, 9.5f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1::Point2F(8.8f, 9.5f));
+            sink->AddLine(D2D1::Point2F(13.5f, 5.5f));
+            sink->AddLine(D2D1::Point2F(13.5f, 18.5f));
+            sink->AddLine(D2D1::Point2F(8.8f, 14.5f));
+            sink->AddLine(D2D1::Point2F(5.0f, 14.5f));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            winrt::check_hresult(sink->Close());
+            dc->FillGeometry(body.get(), br.get());
+            if (hud.kind == core::HudKind::Mute) {
+                dc->DrawLine(D2D1::Point2F(16.0f, 9.0f), D2D1::Point2F(20.5f, 15.0f), br.get(), 1.6f);
+                dc->DrawLine(D2D1::Point2F(20.5f, 9.0f), D2D1::Point2F(16.0f, 15.0f), br.get(), 1.6f);
+            }
+        }
+    });
+
+    std::wstring txt;
+    if (hud.kind == core::HudKind::Mute) {
+        txt = str.hud_muted;
+    } else if (hud.kind == core::HudKind::Brightness) {
+        txt = std::to_wstring(hud.value_pct) + L"%";
+    } else {
+        txt = std::to_wstring(hud.value_pct) + L"%";
+    }
+    res_.hud_text = create_surface(46.0f, 20.0f, dpi_scale);
+    draw_to_surface(res_.hud_text, dpi_scale, [&](ID2D1DeviceContext* dc) {
+        draw_text_block(dc, dwrite_.get(), fmt_time_.get(), nullptr,
+            txt, 46.0f, 20.0f, DWRITE_TEXT_ALIGNMENT_TRAILING, pal.fg, true);
+    });
 }
 
 void D2DSurfaceFactory::update_time_labels(

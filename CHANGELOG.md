@@ -4,11 +4,25 @@ Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor ve
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
+- Unduhan EXE langsung dan ZIP portable untuk Windows x64 dengan SHA-256.
+
 - Rombak penuh ke arsitektur **100% Native Windows C++20** (`C++/WinRT` + `Windows.UI.Composition` + `Direct3D 11` / `Direct2D` / `DirectWrite` + `Win32`), menghapus seluruh crate Rust/Cargo dan pustaka eksternal.
 - GI-01, GI-11, GI-13 · Animasi pegas teredam iOS Dynamic Island berbasis `Windows.UI.Composition` (lebar mendahului tinggi, pembalikan mulus mid-flight, 5-bar pill equalizer kontinu Compact <-> Expanded, hover pills, bounce klik, scrub seekbar langsung).
 - GI-01, GI-13 · Tata letak panel Expanded minimalis (`380 × 164 DIP` Notch, `360 × 158 DIP` Capsule), tanpa border garis di tepi Notch/Capsule, tanpa efek glow, dan perbaikan layout tab `Musik` / `Waktu` / `Perangkat`.
 - GI-01, GI-11, GI-12 · Perbaikan tepi anti-alias tanpa pinggiran putih (`+1.5 DIP` padding `HRGN`), guard hover leave 40 ms + pembersihan `TrackMouseEvent` pasca-drag/klik kanan, serta konsumsi memori ~15.7–17.6 MB.
+- **M1 · Kerangka & Pengaturan:** Jendela Pengaturan native dark mode (kartu pratinjau Notch vs Capsule, pilihan monitor nyata, skala, bahasa, widget HUD, pintasan global opsional `Alt+Shift+I`, reset bawaan) + persistensi atomik `%LOCALAPPDATA%\GogoIsland\settings.json`.
+- **M2 · Musik & Perangkat Nyata:** Integrasi WinRT GSMTC (`Windows.Media.Control`) untuk sesi musik Windows asli, dekode sampul lokal + aksen adaptif, pemilih sesi, gating kemampuan transport (`can_seek` / live stream), WASAPI endpoint output (`eRender` tanpa mikrofon), status baterai/kecerahan nyata, serta HUD `1.400 ms` (`Volume`, `Bisu`, `Kecerahan`) dengan kontrol gulir `±2%` pada tab Perangkat.
 - Pembaruan workflow GitHub Actions (`ci.yml`, `prepare-version.yml`, `release.yml`, `maintenance.yml`) ke MSVC C++20 x64 serta pembaruan SHA action (`checkout v7.0.1`, `upload-artifact v7.0.2`, `download-artifact v8.0.2`).
+- **Sprint Performance & Motion Polish (`P0`–`P2`):**
+  - Instrumentasi metrik akurat (`perf_metrics.{hpp,cpp}` & `benchmark_runner.{hpp,cpp}`): memisahkan Private Working Set (`QueryWorkingSet` `Shared==0`), Private Commit (`PrivateUsage`), Total Working Set, handle/thread, GPU Engine PDH (`unavailable` bila tak ada counter), `DwmFlush` cadence, `DWM_TIMING_INFO`, probe piksel latensi input-ke-piksel & visual settle (`280–360 ms` expand / `220–290 ms` collapse, overshoot `≤ 3%`), serta `ScopedBatch::Completed`.
+  - Kalibrasi motion Apple (`Width` mendahului `Height`, pembalikan mulus mid-flight, pelepasan animasi properti tak berubah, transisi isi `140–210 ms`, tombol `90 ms` skala `96%`) & penghapusan `AnimationIterationBehavior::Forever` pada gelombang (diam saat tidak berinteraksi per `DESIGN_SYSTEM.md`).
+  - Manajemen siklus hidup & daya (`WM_WTSSESSION_CHANGE` lock/unlock, `GUID_CONSOLE_DISPLAY_STATE` display off/on, sleep/resume, `SPI_GETCLIENTAREAANIMATION` reduced motion sistem termasuk penghentian animasi mid-flight).
+  - Non-blocking UI thread: `AsyncSettingsWriter` (debounce `250 ms`, flush atomik saat keluar), pemindahan `DeviceBridge` (DDC/CI monitor, endpoint audio, volume coalesced & mute) ke worker thread terpisah.
+  - Efisiensi playback & idle: proyeksi timeline GSMTC monotonik (`LastUpdatedTime`), penghapusan timer `1s` saat Compact/Idle/Paused, aturan idle saat media dijeda (`PRD.md`), serta LRU cache maks 3 sampul RAM di `GsmtcBridge`.
+  - Pembersihan arsitektur (`gogoisland_core` C++20 murni tanpa pustaka Win32, pemisahan `settings_store` dan `benchmark_runner` dari `win_host.cpp`).
+  - Laporan hasil lengkap ada di [`docs/PERFORMANCE_POLISH.md`](docs/PERFORMANCE_POLISH.md).
 
 ## [0.0.1] - 2026-12-15
 
@@ -16,9 +30,9 @@ Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor ve
 
 - Arsitektur workspace Rust native x64 (`gogoisland-core`, `gogoisland-graphics`, `gogoisland`, `release-tool`).
 - Overlay Win32 + D3D11/DXGI + Direct2D + DirectWrite + DirectComposition tanpa WebView, tanpa Tauri, tanpa mikrofon, dan tanpa jaringan.
-- Bentuk bawaan **Notch** hitam (`#000000`) dengan bahu cekung `10 DIP` dan opsi **Capsule**, sakelar terpisah **Sembunyikan saat diam**, serta ukuran **Kecil / Standar / Besar**.
+- Bentuk bawaan **Notch** hitam (`#000000`) dengan bahu cekung yang mengikuti ukuran panel dan opsi **Capsule**, sakelar terpisah **Sembunyikan saat diam**, serta ukuran **Kecil / Standar / Besar**.
 - Region input non-persegi (`SetWindowRgn`) yang meneruskan klik pada bahu transparan dan margin ke aplikasi di belakangnya.
 - Animasi pegas teredam dengan pembalikan halus dari posisi berjalan, penghentian permintaan frame saat statis (`0` frame ekstra), dan dukungan Per-Monitor DPI V2.
 - Simulasi satu lagu lokal (`Pasang` — `Ranu`) dengan sampul lokal dan aksen adaptif terkontrol kontras, hover `Peek`, buka/tutup panel, `Escape`, dan menu tray dengan pemulihan `TaskbarCreated`.
-- Master SVG logo dua kapsul miring (`#ADBEFF` & `#006CFF`), varian monokrom bercelah diagonal, dan ICO multiresolusi (`16, 20, 24, 32, 48, 64, 128, 256` px).
+- Logo Gogo Laguna gradasi untuk aplikasi, solid untuk tray dan monokrom untuk kontras tinggi. Notch idle 120 × 19 DIP menampilkan mata Gogo. Pengaturan menyediakan pilihan jam.
 - Otomatisasi GitHub (`ci.yml`, `prepare-version.yml`, `release.yml`, `maintenance.yml`, Dependabot, template issue/PR) dengan gerbang penolakan rilis stabil v1.0.0 sebelum M4/M5 lulus.

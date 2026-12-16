@@ -1,6 +1,6 @@
 # Kebijakan Merek dan Aset Visual · GogoIsland
 
-Kode program di repositori ini dilisensikan di bawah **GNU GPL-3.0-only** ([`LICENSE`](LICENSE)), namun nama **GogoIsland**, logo dua kapsul miring (`assets/logo.svg`, `assets/logo-mono.svg`, `assets/gogoisland.ico`, `assets/gogoisland-mono.ico`), dan maskot Gogo tetap menjadi penanda identitas proyek resmi.
+Kode program di repositori ini dilisensikan di bawah **GNU GPL-3.0-only** ([`LICENSE`](LICENSE)), namun nama **GogoIsland**, logo Gogo Laguna serta seluruh varian SVG dan ICO resminya di `assets/`, dan maskot Gogo tetap menjadi penanda identitas proyek resmi.
 
 ## Aturan untuk fork dan distribusi ulang
 

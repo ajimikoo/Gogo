@@ -42,10 +42,26 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release -Package
 
-      - name: Upload temporary CI diagnostic bundle
+      - name: Upload GogoIsland.exe
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-windows-x64-portable
-          path: dist/
+          path: dist/GogoIsland.exe
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload GogoIsland-v*-windows-x64-portable.zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/GogoIsland-v*-windows-x64-portable.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload SHA256SUMS.txt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/SHA256SUMS.txt
+          archive: false
           retention-days: 7
           if-no-files-found: error
