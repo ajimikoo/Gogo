@@ -57,7 +57,12 @@ enum class HitZone {
     TabMusic,
     TabTime,
     TabDevice,
+    SessionPrev,
+    SessionNext,
     SessionCycle,
+    MusicLyric,
+    MusicVolume,
+    MusicVolumeTrack,
     Prev,
     PlayPause,
     Next,
@@ -99,17 +104,25 @@ struct OverlayGeometry {
     RectDip prev_hit{};
     RectDip play_hit{};
     RectDip next_hit{};
+    RectDip session_prev_hit{};
+    RectDip session_next_hit{};
+    RectDip lyric_hit{};
+    RectDip lyric_rect{};
+    RectDip music_vol_hit{};
+    RectDip music_vol_mute_hit{};
+    RectDip music_vol_track{};
+    RectDip music_vol_track_hit{};
     RectDip session_hit{};
     RectDip device_mute_hit{};
     RectDip device_vol_track{};
     RectDip device_vol_hit{};
 };
 
-StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelScale scale);
+StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelScale scale, bool lyrics_open = false);
 RectDip max_surface_bounds_dip(OverlayShape shape, PanelScale scale, WorkAreaDip work_area);
 RectPx dip_to_px_rect(RectDip r, float dpi_scale);
 OverlayGeometry compute_geometry(
-    OverlayShape shape, VisualState state, PanelScale scale, WorkAreaDip work_area, float dpi_scale);
+    OverlayShape shape, VisualState state, PanelScale scale, WorkAreaDip work_area, float dpi_scale, bool lyrics_open = false);
 bool point_in_rounded_rect(float px, float py, RectDip r, float radius);
 bool point_in_surface_contour(const OverlayGeometry& g, float px, float py);
 HitZone hit_test_local_dip(
@@ -117,6 +130,7 @@ HitZone hit_test_local_dip(
     float px,
     float py,
     PanelTab active_tab = PanelTab::Music,
-    bool has_multi_sessions = false);
+    bool has_multi_sessions = false,
+    bool music_volume_open = false);
 
 } // namespace gogo::core

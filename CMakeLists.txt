@@ -56,6 +56,8 @@ add_executable(GogoIsland WIN32
     src/platform/settings_store.cpp
     src/platform/gsmtc_bridge.hpp
     src/platform/gsmtc_bridge.cpp
+    src/platform/lyrics_bridge.hpp
+    src/platform/lyrics_bridge.cpp
     src/platform/device_bridge.hpp
     src/platform/device_bridge.cpp
     src/ui/d2d_surfaces.hpp
@@ -84,6 +86,7 @@ target_link_libraries(GogoIsland PRIVATE
     dwrite
     dwmapi
     pdh
+    winhttp
     wtsapi32
     shell32
     user32

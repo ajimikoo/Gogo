@@ -413,6 +413,40 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
     snap_now("film_expand_300ms");
     capture("cpp_notch_expanded_lightbg");
 
+    // Multi-session < > arrows + Lyrics ON + Inline Music Volume row
+    {
+        core::MediaTrack sim = ctrl.sm.state().playlist[0];
+        sim.playing = true;
+        std::vector<core::MediaSessionInfo> two_sessions = {
+            {L"spotify.exe", L"Spotify", sim.title, sim.artist, true},
+            {L"youtube.exe", L"YouTube", L"Video", L"Creator", false},
+        };
+        ctrl.dispatch(core::AppEvent{
+            .type = core::EventType::RealMediaUpdated,
+            .real_media = sim,
+            .real_sessions = two_sessions,
+        });
+        capture("cpp_notch_music_multisession");
+
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleLyricsClicked});
+        capture("cpp_notch_music_lyrics");
+
+        core::DeviceStatus mdev = ctrl.sm.state().device;
+        mdev.audio_available = true;
+        mdev.volume_pct = 72;
+        mdev.muted = false;
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::RealDeviceUpdated, .device = mdev});
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleMusicVolumeClicked});
+        capture("cpp_notch_music_volume");
+
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleLyricsClicked});
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleMusicVolumeClicked});
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::RealMediaUpdated});
+        if (!ctrl.sm.state().media.has_value()) {
+            ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleSimulatedMedia});
+        }
+    }
+
     // Half-cycle reversal capture (collapse -> reverse mid-flight at 110ms)
     ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
     Sleep(110);

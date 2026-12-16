@@ -44,11 +44,57 @@ void StateMachine::sync_projected_position(uint64_t now_ms) {
     } else {
         state_.media->position_sec = projected;
     }
+    if (state_.config.lyrics_enabled && !state_.lyrics.lines.empty()) {
+        const uint64_t pos_ms = state_.media->simulated
+            ? static_cast<uint64_t>(state_.media->position_sec) * 1000ULL
+            : project_position_ms(*state_.media, now_ms);
+        state_.active_lyric_idx = active_lyric_index(state_.lyrics, pos_ms);
+    }
+}
+
+std::wstring StateMachine::current_track_key() const {
+    if (!state_.media.has_value()) {
+        return {};
+    }
+    return state_.media->session_id + L"|" + state_.media->title + L"|" + state_.media->artist;
+}
+
+void StateMachine::refresh_lyrics_for_track(AppEffects& effects, uint64_t now_ms) {
+    if (!state_.config.lyrics_enabled || !state_.media.has_value()) {
+        state_.lyrics = LyricsState{};
+        state_.active_lyric_idx = -1;
+        effects.lyrics_changed = true;
+        return;
+    }
+    const std::wstring key = current_track_key();
+    if (state_.media->simulated) {
+        state_.lyrics.status = LyricsStatus::Simulated;
+        state_.lyrics.track_key = key;
+        state_.lyrics.lines = simulated_lyrics_for(state_.media->title);
+        const uint64_t pos_ms = static_cast<uint64_t>(state_.media->position_sec) * 1000ULL;
+        state_.active_lyric_idx = active_lyric_index(state_.lyrics, pos_ms);
+        effects.lyrics_changed = true;
+        return;
+    }
+    if (state_.lyrics.track_key != key || state_.lyrics.status == LyricsStatus::Disabled) {
+        state_.lyrics.status = LyricsStatus::Loading;
+        state_.lyrics.track_key = key;
+        state_.lyrics.lines.clear();
+        state_.active_lyric_idx = -1;
+        effects.lyrics_changed = true;
+        effects.request_lyrics_fetch = true;
+    } else {
+        sync_projected_position(now_ms);
+        effects.lyrics_changed = true;
+    }
 }
 
 void StateMachine::sync_visual_and_effects(VisualState prev, AppEffects& effects, uint64_t) {
     const VisualState next = resolve_visual_state();
     state_.visual_state = next;
+    if (next != VisualState::Expanded) {
+        state_.music_volume_open = false;
+    }
     if (prev != next) {
         effects.visual_changed = true;
     }
@@ -164,11 +210,15 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             state_.config = AppConfig{};
             state_.config.language = cur_lang;
             state_.hud.reset();
+            state_.music_volume_open = false;
+            state_.lyrics = LyricsState{};
+            state_.active_lyric_idx = -1;
             fx.visual_changed = true;
             fx.theme_changed = true;
             fx.monitor_changed = true;
             fx.hotkey_changed = true;
             fx.device_changed = true;
+            fx.lyrics_changed = true;
             fx.immediate = true;
             fx.sync_tray = true;
             fx.save_config = true;
@@ -327,6 +377,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 const bool was_pinned = state_.panel_pinned;
                 state_.panel_open = false;
                 state_.panel_pinned = false;
+                state_.music_volume_open = false;
                 fx.restore_previous_focus = was_pinned;
             }
             break;
@@ -336,12 +387,14 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             if (state_.panel_open) {
                 state_.panel_open = false;
                 state_.panel_pinned = false;
+                state_.music_volume_open = false;
             }
             break;
 
         case EventType::SelectTab:
             if (state_.active_tab != ev.tab) {
                 state_.active_tab = ev.tab;
+                state_.music_volume_open = false;
                 if (ev.tab == PanelTab::Music) {
                     sync_projected_position(now_ms);
                 }
@@ -349,6 +402,8 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             }
             break;
 
+        case EventType::SessionPrevClicked:
+        case EventType::SessionNextClicked:
         case EventType::CycleMediaSession:
             if (state_.sessions.size() > 1) {
                 size_t cur_idx = 0;
@@ -359,9 +414,52 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                         break;
                     }
                 }
-                const size_t next_idx = (cur_idx + 1) % state_.sessions.size();
+                const size_t n = state_.sessions.size();
+                const size_t next_idx = (ev.type == EventType::SessionPrevClicked)
+                    ? ((cur_idx + n - 1) % n)
+                    : ((cur_idx + 1) % n);
                 state_.selected_session_id = state_.sessions[next_idx].id;
                 fx.track_changed = true;
+            }
+            break;
+
+        case EventType::ToggleLyricsClicked:
+            state_.config.lyrics_enabled = !state_.config.lyrics_enabled;
+            fx.save_config = true;
+            fx.lyrics_changed = true;
+            if (state_.visual_state == VisualState::Expanded && state_.active_tab == PanelTab::Music) {
+                fx.visual_changed = true;
+            }
+            refresh_lyrics_for_track(fx, now_ms);
+            break;
+
+        case EventType::ToggleMusicVolumeClicked:
+            state_.music_volume_open = !state_.music_volume_open;
+            fx.device_changed = true;
+            break;
+
+        case EventType::LyricsUpdated:
+            if (state_.config.lyrics_enabled && ev.lyrics.track_key == current_track_key()) {
+                state_.lyrics = ev.lyrics;
+                if (state_.media.has_value()) {
+                    const uint64_t pos_ms = project_position_ms(*state_.media, now_ms);
+                    state_.active_lyric_idx = active_lyric_index(state_.lyrics, pos_ms);
+                }
+                fx.lyrics_changed = true;
+            }
+            break;
+
+        case EventType::LyricTick:
+            if (state_.media.has_value() && state_.media->playing) {
+                const uint32_t prev_sec = state_.media->position_sec;
+                const int prev_idx = state_.active_lyric_idx;
+                sync_projected_position(now_ms);
+                if (state_.media->position_sec != prev_sec) {
+                    fx.playback_ticked = true;
+                }
+                if (state_.active_lyric_idx != prev_idx) {
+                    fx.lyrics_changed = true;
+                }
             }
             break;
 
@@ -369,11 +467,12 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             state_.sessions = ev.real_sessions;
             if (ev.real_media.has_value()) {
                 const bool prev_real = state_.media.has_value();
-                const bool same_track = prev_real &&
+                const bool meta_same = prev_real &&
                     !state_.media->simulated &&
                     state_.media->session_id == ev.real_media->session_id &&
                     state_.media->title == ev.real_media->title &&
-                    state_.media->artist == ev.real_media->artist &&
+                    state_.media->artist == ev.real_media->artist;
+                const bool same_track = meta_same &&
                     state_.media->cover_hash == ev.real_media->cover_hash &&
                     state_.media->cover_bgra.size() == ev.real_media->cover_bgra.size() &&
                     state_.media->accent == ev.real_media->accent;
@@ -388,12 +487,18 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                     fx.playback_ticked = true;
                 } else {
                     fx.track_changed = true;
+                    if (!meta_same && state_.config.lyrics_enabled) {
+                        refresh_lyrics_for_track(fx, now_ms);
+                    }
                 }
                 fx.sync_tray = true;
             } else if (state_.media.has_value() && !state_.media->simulated) {
                 state_.media.reset();
                 state_.selected_session_id.reset();
+                state_.lyrics = LyricsState{};
+                state_.active_lyric_idx = -1;
                 fx.track_changed = true;
+                fx.lyrics_changed = true;
                 fx.sync_tray = true;
             }
             break;
@@ -495,6 +600,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                     state_.media->anchor_position_sec = state_.media->position_sec;
                     state_.media->anchor_mono_ms = now_ms;
                     fx.track_changed = true;
+                    refresh_lyrics_for_track(fx, now_ms);
                 } else if (!state_.media->simulated && state_.media->can_prev) {
                     fx.remote_cmd = AppEffects::RemoteCmd::Prev;
                     fx.remote_session_id = state_.media->session_id;
@@ -512,6 +618,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                     state_.media->anchor_position_sec = state_.media->position_sec;
                     state_.media->anchor_mono_ms = now_ms;
                     fx.track_changed = true;
+                    refresh_lyrics_for_track(fx, now_ms);
                 } else if (!state_.media->simulated && state_.media->can_next) {
                     fx.remote_cmd = AppEffects::RemoteCmd::Next;
                     fx.remote_session_id = state_.media->session_id;
@@ -526,7 +633,9 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 state_.media->position_sec = target;
                 state_.media->anchor_position_sec = target;
                 state_.media->anchor_mono_ms = now_ms;
+                sync_projected_position(now_ms);
                 fx.playback_ticked = true;
+                fx.lyrics_changed = state_.config.lyrics_enabled;
                 if (!state_.media->simulated) {
                     fx.remote_cmd = AppEffects::RemoteCmd::SeekSec;
                     fx.remote_session_id = state_.media->session_id;
@@ -545,12 +654,16 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             }
             fx.track_changed = true;
             fx.sync_tray = true;
+            refresh_lyrics_for_track(fx, now_ms);
             break;
 
         case EventType::ClearMedia:
             if (state_.media.has_value()) {
                 state_.media.reset();
+                state_.lyrics = LyricsState{};
+                state_.active_lyric_idx = -1;
                 fx.track_changed = true;
+                fx.lyrics_changed = true;
                 fx.sync_tray = true;
             }
             break;
@@ -558,9 +671,13 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
         case EventType::PlaybackTick1s:
             if (state_.media.has_value() && state_.media->playing && state_.media->duration_sec > 0) {
                 const uint32_t prev_sec = state_.media->position_sec;
+                const int prev_idx = state_.active_lyric_idx;
                 sync_projected_position(now_ms);
                 if (state_.media->position_sec != prev_sec) {
                     fx.playback_ticked = true;
+                }
+                if (state_.active_lyric_idx != prev_idx) {
+                    fx.lyrics_changed = true;
                 }
             }
             break;

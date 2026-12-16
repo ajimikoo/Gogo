@@ -191,8 +191,21 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
 
     title_expanded_ = compositor_.CreateSpriteVisual();
     artist_visual_ = compositor_.CreateSpriteVisual();
+    lyric_line_visual_ = compositor_.CreateSpriteVisual();
+    lyric_line_visual_.Opacity(0.0f);
+    session_prev_visual_ = compositor_.CreateSpriteVisual();
+    session_prev_visual_.Size({24.0f, 24.0f});
+    session_prev_visual_.CenterPoint({12.0f, 12.0f, 0.0f});
+    session_prev_visual_.Opacity(0.0f);
+    session_next_visual_ = compositor_.CreateSpriteVisual();
+    session_next_visual_.Size({24.0f, 24.0f});
+    session_next_visual_.CenterPoint({12.0f, 12.0f, 0.0f});
+    session_next_visual_.Opacity(0.0f);
     meta_layer_.Children().InsertAtTop(title_expanded_);
     meta_layer_.Children().InsertAtTop(artist_visual_);
+    meta_layer_.Children().InsertAtTop(lyric_line_visual_);
+    meta_layer_.Children().InsertAtTop(session_prev_visual_);
+    meta_layer_.Children().InsertAtTop(session_next_visual_);
 
     controls_layer_ = compositor_.CreateContainerVisual();
     controls_layer_.Opacity(0.0f);
@@ -248,24 +261,51 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     prev_hover_bg_ = make_hover_pill(34.0f);
     play_hover_bg_ = make_hover_pill(36.0f);
     next_hover_bg_ = make_hover_pill(34.0f);
+    lyric_hover_bg_ = make_hover_pill(34.0f);
+    music_vol_hover_bg_ = make_hover_pill(34.0f);
 
     prev_visual_ = compositor_.CreateSpriteVisual();
     play_visual_ = compositor_.CreateSpriteVisual();
     next_visual_ = compositor_.CreateSpriteVisual();
-    session_pill_ = compositor_.CreateSpriteVisual();
-    session_pill_.Opacity(0.0f);
+    lyric_btn_visual_ = compositor_.CreateSpriteVisual();
+    lyric_btn_visual_.Size({34.0f, 34.0f});
+    lyric_btn_visual_.CenterPoint({17.0f, 17.0f, 0.0f});
+    music_vol_btn_visual_ = compositor_.CreateSpriteVisual();
+    music_vol_btn_visual_.Size({34.0f, 34.0f});
+    music_vol_btn_visual_.CenterPoint({17.0f, 17.0f, 0.0f});
+
+    music_vol_row_ = compositor_.CreateContainerVisual();
+    music_vol_row_.Opacity(0.0f);
+    music_vol_mute_btn_ = compositor_.CreateSpriteVisual();
+    music_vol_mute_btn_.Size({32.0f, 32.0f});
+    music_vol_mute_btn_.CenterPoint({16.0f, 16.0f, 0.0f});
+    music_vol_track_ = compositor_.CreateSpriteVisual();
+    music_vol_clip_ = compositor_.CreateRoundedRectangleGeometry();
+    music_vol_track_.Clip(compositor_.CreateGeometricClip(music_vol_clip_));
+    music_vol_fill_ = compositor_.CreateSpriteVisual();
+    music_vol_fill_.CenterPoint({0.0f, 0.0f, 0.0f});
+    music_vol_track_.Children().InsertAtTop(music_vol_fill_);
+    music_vol_pct_visual_ = compositor_.CreateSpriteVisual();
+    music_vol_pct_visual_.Size({42.0f, 16.0f});
+    music_vol_row_.Children().InsertAtTop(music_vol_mute_btn_);
+    music_vol_row_.Children().InsertAtTop(music_vol_track_);
+    music_vol_row_.Children().InsertAtTop(music_vol_pct_visual_);
 
     controls_layer_.Children().InsertAtTop(seek_track_);
     controls_layer_.Children().InsertAtTop(seek_thumb_);
     controls_layer_.Children().InsertAtTop(time_elapsed_);
     controls_layer_.Children().InsertAtTop(time_duration_);
+    controls_layer_.Children().InsertAtTop(music_vol_row_);
+    controls_layer_.Children().InsertAtTop(lyric_hover_bg_);
     controls_layer_.Children().InsertAtTop(prev_hover_bg_);
     controls_layer_.Children().InsertAtTop(play_hover_bg_);
     controls_layer_.Children().InsertAtTop(next_hover_bg_);
+    controls_layer_.Children().InsertAtTop(music_vol_hover_bg_);
+    controls_layer_.Children().InsertAtTop(lyric_btn_visual_);
     controls_layer_.Children().InsertAtTop(prev_visual_);
     controls_layer_.Children().InsertAtTop(play_visual_);
     controls_layer_.Children().InsertAtTop(next_visual_);
-    controls_layer_.Children().InsertAtTop(session_pill_);
+    controls_layer_.Children().InsertAtTop(music_vol_btn_visual_);
 
     no_media_prompt_ = compositor_.CreateSpriteVisual();
     no_media_prompt_.Opacity(0.0f);
@@ -357,9 +397,12 @@ void IslandCompositor::sync_static_chrome_brushes(const core::AppState& state) {
     idle_clock_.Brush(compositor_.CreateSurfaceBrush(r.idle_clock));
     prev_visual_.Brush(compositor_.CreateSurfaceBrush(r.prev_icon));
     next_visual_.Brush(compositor_.CreateSurfaceBrush(r.next_icon));
+    if (r.session_prev_icon) session_prev_visual_.Brush(compositor_.CreateSurfaceBrush(r.session_prev_icon));
+    if (r.session_next_icon) session_next_visual_.Brush(compositor_.CreateSurfaceBrush(r.session_next_icon));
     seek_track_.Brush(compositor_.CreateColorBrush(Color{38, 255, 255, 255}));
     hud_bar_track_.Brush(compositor_.CreateColorBrush(Color{42, 255, 255, 255}));
     device_vol_track_.Brush(compositor_.CreateColorBrush(Color{42, 255, 255, 255}));
+    music_vol_track_.Brush(compositor_.CreateColorBrush(Color{42, 255, 255, 255}));
     no_media_prompt_.Brush(compositor_.CreateSurfaceBrush(r.no_media_prompt));
     placeholder_time_.Brush(compositor_.CreateSurfaceBrush(r.placeholder_time));
 }
@@ -569,10 +612,12 @@ void IslandCompositor::sync_tab_visuals(
 void IslandCompositor::sync_device_and_hud_brushes(
     const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area) {
     const auto& r = surfaces_->resources();
+    const bool lyrics_open = state.config.lyrics_enabled && state.media.has_value();
     const auto exp_g = core::compute_geometry(
-        state.config.shape, core::VisualState::Expanded, state.config.scale, work_area, dpi_scale);
+        state.config.shape, core::VisualState::Expanded, state.config.scale, work_area, dpi_scale, lyrics_open);
     const auto hud_g = core::compute_geometry(
         state.config.shape, core::VisualState::Hud, state.config.scale, work_area, dpi_scale);
+    const float f = core::scale_factor(state.config.scale);
     const float card_x = exp_g.local_body.x + 20.0f;
     const float card_y = exp_g.tab_music.bottom() + 6.0f;
     const float card_w = exp_g.local_body.width - 40.0f;
@@ -585,8 +630,10 @@ void IslandCompositor::sync_device_and_hud_brushes(
     const float mute_y = exp_g.device_mute_hit.y - card_y;
     device_mute_btn_.Offset({mute_x, mute_y, 0.0f});
     if (r.device_mute_icon && r.device_muted_icon) {
-        device_mute_btn_.Brush(compositor_.CreateSurfaceBrush(
-            state.device.muted ? r.device_muted_icon : r.device_mute_icon));
+        auto spk = compositor_.CreateSurfaceBrush(state.device.muted ? r.device_muted_icon : r.device_mute_icon);
+        device_mute_btn_.Brush(spk);
+        music_vol_btn_visual_.Brush(spk);
+        music_vol_mute_btn_.Brush(spk);
     }
 
     const float tr_x = exp_g.device_vol_track.x - card_x;
@@ -598,13 +645,45 @@ void IslandCompositor::sync_device_and_hud_brushes(
     device_vol_clip_.Size({tr_w, tr_h});
     device_vol_clip_.CornerRadius({tr_h * 0.5f, tr_h * 0.5f});
     device_vol_fill_.Size({tr_w, tr_h});
-    device_vol_fill_.Brush(compositor_.CreateColorBrush(
-        state.device.muted ? make_color(core::WARNING_AMBER) : make_color(core::FALLBACK_ACCENT)));
+    auto vol_fill_brush = compositor_.CreateColorBrush(
+        state.device.muted ? make_color(core::WARNING_AMBER) : make_color(core::FALLBACK_ACCENT));
+    device_vol_fill_.Brush(vol_fill_brush);
     const float vol_ratio = state.device.audio_available
         ? std::clamp(static_cast<float>(state.device.volume_pct) / 100.0f, 0.0f, 1.0f)
         : 0.0f;
     device_vol_fill_.Scale({vol_ratio, 1.0f, 1.0f});
     device_vol_track_.Opacity(state.device.audio_available ? 1.0f : 0.25f);
+
+    // Inline Volume Slider row in Music Expanded (swaps cleanly with Seekbar row)
+    music_vol_mute_btn_.Offset({exp_g.music_vol_mute_hit.x, exp_g.music_vol_mute_hit.y, 0.0f});
+    const float mvw = exp_g.music_vol_track.width;
+    const float mvh = exp_g.music_vol_track.height;
+    music_vol_track_.Size({mvw, mvh});
+    music_vol_track_.Offset({exp_g.music_vol_track.x, exp_g.music_vol_track.y, 0.0f});
+    music_vol_clip_.Size({mvw, mvh});
+    music_vol_clip_.CornerRadius({mvh * 0.5f, mvh * 0.5f});
+    music_vol_fill_.Size({mvw, mvh});
+    music_vol_fill_.Brush(vol_fill_brush);
+    music_vol_fill_.Scale({vol_ratio, 1.0f, 1.0f});
+    music_vol_track_.Opacity(state.device.audio_available ? 1.0f : 0.25f);
+    music_vol_pct_visual_.Offset({
+        std::round((exp_g.music_vol_track.right() + 8.0f * f) * dpi_scale) / dpi_scale,
+        std::round((exp_g.music_vol_track.center_y() - 8.0f) * dpi_scale) / dpi_scale,
+        0.0f});
+    if (r.music_vol_pct) {
+        music_vol_pct_visual_.Brush(compositor_.CreateSurfaceBrush(r.music_vol_pct));
+    }
+
+    const bool seek_avail = state.media.has_value() && state.media->can_seek && state.media->duration_sec > 0;
+    const bool show_vol_row = state.music_volume_open;
+    music_vol_row_.Opacity(show_vol_row ? 1.0f : 0.0f);
+    const float seek_vis = (!show_vol_row && seek_avail) ? 1.0f : 0.0f;
+    seek_track_.Opacity(seek_vis);
+    time_elapsed_.Opacity(seek_vis);
+    time_duration_.Opacity(seek_vis);
+    if (show_vol_row) {
+        seek_thumb_.Opacity(0.0f);
+    }
 
     // Compact HUD layout inside Hud bounds
     hud_group_.Size({hud_g.local_body.width, hud_g.local_body.height});
@@ -641,8 +720,9 @@ void IslandCompositor::sync_media_brushes_and_positions(
     const auto& r = surfaces_->resources();
     const auto compact_g = core::compute_geometry(
         state.config.shape, core::VisualState::CompactMusic, state.config.scale, work_area, dpi_scale);
+    const bool lyrics_open = state.config.lyrics_enabled && state.media.has_value();
     const auto exp_g = core::compute_geometry(
-        state.config.shape, core::VisualState::Expanded, state.config.scale, work_area, dpi_scale);
+        state.config.shape, core::VisualState::Expanded, state.config.scale, work_area, dpi_scale, lyrics_open);
     const float f = core::scale_factor(state.config.scale);
 
     cover_visual_.Brush(compositor_.CreateSurfaceBrush(r.cover_art));
@@ -651,6 +731,11 @@ void IslandCompositor::sync_media_brushes_and_positions(
     artist_visual_.Brush(compositor_.CreateSurfaceBrush(r.artist_line));
     time_elapsed_.Brush(compositor_.CreateSurfaceBrush(r.time_elapsed));
     time_duration_.Brush(compositor_.CreateSurfaceBrush(r.time_duration));
+    if (r.lyric_line) lyric_line_visual_.Brush(compositor_.CreateSurfaceBrush(r.lyric_line));
+    if (r.lyric_icon_on && r.lyric_icon_off) {
+        lyric_btn_visual_.Brush(compositor_.CreateSurfaceBrush(
+            state.config.lyrics_enabled ? r.lyric_icon_on : r.lyric_icon_off));
+    }
 
     auto accent_brush = compositor_.CreateColorBrush(make_color(track.accent));
     seek_fill_.Brush(accent_brush);
@@ -693,6 +778,20 @@ void IslandCompositor::sync_media_brushes_and_positions(
     time_duration_.Size({snap_size_dip(42.0f), snap_size_dip(16.0f)});
     time_duration_.Offset({snap_pos_dip(exp_g.seek_track.right() + 6.0f * f), snap_pos_dip(exp_g.seek_track.center_y() - 8.0f), 0.0f});
 
+    lyric_line_visual_.Size({snap_size_dip(exp_g.lyric_rect.width), snap_size_dip(exp_g.lyric_rect.height)});
+    lyric_line_visual_.Offset({snap_pos_dip(exp_g.lyric_rect.x), snap_pos_dip(exp_g.lyric_rect.y), 0.0f});
+    lyric_line_visual_.Opacity(lyrics_open ? 1.0f : 0.0f);
+
+    lyric_hover_bg_.Offset({exp_g.lyric_hit.x, exp_g.lyric_hit.y, 0.0f});
+    lyric_btn_visual_.Size({exp_g.lyric_hit.width, exp_g.lyric_hit.height});
+    lyric_btn_visual_.Offset({exp_g.lyric_hit.x, exp_g.lyric_hit.y, 0.0f});
+    lyric_btn_visual_.CenterPoint({exp_g.lyric_hit.width * 0.5f, exp_g.lyric_hit.height * 0.5f, 0.0f});
+
+    music_vol_hover_bg_.Offset({exp_g.music_vol_hit.x, exp_g.music_vol_hit.y, 0.0f});
+    music_vol_btn_visual_.Size({exp_g.music_vol_hit.width, exp_g.music_vol_hit.height});
+    music_vol_btn_visual_.Offset({exp_g.music_vol_hit.x, exp_g.music_vol_hit.y, 0.0f});
+    music_vol_btn_visual_.CenterPoint({exp_g.music_vol_hit.width * 0.5f, exp_g.music_vol_hit.height * 0.5f, 0.0f});
+
     prev_hover_bg_.Offset({exp_g.prev_hit.x, exp_g.prev_hit.y, 0.0f});
     play_hover_bg_.Offset({exp_g.play_hit.x, exp_g.play_hit.y, 0.0f});
     next_hover_bg_.Offset({exp_g.next_hit.x, exp_g.next_hit.y, 0.0f});
@@ -713,19 +812,16 @@ void IslandCompositor::sync_media_brushes_and_positions(
     prev_visual_.Opacity(track.can_prev ? 1.0f : 0.28f);
     play_visual_.Opacity(track.can_play_pause ? 1.0f : 0.28f);
     next_visual_.Opacity(track.can_next ? 1.0f : 0.28f);
-    const float seek_vis = (track.can_seek && track.duration_sec > 0) ? 1.0f : 0.0f;
+    const float seek_vis = (!state.music_volume_open && track.can_seek && track.duration_sec > 0) ? 1.0f : 0.0f;
     seek_track_.Opacity(seek_vis);
     time_elapsed_.Opacity(seek_vis);
     time_duration_.Opacity(seek_vis);
 
-    if (r.session_pill && state.sessions.size() > 1) {
-        session_pill_.Size({exp_g.session_hit.width, 20.0f});
-        session_pill_.Offset({exp_g.session_hit.x, exp_g.session_hit.y + 6.0f, 0.0f});
-        session_pill_.Brush(compositor_.CreateSurfaceBrush(r.session_pill));
-        session_pill_.Opacity(1.0f);
-    } else {
-        session_pill_.Opacity(0.0f);
-    }
+    const bool multi_sess = (state.sessions.size() > 1);
+    session_prev_visual_.Offset({exp_g.session_prev_hit.x + 4.0f * f, exp_g.session_prev_hit.y + 4.0f * f, 0.0f});
+    session_next_visual_.Offset({exp_g.session_next_hit.x + 4.0f * f, exp_g.session_next_hit.y + 4.0f * f, 0.0f});
+    session_prev_visual_.Opacity(multi_sess ? 1.0f : 0.0f);
+    session_next_visual_.Opacity(multi_sess ? 1.0f : 0.0f);
 }
 
 void IslandCompositor::sync_playback_progress(
@@ -822,6 +918,8 @@ uint64_t IslandCompositor::ApplyState(
         surfaces_->rebuild_device_surfaces(state, dpi_scale);
         surfaces_->rebuild_hud_surfaces(state, dpi_scale);
         surfaces_->update_idle_status(state, dpi_scale);
+        surfaces_->update_lyric_surface(state, dpi_scale);
+        surfaces_->update_music_volume_label(state, dpi_scale);
         sync_static_chrome_brushes(state);
         sync_media_brushes_and_positions(state, dpi_scale, work_area);
         sync_device_and_hud_brushes(state, dpi_scale, work_area);
@@ -829,12 +927,16 @@ uint64_t IslandCompositor::ApplyState(
         if (effects.clock_changed) {
             surfaces_->update_idle_status(state, dpi_scale);
         }
-        if (effects.track_changed) {
-            surfaces_->rebuild_media_surfaces(state, dpi_scale);
+        if (effects.track_changed || effects.lyrics_changed) {
+            if (effects.track_changed) surfaces_->rebuild_media_surfaces(state, dpi_scale);
+            surfaces_->update_lyric_surface(state, dpi_scale);
             sync_media_brushes_and_positions(state, dpi_scale, work_area);
         }
         if (effects.device_changed || effects.hud_changed) {
-            if (effects.device_changed) surfaces_->rebuild_device_surfaces(state, dpi_scale);
+            if (effects.device_changed) {
+                surfaces_->rebuild_device_surfaces(state, dpi_scale);
+                surfaces_->update_music_volume_label(state, dpi_scale);
+            }
             if (effects.hud_changed) surfaces_->rebuild_hud_surfaces(state, dpi_scale);
             sync_device_and_hud_brushes(state, dpi_scale, work_area);
         }
@@ -900,7 +1002,7 @@ uint64_t IslandCompositor::ApplyState(
         set_wave_animation(playing, show_music_hero, reduced, trigger_wave);
         last_playing_ = playing;
         last_reduced_motion_ = reduced;
-        if (effects.playback_ticked || effects.clock_changed || effects.device_changed) {
+        if (effects.playback_ticked || effects.clock_changed || effects.device_changed || effects.lyrics_changed) {
             ++commits_;
         }
         return anim_gen_;
@@ -922,10 +1024,12 @@ uint64_t IslandCompositor::ApplyState(
         ++anim_batches_;
     }
 
+    const bool lyrics_open = expanded && state.active_tab == core::PanelTab::Music &&
+        state.config.lyrics_enabled && state.media.has_value();
     const core::VisualState geom_state = hidden
         ? ((state.media.has_value() && state.media->playing) ? core::VisualState::CompactMusic : core::VisualState::Idle)
         : state.visual_state;
-    const auto g = core::compute_geometry(state.config.shape, geom_state, state.config.scale, work_area, dpi_scale);
+    const auto g = core::compute_geometry(state.config.shape, geom_state, state.config.scale, work_area, dpi_scale, lyrics_open);
     const auto& m = g.metrics;
     if (expanded) props_.InsertScalar(L"PanelHeight", m.height);
 
@@ -960,10 +1064,10 @@ uint64_t IslandCompositor::ApplyState(
     start_scalar_spring(L"CoverSize", cov_g.cover_size, 0.84f, expanded ? 47 : 41, slow_motion, immediate);
     start_scalar_spring(L"CoverRadius", cov_g.cover_radius, 0.86f, expanded ? 46 : 41, slow_motion, immediate);
 
-    // Persistent connected waveform position: Compact right pill <-> Expanded song row right
+    // Persistent connected waveform position: Compact right pill <-> Expanded song row right (clear of '>' session arrow)
     const float f = core::scale_factor(state.config.scale);
     const float wave_x = expanded
-        ? (g.local_body.right() - 42.0f * f)
+        ? (g.local_body.right() - 72.0f * f)
         : (cov_g.local_body.right() - 30.0f * f);
     const float wave_y = expanded
         ? (g.cover_y + 11.0f * f)
@@ -1136,14 +1240,20 @@ void IslandCompositor::SetHoveredZone(core::HitZone zone, bool force) {
         spring_scale(pill, active ? 1.0f : 0.88f);
     };
 
+    fade_pill(lyric_hover_bg_, zone == core::HitZone::MusicLyric);
     fade_pill(prev_hover_bg_, zone == core::HitZone::Prev);
     fade_pill(play_hover_bg_, zone == core::HitZone::PlayPause);
     fade_pill(next_hover_bg_, zone == core::HitZone::Next);
+    fade_pill(music_vol_hover_bg_, zone == core::HitZone::MusicVolume);
+    spring_scale(lyric_btn_visual_, (zone == core::HitZone::MusicLyric) ? 1.06f : 1.0f);
     spring_scale(prev_visual_, (zone == core::HitZone::Prev) ? 1.06f : 1.0f);
     spring_scale(play_visual_, (zone == core::HitZone::PlayPause) ? 1.06f : 1.0f);
     spring_scale(next_visual_, (zone == core::HitZone::Next) ? 1.06f : 1.0f);
+    spring_scale(music_vol_btn_visual_, (zone == core::HitZone::MusicVolume) ? 1.06f : 1.0f);
+    spring_scale(music_vol_mute_btn_, (zone == core::HitZone::DeviceMute) ? 1.06f : 1.0f);
     spring_scale(device_mute_btn_, (zone == core::HitZone::DeviceMute) ? 1.06f : 1.0f);
-    spring_scale(session_pill_, (zone == core::HitZone::SessionCycle) ? 1.04f : 1.0f);
+    spring_scale(session_prev_visual_, (zone == core::HitZone::SessionPrev) ? 1.12f : 1.0f);
+    spring_scale(session_next_visual_, (zone == core::HitZone::SessionNext) ? 1.12f : 1.0f);
 
     const bool over_seek = (zone == core::HitZone::SeekBar);
     {
@@ -1185,10 +1295,26 @@ void IslandCompositor::BounceZone(core::HitZone zone, bool pressed_down) {
         case core::HitZone::TabTime: target = tab_visuals_[1]; break;
         case core::HitZone::TabDevice: target = tab_visuals_[2]; break;
         case core::HitZone::DeviceMute:
-            target = device_mute_btn_;
-            rest = (hovered_zone_ == core::HitZone::DeviceMute) ? 1.06f : 1.0f;
+            target = (hovered_zone_ == core::HitZone::DeviceMute) ? music_vol_mute_btn_ : device_mute_btn_;
+            rest = 1.06f;
             break;
-        case core::HitZone::SessionCycle: target = session_pill_; break;
+        case core::HitZone::MusicLyric:
+            target = lyric_btn_visual_;
+            rest = (hovered_zone_ == core::HitZone::MusicLyric) ? 1.06f : 1.0f;
+            break;
+        case core::HitZone::MusicVolume:
+            target = music_vol_btn_visual_;
+            rest = (hovered_zone_ == core::HitZone::MusicVolume) ? 1.06f : 1.0f;
+            break;
+        case core::HitZone::SessionPrev:
+            target = session_prev_visual_;
+            rest = (hovered_zone_ == core::HitZone::SessionPrev) ? 1.12f : 1.0f;
+            break;
+        case core::HitZone::SessionNext:
+        case core::HitZone::SessionCycle:
+            target = session_next_visual_;
+            rest = (hovered_zone_ == core::HitZone::SessionNext) ? 1.12f : 1.0f;
+            break;
         default: return;
     }
     if (!target) return;

@@ -37,6 +37,9 @@ struct UiStrings {
     const wchar_t* tray_quit;
     const wchar_t* first_run_title;
     const wchar_t* first_run_body;
+    const wchar_t* lyrics_loading;
+    const wchar_t* lyrics_not_found;
+    const wchar_t* lyrics_unsynced;
 };
 
 inline const UiStrings& ui_strings(Language lang) {
@@ -73,6 +76,9 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Keluar",
         L"GogoIsland siap di tepi atas",
         L"Arahkan kursor ke island untuk kontrol musik, atau klik kanan ikon tray untuk Pengaturan.",
+        L"Mencari lirik sinkron...",
+        L"Lirik tidak tersedia",
+        L"Lirik tanpa stempel waktu",
     };
     static constexpr UiStrings kEn{
         L"Music",
@@ -107,6 +113,9 @@ inline const UiStrings& ui_strings(Language lang) {
         L"Quit",
         L"GogoIsland is ready at the top",
         L"Hover the island for media controls, or right-click the tray icon for Settings.",
+        L"Finding synced lyrics...",
+        L"Lyrics unavailable",
+        L"Unsynced lyrics",
     };
     return (lang == Language::En) ? kEn : kId;
 }

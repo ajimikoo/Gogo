@@ -4,6 +4,11 @@ Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor ve
 
 ## [Unreleased]
 
+- Pembaruan antarmuka panel Musik Expanded:
+  - Tombol **Lirik** di kiri bawah (opt-in, tersimpan ke `lyrics_enabled`): mengekspansi tinggi panel `+26 DIP` dengan strip lirik tersinkronisasi di tengah bawah sampul, memindai `.lrc` lokal (`%USERPROFILE%\Music`) terlebih dahulu serta mengambil `lrclib.net` via `WinHTTP` asinkron hanya ketika diaktifkan.
+  - Tombol **Volume** di kanan bawah: klik untuk menukar baris seekbar menjadi kontrol volume WASAPI inline (`Mute`, slider interaktif, persentase) atau gulir roda mouse langsung pada ikon speaker (`±2%`).
+  - Tombol panah ganti sesi `<` / `>` di kiri-kanan tengah panel Musik (muncul otomatis saat `>= 2` sesi GSMTC aktif bersamaan).
+
 ## [0.1.0] - 2026-12-16
 
 - Unduhan EXE langsung dan ZIP portable untuk Windows x64 dengan SHA-256.

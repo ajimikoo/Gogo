@@ -204,12 +204,34 @@ void AppController::sync_timers() {
     } else {
         KillTimer(hwnd, TIMER_CLOCK);
     }
+
+    bool armed_lyric_timer = false;
+    if (st.visual_state == core::VisualState::Expanded &&
+        st.active_tab == core::PanelTab::Music &&
+        st.config.lyrics_enabled &&
+        st.media.has_value() &&
+        st.media->playing &&
+        !st.lyrics.lines.empty()) {
+        const uint64_t pos_ms = core::project_position_ms(*st.media, now);
+        for (const auto& line : st.lyrics.lines) {
+            if (static_cast<uint64_t>(line.time_ms) > pos_ms) {
+                const uint64_t wait = std::clamp<uint64_t>(
+                    static_cast<uint64_t>(line.time_ms) - pos_ms + 8ULL, 16ULL, 60000ULL);
+                SetTimer(hwnd, TIMER_LYRIC_LINE, static_cast<UINT>(wait), nullptr);
+                armed_lyric_timer = true;
+                break;
+            }
+        }
+    }
+    if (!armed_lyric_timer) {
+        KillTimer(hwnd, TIMER_LYRIC_LINE);
+    }
 }
 
 void AppController::dispatch(core::AppEvent ev) {
-    if (ev.type == core::EventType::PrevTrackClicked) {
+    if (ev.type == core::EventType::PrevTrackClicked || ev.type == core::EventType::SessionPrevClicked) {
         pending_track_dir = -1;
-    } else if (ev.type == core::EventType::NextTrackClicked) {
+    } else if (ev.type == core::EventType::NextTrackClicked || ev.type == core::EventType::SessionNextClicked) {
         pending_track_dir = 1;
     } else {
         pending_track_dir = 0;
@@ -220,7 +242,10 @@ void AppController::dispatch(core::AppEvent ev) {
     const auto prev_visual = sm.state().visual_state;
     const auto prev_sel_sess = sm.state().selected_session_id;
     const core::AppEffects fx = sm.handle_event(ev, now_ms());
-    if (gsmtc && ev.type == core::EventType::CycleMediaSession &&
+    if (gsmtc &&
+        (ev.type == core::EventType::CycleMediaSession ||
+         ev.type == core::EventType::SessionPrevClicked ||
+         ev.type == core::EventType::SessionNextClicked) &&
         sm.state().selected_session_id != prev_sel_sess) {
         gsmtc->set_preferred_session(sm.state().selected_session_id);
     }
@@ -266,6 +291,9 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
     }
 
     const auto& st = sm.state();
+    if (fx.request_lyrics_fetch && lyrics && st.media.has_value()) {
+        lyrics->request_lyrics(*st.media);
+    }
     if (fx.save_config && !automated_mode && settings_writer) {
         settings_writer->request_save(st.config);
     }
@@ -274,7 +302,7 @@ void AppController::apply_effects(const core::AppEffects& fx, core::VisualState 
         (fx.immediate && fx.visual_changed && (fx.theme_changed || fx.monitor_changed));
     if (was_scale_change || (fx.immediate && fx.visual_changed && !st.effective_reduced_motion() && fx.save_config)) {
         position_window(true);
-    } else if (compositor && (fx.visual_changed || fx.track_changed || fx.playback_ticked || fx.clock_changed || fx.tab_changed || fx.theme_changed || fx.hud_changed || fx.device_changed)) {
+    } else if (compositor && (fx.visual_changed || fx.track_changed || fx.playback_ticked || fx.lyrics_changed || fx.clock_changed || fx.tab_changed || fx.theme_changed || fx.hud_changed || fx.device_changed)) {
         const bool reduced = st.effective_reduced_motion();
         const bool starting_collapse =
             fx.visual_changed &&
@@ -377,6 +405,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeRatio, .ratio = ratio});
                 return 0;
             }
+            if (ctrl->dragging_music_vol && g.music_vol_track.width > 1.0f) {
+                const float ratio = std::clamp((lx - g.music_vol_track.x) / g.music_vol_track.width, 0.0f, 1.0f);
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeRatio, .ratio = ratio});
+                return 0;
+            }
             const auto z = ctrl->hit_test_now(g, lx, ly);
             ctrl->cursor_hand = (z != core::HitZone::Outside && z != core::HitZone::Body);
             if (ctrl->compositor) {
@@ -402,6 +435,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         case WM_CAPTURECHANGED:
             ctrl->dragging_seek = false;
             ctrl->dragging_vol = false;
+            ctrl->dragging_music_vol = false;
             ctrl->tracking_mouse = false;
             return 0;
 
@@ -425,18 +459,26 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 SetCapture(hwnd);
                 const float ratio = std::clamp((lx - g.device_vol_track.x) / g.device_vol_track.width, 0.0f, 1.0f);
                 ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeRatio, .ratio = ratio});
+            } else if (z == core::HitZone::MusicVolumeTrack && st.device.audio_available && g.music_vol_track.width > 1.0f) {
+                ctrl->dragging_music_vol = true;
+                SetCapture(hwnd);
+                const float ratio = std::clamp((lx - g.music_vol_track.x) / g.music_vol_track.width, 0.0f, 1.0f);
+                ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeRatio, .ratio = ratio});
             } else if (ctrl->compositor && (z == core::HitZone::Prev || z == core::HitZone::PlayPause || z == core::HitZone::Next ||
-                       z == core::HitZone::DeviceMute || z == core::HitZone::SessionCycle)) {
+                       z == core::HitZone::DeviceMute || z == core::HitZone::SessionCycle ||
+                       z == core::HitZone::SessionPrev || z == core::HitZone::SessionNext ||
+                       z == core::HitZone::MusicLyric || z == core::HitZone::MusicVolume)) {
                 ctrl->compositor->BounceZone(z, true);
             }
             return 0;
         }
 
         case WM_LBUTTONUP: {
-            if (ctrl->dragging_seek || ctrl->dragging_vol) {
+            if (ctrl->dragging_seek || ctrl->dragging_vol || ctrl->dragging_music_vol) {
                 const bool was_seek = ctrl->dragging_seek;
                 ctrl->dragging_seek = false;
                 ctrl->dragging_vol = false;
+                ctrl->dragging_music_vol = false;
                 ctrl->tracking_mouse = false;
                 ReleaseCapture();
                 const auto g = ctrl->current_geom();
@@ -486,6 +528,18 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 case core::HitZone::SessionCycle:
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::CycleMediaSession});
                     break;
+                case core::HitZone::SessionPrev:
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SessionPrevClicked});
+                    break;
+                case core::HitZone::SessionNext:
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::SessionNextClicked});
+                    break;
+                case core::HitZone::MusicLyric:
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::ToggleLyricsClicked});
+                    break;
+                case core::HitZone::MusicVolume:
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::ToggleMusicVolumeClicked});
+                    break;
                 case core::HitZone::DeviceMute:
                     ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceMuteToggleClicked});
                     break;
@@ -505,7 +559,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             const auto g = ctrl->current_geom();
             const float lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
             const float ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
-            if (ctrl->hit_test_now(g, lx, ly) == core::HitZone::DeviceVolumeBar) {
+            const auto hz = ctrl->hit_test_now(g, lx, ly);
+            if (hz == core::HitZone::DeviceVolumeBar || hz == core::HitZone::MusicVolume || hz == core::HitZone::MusicVolumeTrack) {
                 const int notch = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
                 const int delta_pct = (notch != 0) ? (notch * 2) : (GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? 2 : -2);
                 ctrl->dispatch(core::AppEvent{.type = core::EventType::DeviceVolumeDelta, .delta = delta_pct});
@@ -624,7 +679,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                     if (ctrl->sm.state().visual_state == core::VisualState::Expanded &&
                         !ctrl->sm.state().panel_pinned &&
                         !ctrl->dragging_seek &&
-                        !ctrl->dragging_vol) {
+                        !ctrl->dragging_vol &&
+                        !ctrl->dragging_music_vol) {
                         POINT pt{};
                         if (GetCursorPos(&pt)) {
                             const auto g = ctrl->current_geom();
@@ -660,6 +716,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                     break;
                 case TIMER_CLOCK:
                     sync_clock(*ctrl);
+                    break;
+                case TIMER_LYRIC_LINE:
+                    KillTimer(hwnd, TIMER_LYRIC_LINE);
+                    ctrl->dispatch(core::AppEvent{.type = core::EventType::LyricTick});
                     break;
                 default:
                     break;
@@ -705,6 +765,15 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                     .type = core::EventType::RealDeviceUpdated,
                     .device = ctrl->device->snapshot(),
                     .suppress_hud = (ctrl->now_ms() < ctrl->suppress_dev_hud_until_ms),
+                });
+            }
+            return 0;
+
+        case WM_LYRICS_UPDATED:
+            if (ctrl->lyrics) {
+                ctrl->dispatch(core::AppEvent{
+                    .type = core::EventType::LyricsUpdated,
+                    .lyrics = ctrl->lyrics->latest_result(),
                 });
             }
             return 0;
@@ -796,6 +865,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             KillTimer(hwnd, TIMER_COLLAPSE_REGION);
             KillTimer(hwnd, TIMER_PLAYBACK);
             KillTimer(hwnd, TIMER_CLOCK);
+            KillTimer(hwnd, TIMER_LYRIC_LINE);
+            ctrl->lyrics.reset();
             ctrl->gsmtc.reset();
             ctrl->device.reset();
             ctrl->settings_win.reset();
@@ -894,6 +965,7 @@ int run_app(HINSTANCE hinst, const AppOptions& opts) {
         ctrl->suppress_dev_hud_until_ms = ctrl->now_ms() + 1500;
         ctrl->device = std::make_unique<platform::DeviceBridge>(ctrl->hwnd, WM_DEVICE_UPDATED);
         ctrl->gsmtc = std::make_unique<platform::GsmtcBridge>(ctrl->hwnd, WM_GSMTC_UPDATED);
+        ctrl->lyrics = std::make_unique<platform::LyricsBridge>(ctrl->hwnd, WM_LYRICS_UPDATED);
     }
     ctrl->position_window(true);
     if (!automated && ctrl->tray && !ctrl->sm.state().config.first_run_hint_shown) {

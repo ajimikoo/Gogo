@@ -5,11 +5,12 @@
 
 namespace gogo::core {
 
-StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelScale scale) {
+StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelScale scale, bool lyrics_open) {
     const float f = scale_factor(scale);
     float w = 0.0f;
     float h = 0.0f;
     float r = 0.0f;
+    const float lyric_extra = lyrics_open ? 26.0f : 0.0f;
     if (state == VisualState::Hidden) {
         return StateMetricsDip{};
     }
@@ -17,7 +18,7 @@ StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelSca
         switch (state) {
             case VisualState::Idle: w = 120.0f; h = 19.0f; r = 6.0f; break;
             case VisualState::CompactMusic: w = 176.0f; h = 34.0f; r = 12.0f; break;
-            case VisualState::Expanded: w = 380.0f; h = 164.0f; r = 36.0f; break;
+            case VisualState::Expanded: w = 380.0f; h = 164.0f + lyric_extra; r = 36.0f; break;
             case VisualState::Hud: w = 244.0f; h = 48.0f; r = 20.0f; break;
             case VisualState::Hidden: break;
         }
@@ -34,7 +35,7 @@ StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelSca
     switch (state) {
         case VisualState::Idle: w = 108.0f; h = 28.0f; r = 14.0f; break;
         case VisualState::CompactMusic: w = 164.0f; h = 32.0f; r = 16.0f; break;
-        case VisualState::Expanded: w = 360.0f; h = 158.0f; r = 26.0f; break;
+        case VisualState::Expanded: w = 360.0f; h = 158.0f + lyric_extra; r = 26.0f; break;
         case VisualState::Hud: w = 232.0f; h = 44.0f; r = 22.0f; break;
         case VisualState::Hidden: break;
     }
@@ -48,9 +49,9 @@ StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelSca
 }
 
 RectDip max_surface_bounds_dip(OverlayShape /*shape*/, PanelScale scale, WorkAreaDip work_area) {
-    // Shape-independent max bounds keep surface CenterX fixed across Notch <-> Capsule switches.
-    const auto exp_notch = base_metrics_dip(OverlayShape::Notch, VisualState::Expanded, scale);
-    const auto exp_caps = base_metrics_dip(OverlayShape::Capsule, VisualState::Expanded, scale);
+    // Shape-independent max bounds keep surface CenterX fixed across Notch <-> Capsule & Lyrics switches.
+    const auto exp_notch = base_metrics_dip(OverlayShape::Notch, VisualState::Expanded, scale, true);
+    const auto exp_caps = base_metrics_dip(OverlayShape::Capsule, VisualState::Expanded, scale, true);
     const float pad = 28.0f; // Extra headroom for spring overshoot and subtle shadow
     const float max_w = std::max(exp_notch.width + exp_notch.shoulder * 2.0f, exp_caps.width);
     const float max_h = std::max(exp_notch.height + exp_notch.top_gap, exp_caps.height + exp_caps.top_gap);
@@ -78,7 +79,8 @@ OverlayGeometry compute_geometry(
     VisualState state,
     PanelScale scale,
     WorkAreaDip work_area,
-    float dpi_scale) {
+    float dpi_scale,
+    bool lyrics_open) {
     OverlayGeometry g{};
     g.shape = shape;
     g.state = state;
@@ -92,7 +94,7 @@ OverlayGeometry compute_geometry(
     }
 
     g.visible = true;
-    const auto m = base_metrics_dip(shape, state, scale);
+    const auto m = base_metrics_dip(shape, state, scale, lyrics_open);
     g.metrics = m;
 
     const float max_body_w = std::max(96.0f, work_area.width - SCREEN_MARGIN_DIP * 2.0f - m.shoulder * 2.0f);
@@ -143,29 +145,40 @@ OverlayGeometry compute_geometry(
 
         g.cover_size = 48.0f * f;
         g.cover_radius = 11.0f * f;
-        g.cover_x = lx + 20.0f * f;
+        g.cover_x = lx + 42.0f * f;
         g.cover_y = g.tab_music.bottom() + 4.0f * f;
+
+        g.session_prev_hit = RectDip{lx + 6.0f * f, g.cover_y + 8.0f * f, 32.0f * f, 32.0f * f};
+        g.session_next_hit = RectDip{lx + body_w - 38.0f * f, g.cover_y + 8.0f * f, 32.0f * f, 32.0f * f};
 
         g.title_x = g.cover_x + g.cover_size + 12.0f * f;
         g.title_y = g.cover_y + 4.0f * f;
         g.title_h = 20.0f * f;
-        g.title_w = std::max(60.0f, (lx + body_w - 52.0f * f) - g.title_x);
+        g.title_w = std::max(60.0f, (lx + body_w - 78.0f * f) - g.title_x);
 
-        // Inline timestamps flank the seekbar cleanly on one iOS row
+        g.lyric_rect = RectDip{lx + 42.0f * f, g.cover_y + g.cover_size + 6.0f * f, std::max(80.0f, body_w - 84.0f * f), 20.0f * f};
+
+        // Inline timestamps flank the seekbar cleanly on one iOS row (swaps cleanly with inline volume row)
         const float seek_y = ly + body_h - 58.0f * f;
-        const float side_time_pad = 64.0f * f;
+        const float side_time_pad = 80.0f * f;
         const float track_w = std::max(60.0f, body_w - side_time_pad * 2.0f);
         g.seek_track = RectDip{lx + side_time_pad, seek_y, track_w, 4.0f * f};
         g.seek_hit = RectDip{g.seek_track.x - 4.0f * f, seek_y - 10.0f * f, track_w + 8.0f * f, 22.0f * f};
+
+        g.music_vol_mute_hit = RectDip{lx + 36.0f * f, seek_y - 14.0f * f, 32.0f * f, 32.0f * f};
+        g.music_vol_track = RectDip{lx + 74.0f * f, seek_y - 1.0f * f, std::max(60.0f, body_w - 152.0f * f), 6.0f * f};
+        g.music_vol_track_hit = RectDip{g.music_vol_track.x - 4.0f * f, seek_y - 14.0f * f, g.music_vol_track.width + 8.0f * f, 32.0f * f};
 
         const float btn_cy = ly + body_h - 24.0f * f;
         const float cx = g.local_body.center_x();
         const float pp = 36.0f * f;
         const float side = 34.0f * f;
+        g.lyric_hit = RectDip{lx + 24.0f * f, btn_cy - side * 0.5f, side, side};
         g.play_hit = RectDip{cx - pp * 0.5f, btn_cy - pp * 0.5f, pp, pp};
         g.prev_hit = RectDip{g.play_hit.x - 22.0f * f - side, btn_cy - side * 0.5f, side, side};
         g.next_hit = RectDip{g.play_hit.right() + 22.0f * f, btn_cy - side * 0.5f, side, side};
-        g.session_hit = RectDip{lx + body_w - 86.0f * f, btn_cy - 16.0f * f, 68.0f * f, 32.0f * f};
+        g.music_vol_hit = RectDip{lx + body_w - 24.0f * f - side, btn_cy - side * 0.5f, side, side};
+        g.session_hit = g.session_next_hit;
 
         // Device tab interactive targets (>= 32 DIP tall)
         const float card_x = lx + 20.0f * f;
@@ -238,7 +251,13 @@ bool point_in_surface_contour(const OverlayGeometry& g, float px, float py) {
     return false;
 }
 
-HitZone hit_test_local_dip(const OverlayGeometry& g, float px, float py, PanelTab active_tab, bool has_multi_sessions) {
+HitZone hit_test_local_dip(
+    const OverlayGeometry& g,
+    float px,
+    float py,
+    PanelTab active_tab,
+    bool has_multi_sessions,
+    bool music_volume_open) {
     if (!point_in_surface_contour(g, px, py)) {
         return HitZone::Outside;
     }
@@ -247,11 +266,21 @@ HitZone hit_test_local_dip(const OverlayGeometry& g, float px, float py, PanelTa
         if (g.tab_time.contains(px, py)) return HitZone::TabTime;
         if (g.tab_device.contains(px, py)) return HitZone::TabDevice;
         if (active_tab == PanelTab::Music) {
+            if (has_multi_sessions) {
+                if (g.session_prev_hit.contains(px, py)) return HitZone::SessionPrev;
+                if (g.session_next_hit.contains(px, py)) return HitZone::SessionNext;
+            }
+            if (g.lyric_hit.contains(px, py)) return HitZone::MusicLyric;
+            if (g.music_vol_hit.contains(px, py)) return HitZone::MusicVolume;
             if (g.play_hit.contains(px, py)) return HitZone::PlayPause;
             if (g.prev_hit.contains(px, py)) return HitZone::Prev;
             if (g.next_hit.contains(px, py)) return HitZone::Next;
-            if (g.seek_hit.contains(px, py)) return HitZone::SeekBar;
-            if (has_multi_sessions && g.session_hit.contains(px, py)) return HitZone::SessionCycle;
+            if (music_volume_open) {
+                if (g.music_vol_mute_hit.contains(px, py)) return HitZone::DeviceMute;
+                if (g.music_vol_track_hit.contains(px, py)) return HitZone::MusicVolumeTrack;
+            } else {
+                if (g.seek_hit.contains(px, py)) return HitZone::SeekBar;
+            }
         } else if (active_tab == PanelTab::Device) {
             if (g.device_mute_hit.contains(px, py)) return HitZone::DeviceMute;
             if (g.device_vol_hit.contains(px, py)) return HitZone::DeviceVolumeBar;
