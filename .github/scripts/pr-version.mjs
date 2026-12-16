@@ -45,6 +45,7 @@ function run() {
   const repo = process.env.GITHUB_REPOSITORY;
   const root = 'repos/' + repo;
   const number = Number(process.env.PR_NUMBER);
+  if (!Number.isSafeInteger(number) || number <= 0) throw Error('Invalid PR number');
   const pr = api(root + '/pulls/' + number);
   if (pr.state !== 'open' || pr.base.ref !== 'main' || pr.head.repo?.full_name !== repo ||
       pr.head.ref === 'main') return;
