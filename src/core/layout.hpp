@@ -6,7 +6,7 @@ namespace gogo::core {
 
 inline constexpr float SCREEN_MARGIN_DIP = 12.0f;
 inline constexpr float NOTCH_SHOULDER_DIP = 10.0f;
-inline constexpr float NOTCH_IDLE_SHOULDER_DIP = 9.0f;
+inline constexpr float NOTCH_IDLE_SHOULDER_DIP = 10.0f;
 inline constexpr float NOTCH_EXPANDED_SHOULDER_DIP = 20.0f;
 inline constexpr float CAPSULE_TOP_GAP_DIP = 8.0f;
 inline constexpr float MIN_BUTTON_TARGET_DIP = 32.0f;

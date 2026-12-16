@@ -16,7 +16,7 @@ StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelSca
     }
     if (shape == OverlayShape::Notch) {
         switch (state) {
-            case VisualState::Idle: w = 120.0f; h = 19.0f; r = 9.0f; break;
+            case VisualState::Idle: w = 120.0f; h = 34.0f; r = 12.0f; break;
             case VisualState::CompactMusic: w = 176.0f; h = 34.0f; r = 12.0f; break;
             case VisualState::Expanded: w = 380.0f; h = 164.0f + lyric_extra; r = 36.0f; break;
             case VisualState::Hud: w = 244.0f; h = 48.0f; r = 20.0f; break;
