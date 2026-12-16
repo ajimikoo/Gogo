@@ -63,14 +63,10 @@ StateMetricsDip base_metrics_dip(
     float r = 0.0f;
     switch (state) {
         case VisualState::Idle:
-            w = 120.0f;
-            h = 22.0f;
-            r = (shape == OverlayShape::Notch) ? 7.0f : 11.0f;
-            break;
         case VisualState::CompactMusic:
-            w = 192.0f;
-            h = 34.0f;
-            r = (shape == OverlayShape::Notch) ? 12.0f : 17.0f;
+            w = state == VisualState::Idle ? 120.0f : 192.0f;
+            h = 30.0f;
+            r = shape == OverlayShape::Notch ? 11.0f : h * 0.5f;
             break;
         case VisualState::Hud:
             w = 244.0f;
@@ -86,7 +82,7 @@ StateMetricsDip base_metrics_dip(
             w * f,
             h * f,
             r * f,
-            (state == VisualState::Idle ? NOTCH_IDLE_SHOULDER_DIP : NOTCH_SHOULDER_DIP) * f,
+            NOTCH_SHOULDER_DIP * f,
             0.0f,
         };
     }
@@ -179,8 +175,12 @@ OverlayGeometry compute_geometry(
 
     if (state == VisualState::CompactMusic || state == VisualState::Idle) {
         g.cover_size = 22.0f * f;
-        g.cover_radius = 6.0f * f;
-        g.cover_x = lx + 9.0f * f;
+        const bool capsule = shape == OverlayShape::Capsule;
+        const float inset = (capsule ? 10.0f : 9.0f) * f;
+        g.cover_radius = (capsule ? 9.0f : 6.0f) * f;
+        g.cover_x = lx + inset;
+        // The drawn bars are fixed-size DIPs even when the panel is scaled.
+        g.compact_wave_x = lx + body_w - inset - WAVE_WIDTH_DIP;
         g.cover_y = ly + (body_h - g.cover_size) * 0.5f;
 
         g.title_x = g.cover_x + g.cover_size + 8.0f * f;

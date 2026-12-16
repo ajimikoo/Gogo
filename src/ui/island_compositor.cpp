@@ -79,7 +79,7 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     set_scalar_prop(L"CoverRadius", 6.0f);
     set_scalar_prop(L"WaveX", 260.0f);
     set_scalar_prop(L"WaveY", 10.0f);
-    set_scalar_prop(L"IdleY", (idle.height - 28.0f) * 0.5f);
+    set_scalar_prop(L"IdleY", idle.top_gap + (idle.height - 22.0f) * 0.5f);
 
     // Soft floating OLED shadow stretched via NineGrid on GPU (only shown during Expanded)
     shadow_brush_ = compositor_.CreateNineGridBrush();
@@ -146,8 +146,8 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     content_clip_.Children().InsertAtTop(wave_group_);
     for (int i = 0; i < 5; ++i) {
         auto bar = compositor_.CreateSpriteVisual();
-        bar.Size({2.2f, 12.0f});
-        bar.Offset({i * 4.2f, 1.0f, 0.0f});
+        bar.Size({core::WAVE_BAR_WIDTH_DIP, 12.0f});
+        bar.Offset({i * core::WAVE_PITCH_DIP, 1.0f, 0.0f});
         bar.CenterPoint({1.1f, 6.0f, 0.0f});
         bar.Scale({1.0f, 0.22f, 1.0f});
         auto pill_clip = compositor_.CreateRoundedRectangleGeometry();
@@ -1089,7 +1089,7 @@ uint64_t IslandCompositor::ApplyState(
     const float f = core::scale_factor(state.config.scale);
     const float wave_x = (expanded && state.active_tab == core::PanelTab::Music && state.media.has_value())
         ? (g.session_next_hit.x - 32.0f * f)
-        : (cov_g.local_body.right() - 32.0f * f);
+        : cov_g.compact_wave_x;
     const float wave_y = (expanded && state.active_tab == core::PanelTab::Music && state.media.has_value())
         ? (g.cover_y + 15.0f * f)
         : (cov_g.local_body.y + cov_g.local_body.height * 0.5f - 7.0f);

@@ -25,16 +25,16 @@ void test_shape_metrics_and_dpi_scaling() {
     const auto n_idle = compute_geometry(OverlayShape::Notch, VisualState::Idle, PanelScale::Standard, wa, 1.25f);
     assert(n_idle.visible);
     assert(std::abs(n_idle.metrics.width - 120.0f) < 0.01f);
-    assert(std::abs(n_idle.metrics.height - 22.0f) < 0.01f);
-    assert(std::abs(n_idle.metrics.corner_radius - 7.0f) < 0.01f);
-    assert(std::abs(n_idle.metrics.shoulder - 7.0f) < 0.01f);
+    assert(std::abs(n_idle.metrics.height - 30.0f) < 0.01f);
+    assert(std::abs(n_idle.metrics.corner_radius - 11.0f) < 0.01f);
+    assert(std::abs(n_idle.metrics.shoulder - 10.0f) < 0.01f);
     assert(std::abs(n_idle.metrics.top_gap - 0.0f) < 0.01f);
 
     const auto c_idle = compute_geometry(OverlayShape::Capsule, VisualState::Idle, PanelScale::Standard, wa, 1.50f);
     assert(c_idle.visible);
     assert(std::abs(c_idle.metrics.width - 120.0f) < 0.01f);
-    assert(std::abs(c_idle.metrics.height - 22.0f) < 0.01f);
-    assert(std::abs(c_idle.metrics.corner_radius - 11.0f) < 0.01f);
+    assert(std::abs(c_idle.metrics.height - 30.0f) < 0.01f);
+    assert(std::abs(c_idle.metrics.corner_radius - 15.0f) < 0.01f);
     assert(std::abs(c_idle.metrics.top_gap - 10.0f) < 0.01f);
     assert(std::abs(c_idle.body_dip.center_x() - n_idle.body_dip.center_x()) < 0.01f);
     assert(std::abs(c_idle.surface_dip.width - n_idle.surface_dip.width) < 0.01f);
@@ -486,9 +486,11 @@ void test_selat05_sprint01_geometry_matrix_and_symmetry() {
 
                 if (is_wide_desktop) {
                     assert(std::abs(n_comp.metrics.width - 192.0f * f) < 0.05f);
-                    assert(std::abs(n_comp.metrics.height - 34.0f * f) < 0.05f);
+                    assert(std::abs(n_comp.metrics.height - 30.0f * f) < 0.05f);
                     assert(std::abs(c_comp.metrics.width - 192.0f * f) < 0.05f);
-                    assert(std::abs(c_comp.metrics.corner_radius - 17.0f * f) < 0.05f);
+                    assert(std::abs(c_comp.metrics.corner_radius - 15.0f * f) < 0.05f);
+                    assert(std::abs(c_comp.cover_radius - 9.0f * f) < 0.01f);
+                    assert(std::abs(c_comp.cover_x - c_comp.local_body.x - 10.0f * f) < 0.01f);
                     assert(std::abs(n_exp.metrics.width - 480.0f * f) < 0.05f);
                     assert(std::abs(n_exp.metrics.height - 232.0f * f) < 0.05f);
                     assert(std::abs(c_exp.metrics.width - 480.0f * f) < 0.05f);
@@ -497,6 +499,26 @@ void test_selat05_sprint01_geometry_matrix_and_symmetry() {
                     assert(std::abs(c_exp.metrics.top_gap - 10.0f) < 0.05f);
                 }
 
+                for (const auto& compact : {n_comp, c_comp}) {
+                    const auto& idle = compact.shape == OverlayShape::Notch ? n_idle : c_idle;
+                    const float left = compact.cover_x - compact.local_body.x;
+                    const float right = compact.local_body.right() - compact.compact_wave_x - WAVE_WIDTH_DIP;
+                    assert(std::abs(left - right) < 0.01f);
+                    ShellMotionModel transition;
+                    transition.snap_to(idle.metrics, idle.shape, true, 0);
+                    for (const auto& goal : {compact, idle}) {
+                        const uint64_t start = goal.state == VisualState::Idle ? 500 : 0;
+                        transition.retarget(goal.metrics, goal.shape, true, false, true, false, false, start);
+                        for (uint64_t dt = 0; dt <= 500; dt += 10) {
+                            const auto frame = transition.sample(start + dt);
+                            assert(frame.height == idle.metrics.height);
+                            assert(frame.corner_radius == idle.metrics.corner_radius);
+                            assert(frame.shoulder == idle.metrics.shoulder);
+                            assert(frame.top_gap == idle.metrics.top_gap);
+                        }
+                        assert(std::abs(transition.sample(start + 500).width - goal.metrics.width) < 0.1f);
+                    }
+                }
                 for (const auto& g : {n_idle, c_idle, n_comp, c_comp, n_exp, c_exp}) {
                     // Host surface always contains visual body + Notch shoulders inside work area
                     assert(g.local_body.x >= g.metrics.shoulder - 0.01f);

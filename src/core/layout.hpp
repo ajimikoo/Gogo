@@ -5,7 +5,10 @@
 namespace gogo::core {
 
 inline constexpr float SCREEN_MARGIN_DIP = 12.0f;
-inline constexpr float NOTCH_IDLE_SHOULDER_DIP = 7.0f;
+// Five bars at 4.2 DIP pitch, ending with a 2.2 DIP bar.
+inline constexpr float WAVE_BAR_WIDTH_DIP = 2.2f;
+inline constexpr float WAVE_PITCH_DIP = 4.2f;
+inline constexpr float WAVE_WIDTH_DIP = 4 * WAVE_PITCH_DIP + WAVE_BAR_WIDTH_DIP;
 inline constexpr float NOTCH_SHOULDER_DIP = 10.0f;
 inline constexpr float NOTCH_EXPANDED_SHOULDER_DIP = 20.0f;
 inline constexpr float CAPSULE_TOP_GAP_DIP = 10.0f;
@@ -80,6 +83,7 @@ enum class HitZone {
 };
 
 struct OverlayGeometry {
+    float compact_wave_x = 0.0f;
     OverlayShape shape = OverlayShape::Notch;
     VisualState state = VisualState::Idle;
     float dpi_scale = 1.0f;
