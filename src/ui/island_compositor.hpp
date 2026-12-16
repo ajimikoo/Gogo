@@ -83,8 +83,16 @@ private:
     winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry body_geom_{nullptr};
     winrt::Windows::UI::Composition::CompositionSpriteShape body_shape_{nullptr};
     winrt::Windows::UI::Composition::ShapeVisual body_shape_visual_{nullptr};
-    winrt::Windows::UI::Composition::SpriteVisual left_ear_{nullptr};
-    winrt::Windows::UI::Composition::SpriteVisual right_ear_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual left_ear_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual right_ear_{nullptr};
+    winrt::Windows::UI::Composition::CompositionPathGeometry left_ear_geom_{nullptr};
+    winrt::Windows::UI::Composition::CompositionPathGeometry right_ear_geom_{nullptr};
+    winrt::Windows::UI::Composition::CompositionPathGeometry left_ear_rim_geom_{nullptr};
+    winrt::Windows::UI::Composition::CompositionPathGeometry right_ear_rim_geom_{nullptr};
+    winrt::Windows::UI::Composition::CompositionSpriteShape left_ear_shape_{nullptr};
+    winrt::Windows::UI::Composition::CompositionSpriteShape right_ear_shape_{nullptr};
+    winrt::Windows::UI::Composition::CompositionSpriteShape left_ear_rim_shape_{nullptr};
+    winrt::Windows::UI::Composition::CompositionSpriteShape right_ear_rim_shape_{nullptr};
 
     winrt::Windows::UI::Composition::ContainerVisual content_clip_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual idle_clock_{nullptr};

@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <windows.graphics.interop.h>
 #include <windows.ui.composition.interop.h>
 #include <winrt/Windows.Foundation.Numerics.h>
+#include <winrt/Windows.Graphics.h>
 #include <winrt/Windows.UI.h>
 
 namespace gogo::ui {
@@ -25,6 +27,93 @@ inline Color from_d2d_color(D2D1_COLOR_F c) {
         static_cast<uint8_t>(std::clamp(c.g * 255.0f, 0.0f, 255.0f)),
         static_cast<uint8_t>(std::clamp(c.b * 255.0f, 0.0f, 255.0f)),
     };
+}
+
+// The fillet path is authored once at the largest shoulder and scaled by the
+// compositor, so every state gets an analytic curve instead of a downscaled bitmap.
+constexpr float kFilletBaseDip = core::NOTCH_EXPANDED_SHOULDER_DIP;
+constexpr float kFilletOverlapDip = 2.0f;
+constexpr float kFilletWidthDip = kFilletBaseDip + kFilletOverlapDip;
+
+// CompositionPath accepts WinRT geometry sources, not raw D2D geometry, so
+// expose the immutable path through the WinRT/D2D interop interface.
+struct FilletGeometrySource
+    : winrt::implements<FilletGeometrySource,
+          winrt::Windows::Graphics::IGeometrySource2D,
+          ABI::Windows::Graphics::IGeometrySource2DInterop> {
+    explicit FilletGeometrySource(winrt::com_ptr<ID2D1Geometry> geometry)
+        : geometry_(std::move(geometry)) {}
+
+    IFACEMETHODIMP GetGeometry(ID2D1Geometry** value) override {
+        geometry_.copy_to(value);
+        return S_OK;
+    }
+
+    IFACEMETHODIMP TryGetGeometryUsingFactory(ID2D1Factory*, ID2D1Geometry** result) override {
+        *result = nullptr;
+        return E_NOTIMPL;
+    }
+
+private:
+    winrt::com_ptr<ID2D1Geometry> geometry_;
+};
+
+CompositionPathGeometry make_fillet_geometry(
+    ID2D1Factory* factory, const Compositor& compositor, bool is_right, bool rim_only) {
+    winrt::com_ptr<ID2D1PathGeometry> path;
+    winrt::check_hresult(factory->CreatePathGeometry(path.put()));
+    winrt::com_ptr<ID2D1GeometrySink> sink;
+    winrt::check_hresult(path->Open(sink.put()));
+
+    if (rim_only) {
+        if (!is_right) {
+            sink->BeginFigure(D2D1::Point2F(kFilletBaseDip, kFilletBaseDip), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddArc(D2D1::ArcSegment(
+                D2D1::Point2F(0.0f, 0.0f),
+                D2D1::SizeF(kFilletBaseDip, kFilletBaseDip),
+                0.0f,
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                D2D1_ARC_SIZE_SMALL));
+        } else {
+            sink->BeginFigure(D2D1::Point2F(kFilletOverlapDip + kFilletBaseDip, 0.0f), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddArc(D2D1::ArcSegment(
+                D2D1::Point2F(kFilletOverlapDip, kFilletBaseDip),
+                D2D1::SizeF(kFilletBaseDip, kFilletBaseDip),
+                0.0f,
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                D2D1_ARC_SIZE_SMALL));
+        }
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    } else if (!is_right) {
+        sink->BeginFigure(D2D1::Point2F(0.0f, 0.0f), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(D2D1::Point2F(kFilletWidthDip, 0.0f));
+        sink->AddLine(D2D1::Point2F(kFilletWidthDip, kFilletBaseDip));
+        sink->AddLine(D2D1::Point2F(kFilletBaseDip, kFilletBaseDip));
+        sink->AddArc(D2D1::ArcSegment(
+            D2D1::Point2F(0.0f, 0.0f),
+            D2D1::SizeF(kFilletBaseDip, kFilletBaseDip),
+            0.0f,
+            D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+            D2D1_ARC_SIZE_SMALL));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    } else {
+        sink->BeginFigure(D2D1::Point2F(0.0f, 0.0f), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(D2D1::Point2F(kFilletWidthDip, 0.0f));
+        sink->AddArc(D2D1::ArcSegment(
+            D2D1::Point2F(kFilletOverlapDip, kFilletBaseDip),
+            D2D1::SizeF(kFilletBaseDip, kFilletBaseDip),
+            0.0f,
+            D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+            D2D1_ARC_SIZE_SMALL));
+        sink->AddLine(D2D1::Point2F(0.0f, kFilletBaseDip));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    }
+    winrt::check_hresult(sink->Close());
+
+    auto geometry = compositor.CreatePathGeometry();
+    auto source = winrt::make<FilletGeometrySource>(path.as<ID2D1Geometry>());
+    geometry.Path(CompositionPath{source.as<winrt::Windows::Graphics::IGeometrySource2D>()});
+    return geometry;
 }
 
 } // namespace
@@ -95,10 +184,27 @@ void IslandCompositor::build_visual_tree(const core::AppState& state) {
     body_shape_visual_.Shapes().Append(body_shape_);
     root_.Children().InsertAtTop(body_shape_visual_);
 
-    left_ear_ = compositor_.CreateSpriteVisual();
+    winrt::com_ptr<ID2D1Factory> fillet_factory;
+    winrt::check_hresult(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, fillet_factory.put()));
+
+    left_ear_geom_ = make_fillet_geometry(fillet_factory.get(), compositor_, false, false);
+    left_ear_shape_ = compositor_.CreateSpriteShape(left_ear_geom_);
+    left_ear_rim_geom_ = make_fillet_geometry(fillet_factory.get(), compositor_, false, true);
+    left_ear_rim_shape_ = compositor_.CreateSpriteShape(left_ear_rim_geom_);
+    left_ear_ = compositor_.CreateShapeVisual();
+    left_ear_.Size({kFilletWidthDip, kFilletBaseDip});
+    left_ear_.Shapes().Append(left_ear_shape_);
+    left_ear_.Shapes().Append(left_ear_rim_shape_);
     root_.Children().InsertAtTop(left_ear_);
 
-    right_ear_ = compositor_.CreateSpriteVisual();
+    right_ear_geom_ = make_fillet_geometry(fillet_factory.get(), compositor_, true, false);
+    right_ear_shape_ = compositor_.CreateSpriteShape(right_ear_geom_);
+    right_ear_rim_geom_ = make_fillet_geometry(fillet_factory.get(), compositor_, true, true);
+    right_ear_rim_shape_ = compositor_.CreateSpriteShape(right_ear_rim_geom_);
+    right_ear_ = compositor_.CreateShapeVisual();
+    right_ear_.Size({kFilletWidthDip, kFilletBaseDip});
+    right_ear_.Shapes().Append(right_ear_shape_);
+    right_ear_.Shapes().Append(right_ear_rim_shape_);
     root_.Children().InsertAtTop(right_ear_);
 
     content_clip_ = compositor_.CreateContainerVisual();
@@ -356,10 +462,10 @@ void IslandCompositor::bind_expressions() {
         make_expr(L"Vector2(p.CenterX - p.Width * 0.5, p.IsNotch > 0.5 ? -p.CornerRadius : p.TopGap)"));
     body_geom_.StartAnimation(L"CornerRadius", make_expr(L"Vector2(p.CornerRadius, p.CornerRadius)"));
 
-    // The cached 20 DIP fillet overlaps the body by 2 DIP. Scale that overlap
+    // The 20 DIP fillet path overlaps the body by 2 DIP. Scale that overlap
     // together with the radius so both tangents stay on the body edges.
-    left_ear_.StartAnimation(L"Size", make_expr(L"Vector2(p.Shoulder * 1.1, p.Shoulder)"));
-    right_ear_.StartAnimation(L"Size", make_expr(L"Vector2(p.Shoulder * 1.1, p.Shoulder)"));
+    left_ear_.StartAnimation(L"Scale", make_expr(L"Vector3(p.Shoulder / 20.0, p.Shoulder / 20.0, 1.0)"));
+    right_ear_.StartAnimation(L"Scale", make_expr(L"Vector3(p.Shoulder / 20.0, p.Shoulder / 20.0, 1.0)"));
     left_ear_.StartAnimation(L"Offset", make_expr(L"Vector3(p.CenterX - p.Width * 0.5 - p.Shoulder, 0.0, 0.0)"));
     left_ear_.StartAnimation(L"Opacity", make_expr(L"p.EarOpacity"));
 
@@ -391,8 +497,19 @@ void IslandCompositor::sync_static_chrome_brushes(const core::AppState& state) {
         body_shape_.StrokeThickness(0.0f);
     }
 
-    left_ear_.Brush(compositor_.CreateSurfaceBrush(r.left_ear));
-    right_ear_.Brush(compositor_.CreateSurfaceBrush(r.right_ear));
+    const auto ear_fill = compositor_.CreateColorBrush(from_d2d_color(pal.bg));
+    left_ear_shape_.FillBrush(ear_fill);
+    right_ear_shape_.FillBrush(ear_fill);
+    if (pal.rim.a > 0.01f) {
+        const auto ear_rim = compositor_.CreateColorBrush(from_d2d_color(pal.rim));
+        left_ear_rim_shape_.StrokeBrush(ear_rim);
+        right_ear_rim_shape_.StrokeBrush(ear_rim);
+        left_ear_rim_shape_.StrokeThickness(1.0f);
+        right_ear_rim_shape_.StrokeThickness(1.0f);
+    } else {
+        left_ear_rim_shape_.StrokeThickness(0.0f);
+        right_ear_rim_shape_.StrokeThickness(0.0f);
+    }
 
     idle_clock_.Brush(compositor_.CreateSurfaceBrush(r.idle_clock));
     prev_visual_.Brush(compositor_.CreateSurfaceBrush(r.prev_icon));

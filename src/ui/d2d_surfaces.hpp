@@ -26,8 +26,6 @@ ThemePalette resolve_theme_palette(bool high_contrast);
 
 struct SurfaceResources {
     winrt::Windows::UI::Composition::CompositionDrawingSurface shadow_atlas{nullptr};
-    winrt::Windows::UI::Composition::CompositionDrawingSurface left_ear{nullptr};
-    winrt::Windows::UI::Composition::CompositionDrawingSurface right_ear{nullptr};
     winrt::Windows::UI::Composition::CompositionDrawingSurface idle_clock{nullptr};
 
     winrt::Windows::UI::Composition::CompositionDrawingSurface cover_art{nullptr};
