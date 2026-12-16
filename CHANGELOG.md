@@ -4,6 +4,8 @@ Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor ve
 
 ## [Unreleased]
 
+- Dokumentasi privasi diselaraskan dengan perilaku sebenarnya: README, `SECURITY.md`, dan `BUILD_FROM_SOURCE.md` kini menyatakan bahwa tidak ada koneksi jaringan otomatis, dan menyebut secara eksplisit pencarian lirik opt-in ke `lrclib.net` (judul, artis, durasi) yang hanya berjalan saat tombol **Lirik** dinyalakan.
+
 - Pembaruan antarmuka panel Musik Expanded:
   - Tombol **Lirik** di kiri bawah (opt-in, tersimpan ke `lyrics_enabled`): mengekspansi tinggi panel `+26 DIP` dengan strip lirik tersinkronisasi di tengah bawah sampul, memindai `.lrc` lokal (`%USERPROFILE%\Music`) terlebih dahulu serta mengambil `lrclib.net` via `WinHTTP` asinkron hanya ketika diaktifkan.
   - Tombol **Volume** di kanan bawah: klik untuk menukar baris seekbar menjadi kontrol volume WASAPI inline (`Mute`, slider interaktif, persentase) atau gulir roda mouse langsung pada ikon speaker (`±2%`).

@@ -2,7 +2,8 @@
 
 ## Komitmen Arsitektur v0.0.1
 
-- Tidak membuka koneksi jaringan saat dijalankan maupun pembaruan latar belakang otomatis pada konfigurasi awal.
+- Tidak membuka koneksi jaringan otomatis saat dijalankan maupun pembaruan latar belakang pada konfigurasi awal.
+- Satu-satunya akses jaringan adalah pencarian lirik opt-in: tombol **Lirik** mati secara bawaan, jaringan hanya dipakai jika berkas `.lrc` lokal tidak ditemukan, dan hanya judul, artis, serta durasi lagu yang dikirim ke `lrclib.net` melalui HTTPS. Mematikan tombol tersebut menghentikan seluruh permintaan.
 - Tidak meminta akses mikrofon, tidak menginstal keyboard/mouse hook global, dan tidak mengumpulkan telemetri.
 - Tidak memuat plugin atau skrip eksternal.
 
