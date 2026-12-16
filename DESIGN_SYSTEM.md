@@ -82,7 +82,7 @@ Saat animasi dibalik, mulai dari posisi dan kecepatan saat ini. Jangan memulai u
 
 ## 7. Identitas
 
-[Gogo Laguna](assets/logo.svg) adalah maskot dengan jambul berbentuk ombak dan dua mata. Pertahankan siluet 2D dan gradasi linear dari #05CEEC ke #214DFF. Mata putih memiliki aksen #A4F6FF. Gunakan logo utama pada aplikasi dan Settings. Aksen sampul musik tetap adaptif dan tidak mengubah logo.
+[Gogo](assets/logo.svg) adalah maskot dengan jambul berbentuk ombak dan dua mata. Pertahankan siluet 2D dan gradasi linear dari #05CEEC ke #214DFF. Mata putih memiliki aksen #A4F6FF. Gunakan logo utama pada aplikasi dan Settings. Aksen sampul musik tetap adaptif dan tidak mengubah logo.
 
 Tray memakai [Laguna solid](assets/logo-solid.svg) #146EFF dengan [gambar khusus 16 px](assets/logo-tray.svg) untuk ukuran terkecil. Gunakan [siluet monokrom](assets/logo-mono.svg) untuk kontras tinggi. Ketiga ICO menyediakan frame 16, 20, 24, 32, 48, 64, 128 dan 256 px. Periksa keterbacaan dan tepi transparan di latar terang dan gelap.
 

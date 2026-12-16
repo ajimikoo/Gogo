@@ -34,5 +34,5 @@ Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor ve
 - Region input non-persegi (`SetWindowRgn`) yang meneruskan klik pada bahu transparan dan margin ke aplikasi di belakangnya.
 - Animasi pegas teredam dengan pembalikan halus dari posisi berjalan, penghentian permintaan frame saat statis (`0` frame ekstra), dan dukungan Per-Monitor DPI V2.
 - Simulasi satu lagu lokal (`Pasang` — `Ranu`) dengan sampul lokal dan aksen adaptif terkontrol kontras, hover `Peek`, buka/tutup panel, `Escape`, dan menu tray dengan pemulihan `TaskbarCreated`.
-- Logo Gogo Laguna gradasi untuk aplikasi, solid untuk tray dan monokrom untuk kontras tinggi. Notch idle 120 × 19 DIP menampilkan mata Gogo. Pengaturan menyediakan pilihan jam.
+- Logo Gogo gradasi untuk aplikasi, solid untuk tray dan monokrom untuk kontras tinggi. Notch idle 120 × 19 DIP menampilkan mata Gogo. Pengaturan menyediakan pilihan jam.
 - Otomatisasi GitHub (`ci.yml`, `prepare-version.yml`, `release.yml`, `maintenance.yml`, Dependabot, template issue/PR) dengan gerbang penolakan rilis stabil v1.0.0 sebelum M4/M5 lulus.
