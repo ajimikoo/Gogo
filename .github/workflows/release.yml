@@ -1,6 +1,9 @@
 name: Release
 
 on:
+  push:
+    branches: [main]
+    paths: [VERSION]
   workflow_dispatch:
     inputs:
       version:
@@ -57,6 +60,21 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Resolve release version
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          $ver = ([string]$env:REQUESTED_VERSION).Trim()
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $ver = (Get-Content VERSION -Raw).Trim()
+            if ($ver -notmatch '^0\.[0-9]+\.[0-9]+$') {
+              throw 'Automatic publishing is limited to 0.x pre-releases. Use manual dispatch with M5 evidence for stable releases.'
+            }
+          }
+          if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid version' }
+          "RELEASE_VERSION=$ver" >> $env:GITHUB_ENV
+
       - name: Build Release C++20 & run CTest suite
         shell: pwsh
         run: |
@@ -66,7 +84,7 @@ jobs:
         id: pack
         shell: pwsh
         run: |
-          $ver = "${{ inputs.version }}".Trim()
+          $ver = $env:RELEASE_VERSION
           $out = & .\build\release_tool.exe package-portable `
             --exe build\GogoIsland.exe `
             --repo-root . `
@@ -91,9 +109,10 @@ jobs:
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
+          M5_REPORT: ${{ inputs.m5_report }}
         shell: pwsh
         run: |
-          $ver = "${{ inputs.version }}".Trim()
+          $ver = $env:RELEASE_VERSION
           $tag = "v$ver"
           $sha = (git rev-parse HEAD).Trim()
           $manifestVer = (& .\build\release_tool.exe version --repo-root .).Trim()
@@ -132,7 +151,7 @@ jobs:
           )
           if ($lastPublished) { $valArgs += @("--last-published", $lastPublished) }
           if ($existingTagSha) { $valArgs += @("--existing-tag-sha", $existingTagSha) }
-          if ("${{ inputs.m5_report }}") { $valArgs += @("--m5-report", "${{ inputs.m5_report }}") }
+          if ($env:M5_REPORT) { $valArgs += @("--m5-report", $env:M5_REPORT) }
 
           $plan = & .\build\release_tool.exe @valArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -166,7 +185,7 @@ jobs:
           Set-Content -Path "dist\RELEASE_NOTES.md" -Value ($notesLines -join "`n") -Encoding utf8
 
           $summaryLines = @(
-            "## Rencana Rilis $tag (${{ inputs.mode }})",
+            "## Rencana Rilis $tag (${{ inputs.mode || 'publish' }})",
             "- Commit: $sha",
             "- Artefak: ${{ steps.pack.outputs.zip_name }} (${{ steps.pack.outputs.zip_sha256 }})",
             "- Pre-release: $isPre | Latest: $isLat"
@@ -184,7 +203,7 @@ jobs:
   publish:
     name: Create Tag & Publish GitHub Release
     needs: validate-and-package
-    if: inputs.mode == 'publish'
+    if: github.event_name == 'push' || inputs.mode == 'publish'
     environment: release-publish
     runs-on: windows-latest
     timeout-minutes: 15
