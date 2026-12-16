@@ -761,6 +761,32 @@ void test_selat05_sprint01_spring_reversals_and_visible_hit_testing() {
     }
 }
 
+void test_monitor_centering_across_taskbar_edges() {
+    const WorkAreaDip taskbar_right{0.0f, 0.0f, 1860.0f, 1080.0f, 0.0f, 1920.0f};
+    const WorkAreaDip taskbar_left{60.0f, 0.0f, 1860.0f, 1080.0f, 0.0f, 1920.0f};
+    const WorkAreaDip taskbar_bottom{0.0f, 0.0f, 1920.0f, 1032.0f, 0.0f, 1920.0f};
+    const WorkAreaDip taskbar_top{0.0f, 48.0f, 1920.0f, 1032.0f, 0.0f, 1920.0f};
+
+    for (const auto& wa : {taskbar_right, taskbar_left, taskbar_bottom, taskbar_top}) {
+        for (VisualState vs : {VisualState::Idle, VisualState::CompactMusic, VisualState::Expanded}) {
+            const auto g = compute_geometry(OverlayShape::Notch, vs, PanelScale::Standard, wa, 1.0f);
+            assert(std::abs(g.body_dip.center_x() - 960.0f) < 0.01f);
+            assert(std::abs(g.surface_dip.center_x() - 960.0f) < 0.01f);
+        }
+    }
+    assert(std::abs(compute_geometry(OverlayShape::Notch, VisualState::Idle, PanelScale::Standard, taskbar_top, 1.0f).body_dip.y - 48.0f) < 0.01f);
+    assert(std::abs(compute_geometry(OverlayShape::Capsule, VisualState::Idle, PanelScale::Standard, taskbar_top, 1.0f).body_dip.y - (48.0f + CAPSULE_TOP_GAP_DIP)) < 0.01f);
+
+    const WorkAreaDip secondary_right{1920.0f, 0.0f, 1860.0f, 1080.0f, 1920.0f, 1920.0f};
+    assert(std::abs(compute_geometry(OverlayShape::Notch, VisualState::Idle, PanelScale::Standard, secondary_right, 1.0f).body_dip.center_x() - 2880.0f) < 0.01f);
+
+    // Narrow monitor with large right taskbar clamps expanded panel inside work_area
+    const WorkAreaDip narrow_right{0.0f, 0.0f, 600.0f, 1080.0f, 0.0f, 1024.0f};
+    const auto clamped = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, narrow_right, 1.0f);
+    assert(clamped.body_dip.right() <= narrow_right.x + narrow_right.width - SCREEN_MARGIN_DIP + 0.01f);
+    assert(clamped.surface_dip.right() <= narrow_right.x + narrow_right.width + 0.01f);
+}
+
 } // namespace
 
 int main() {
@@ -776,6 +802,7 @@ int main() {
     test_selat05_sprint01_geometry_matrix_and_symmetry();
     test_selat05_sprint01_audit_state_machine_regressions();
     test_selat05_sprint01_spring_reversals_and_visible_hit_testing();
-    std::cout << "All gogoisland_core_tests passed (12/12).\n";
+    test_monitor_centering_across_taskbar_edges();
+    std::cout << "All gogoisland_core_tests passed (13/13).\n";
     return 0;
 }

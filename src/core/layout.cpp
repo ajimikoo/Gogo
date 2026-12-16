@@ -110,7 +110,7 @@ RectDip max_surface_bounds_dip(OverlayShape /*shape*/, PanelScale scale, WorkAre
         max_h + pad,
         std::max(64.0f, work_area.height));
     const float x = std::clamp(
-        work_area.x + (work_area.width - total_w) * 0.5f,
+        work_area.center_x() - total_w * 0.5f,
         work_area.x,
         work_area.x + work_area.width - total_w);
     return RectDip{x, work_area.y, total_w, total_h};
@@ -159,7 +159,7 @@ OverlayGeometry compute_geometry(
     }
 
     const float body_x = std::clamp(
-        work_area.x + (work_area.width - body_w) * 0.5f,
+        work_area.center_x() - body_w * 0.5f,
         work_area.x + SCREEN_MARGIN_DIP,
         work_area.x + work_area.width - SCREEN_MARGIN_DIP - body_w);
     const float body_y = work_area.y + m.top_gap;

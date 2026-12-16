@@ -27,6 +27,14 @@ struct WorkAreaDip {
     float y = 0.0f;
     float width = 1920.0f;
     float height = 1032.0f;
+    float monitor_x = 0.0f;
+    float monitor_width = 0.0f;
+
+    float center_x() const {
+        return (monitor_width > 0.0f)
+            ? (monitor_x + monitor_width * 0.5f)
+            : (x + width * 0.5f);
+    }
 };
 
 struct RectDip {
