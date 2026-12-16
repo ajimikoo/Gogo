@@ -42,6 +42,7 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       is_latest: ${{ steps.meta.outputs.is_latest }}
       zip_name: ${{ steps.pack.outputs.zip_name }}
+      exe_sha256: ${{ steps.pack.outputs.exe_sha256 }}
       zip_sha256: ${{ steps.pack.outputs.zip_sha256 }}
     steps:
       - name: Enforce dispatch from main
@@ -78,6 +79,11 @@ jobs:
             Write-Error "Nama artefak dist\$zipName tidak cocok dengan versi input $ver."
             exit 1
           }
+          $exeSha = (Get-FileHash dist\GogoIsland.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Expand-Archive -LiteralPath "dist\$zipName" -DestinationPath verify_portable
+          $fromZip = "verify_portable\GogoIsland-v$ver-windows-x64\GogoIsland.exe"
+          if ((Get-FileHash $fromZip).Hash -ne $exeSha) { throw "EXE dan ZIP berbeda" }
+          "exe_sha256=$exeSha" >> $env:GITHUB_OUTPUT
           "zip_name=$zipName" >> $env:GITHUB_OUTPUT
           "zip_sha256=$zipSha" >> $env:GITHUB_OUTPUT
 
@@ -149,7 +155,10 @@ jobs:
             "- Lihat ``PROTOTYPE_LIMITATIONS.md`` dan ``CHANGELOG.md`` di dalam paket ZIP.",
             "- Versi ``0.x.y`` selalu berstatus **Pre-release** dan **bukan** rilis **Latest**.",
             "",
-            "### Cara memasang (Portable)",
+            "### Windows x64",
+            "Unduh **GogoIsland.exe** untuk menjalankan langsung atau gunakan paket ZIP. Build belum ditandatangani secara digital.",
+            "SHA-256 EXE: $exeSha",
+            "",
             "1. Unduh ``${{ steps.pack.outputs.zip_name }}`` dan ``SHA256SUMS.txt``.",
             "2. Verifikasi checksum SHA-256: ``${{ steps.pack.outputs.zip_sha256 }}``.",
             "3. Ekstrak seluruh isi ZIP lalu jalankan ``GogoIsland.exe``."
@@ -195,6 +204,7 @@ jobs:
         shell: pwsh
         run: |
           $zip = "dist\${{ needs.validate-and-package.outputs.zip_name }}"
+          if ((Get-FileHash dist\GogoIsland.exe).Hash -ne "${{ needs.validate-and-package.outputs.exe_sha256 }}") { throw "EXE berubah" }
           $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
           if ($actual -ne "${{ needs.validate-and-package.outputs.zip_sha256 }}") {
             Write-Error "Checksum artefak berubah sebelum unggah."
@@ -233,13 +243,13 @@ jobs:
               Write-Error "Release publik $tag sudah ada; batalkan tanpa menimpa."
               exit 1
             }
-            gh release upload $tag $zip $sums --clobber
+            gh release upload $tag dist\GogoIsland.exe $zip $sums --clobber
           } else {
             $createArgs = @("release", "create", $tag, "--draft", "--verify-tag", "--title", "GogoIsland $tag", "--notes-file", "dist\RELEASE_NOTES.md")
             if ($isPre) { $createArgs += "--prerelease" }
             gh @createArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release upload $tag $zip $sums --clobber
+            gh release upload $tag dist\GogoIsland.exe $zip $sums --clobber
           }
           if ($LASTEXITCODE -ne 0) {
             Write-Error "Unggah aset gagal; draft tetap dipertahankan untuk inspeksi/resume."
@@ -248,6 +258,9 @@ jobs:
 
           New-Item -ItemType Directory -Force "verify_dl" | Out-Null
           gh release download $tag --dir "verify_dl" --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Gagal mengunduh draft" }
+          if ((Get-FileHash verify_dl\GogoIsland.exe).Hash -ne "${{ needs.validate-and-package.outputs.exe_sha256 }}") { throw "Hash EXE berbeda" }
+          if ((Get-FileHash verify_dl\SHA256SUMS.txt).Hash -ne (Get-FileHash $sums).Hash) { throw "Checksum berbeda" }
           $dlHash = (Get-FileHash -Algorithm SHA256 "verify_dl\${{ needs.validate-and-package.outputs.zip_name }}").Hash.ToLowerInvariant()
           if ($dlHash -ne "${{ needs.validate-and-package.outputs.zip_sha256 }}") {
             Write-Error "Verifikasi unduhan aset gagal; draft tidak dipublikasikan."

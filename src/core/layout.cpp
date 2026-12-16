@@ -15,9 +15,9 @@ StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelSca
     }
     if (shape == OverlayShape::Notch) {
         switch (state) {
-            case VisualState::Idle: w = 120.0f; h = 30.0f; r = 11.0f; break;
+            case VisualState::Idle: w = 120.0f; h = 19.0f; r = 6.0f; break;
             case VisualState::CompactMusic: w = 176.0f; h = 34.0f; r = 12.0f; break;
-            case VisualState::Expanded: w = 380.0f; h = 164.0f; r = 26.0f; break;
+            case VisualState::Expanded: w = 380.0f; h = 164.0f; r = 36.0f; break;
             case VisualState::Hud: w = 244.0f; h = 48.0f; r = 20.0f; break;
             case VisualState::Hidden: break;
         }
@@ -25,7 +25,8 @@ StateMetricsDip base_metrics_dip(OverlayShape shape, VisualState state, PanelSca
             w * f,
             h * f,
             r * f,
-            NOTCH_SHOULDER_DIP * f,
+            (state == VisualState::Idle ? NOTCH_IDLE_SHOULDER_DIP :
+             state == VisualState::Expanded ? NOTCH_EXPANDED_SHOULDER_DIP : NOTCH_SHOULDER_DIP) * f,
             0.0f,
         };
     }
@@ -164,6 +165,15 @@ OverlayGeometry compute_geometry(
         g.play_hit = RectDip{cx - pp * 0.5f, btn_cy - pp * 0.5f, pp, pp};
         g.prev_hit = RectDip{g.play_hit.x - 22.0f * f - side, btn_cy - side * 0.5f, side, side};
         g.next_hit = RectDip{g.play_hit.right() + 22.0f * f, btn_cy - side * 0.5f, side, side};
+        g.session_hit = RectDip{lx + body_w - 86.0f * f, btn_cy - 16.0f * f, 68.0f * f, 32.0f * f};
+
+        // Device tab interactive targets (>= 32 DIP tall)
+        const float card_x = lx + 20.0f * f;
+        const float card_y = g.tab_music.bottom() + 6.0f * f;
+        const float card_w = body_w - 40.0f * f;
+        g.device_mute_hit = RectDip{card_x, card_y + 12.0f * f, 34.0f * f, 34.0f * f};
+        g.device_vol_track = RectDip{card_x + 42.0f * f, card_y + 26.0f * f, std::max(60.0f, card_w - 118.0f * f), 6.0f * f};
+        g.device_vol_hit = RectDip{g.device_vol_track.x - 4.0f * f, card_y + 12.0f * f, g.device_vol_track.width + 8.0f * f, 34.0f * f};
     }
 
     return g;
@@ -198,7 +208,7 @@ bool point_in_surface_contour(const OverlayGeometry& g, float px, float py) {
     if (g.shape == OverlayShape::Capsule) {
         return point_in_rounded_rect(px, py, g.local_body, g.metrics.corner_radius);
     }
-    // Notch: square top corners flush at y = local_body.y, rounded bottom corners, + 10 DIP concave shoulders
+    // Notch: square top corners flush at y = local_body.y, rounded bottom corners, + state-dependent concave shoulders
     if (py < g.local_body.y || py > g.local_body.bottom()) {
         return false;
     }
@@ -228,7 +238,7 @@ bool point_in_surface_contour(const OverlayGeometry& g, float px, float py) {
     return false;
 }
 
-HitZone hit_test_local_dip(const OverlayGeometry& g, float px, float py) {
+HitZone hit_test_local_dip(const OverlayGeometry& g, float px, float py, PanelTab active_tab, bool has_multi_sessions) {
     if (!point_in_surface_contour(g, px, py)) {
         return HitZone::Outside;
     }
@@ -236,10 +246,16 @@ HitZone hit_test_local_dip(const OverlayGeometry& g, float px, float py) {
         if (g.tab_music.contains(px, py)) return HitZone::TabMusic;
         if (g.tab_time.contains(px, py)) return HitZone::TabTime;
         if (g.tab_device.contains(px, py)) return HitZone::TabDevice;
-        if (g.play_hit.contains(px, py)) return HitZone::PlayPause;
-        if (g.prev_hit.contains(px, py)) return HitZone::Prev;
-        if (g.next_hit.contains(px, py)) return HitZone::Next;
-        if (g.seek_hit.contains(px, py)) return HitZone::SeekBar;
+        if (active_tab == PanelTab::Music) {
+            if (g.play_hit.contains(px, py)) return HitZone::PlayPause;
+            if (g.prev_hit.contains(px, py)) return HitZone::Prev;
+            if (g.next_hit.contains(px, py)) return HitZone::Next;
+            if (g.seek_hit.contains(px, py)) return HitZone::SeekBar;
+            if (has_multi_sessions && g.session_hit.contains(px, py)) return HitZone::SessionCycle;
+        } else if (active_tab == PanelTab::Device) {
+            if (g.device_mute_hit.contains(px, py)) return HitZone::DeviceMute;
+            if (g.device_vol_hit.contains(px, py)) return HitZone::DeviceVolumeBar;
+        }
     }
     return HitZone::Body;
 }

@@ -6,6 +6,7 @@
 namespace gogo::core {
 
 inline constexpr uint64_t HOVER_CLOSE_MS = 80;
+inline constexpr uint64_t HUD_HOLD_MS = 1400;
 
 class StateMachine {
 public:
@@ -19,6 +20,7 @@ public:
 private:
     VisualState resolve_visual_state() const;
     void sync_visual_and_effects(VisualState prev, AppEffects& effects, uint64_t now_ms);
+    void sync_projected_position(uint64_t now_ms);
 
     AppState state_{};
     std::optional<uint64_t> hover_leave_deadline_ms_;

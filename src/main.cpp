@@ -18,8 +18,12 @@ gogo::ui::AppOptions parse_cli() {
             opts.config.shape = gogo::core::OverlayShape::Capsule;
         } else if (a == L"--hide-when-idle") {
             opts.config.hide_when_idle = true;
+        } else if (a == L"--simulate") {
+            opts.simulate_media = true;
+            opts.simulate_explicit = true;
         } else if (a == L"--no-sim") {
             opts.simulate_media = false;
+            opts.simulate_explicit = true;
         } else if (a == L"--reduced-motion") {
             opts.config.reduced_motion = true;
         } else if (a == L"--slow-motion") {
@@ -28,12 +32,24 @@ gogo::ui::AppOptions parse_cli() {
             opts.click_test = true;
         } else if (a == L"--benchmark") {
             opts.benchmark = true;
+        } else if (a == L"--runs" && i + 1 < argc) {
+            opts.benchmark_runs = static_cast<uint32_t>(std::max(1, _wtoi(argv[++i])));
         } else if (a == L"--static-secs" && i + 1 < argc) {
             opts.static_secs = static_cast<uint32_t>(std::max(1, _wtoi(argv[++i])));
+        } else if (a == L"--warmup-secs" && i + 1 < argc) {
+            opts.warmup_secs = static_cast<uint32_t>(std::max(0, _wtoi(argv[++i])));
+        } else if (a == L"--idle-secs" && i + 1 < argc) {
+            opts.idle_secs = static_cast<uint32_t>(std::max(0, _wtoi(argv[++i])));
+        } else if (a == L"--reversal-test") {
+            opts.reversal_test = true;
+        } else if (a == L"--rapid-hover-test") {
+            opts.rapid_hover_test = true;
         } else if (a == L"--snapshot-dir" && i + 1 < argc) {
             opts.snapshot_dir = argv[++i];
         } else if (a == L"--report-file" && i + 1 < argc) {
             opts.report_file = argv[++i];
+        } else if (a == L"--perf-csv" && i + 1 < argc) {
+            opts.perf_csv = argv[++i];
         }
     }
 

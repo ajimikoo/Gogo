@@ -3,9 +3,11 @@
 
 #define IDI_APP_ICON 101
 #define IDI_MONO_ICON 102
+#define IDI_TRAY_ICON 103
 
 IDI_APP_ICON ICON "../assets/gogoisland.ico"
 IDI_MONO_ICON ICON "../assets/gogoisland-mono.ico"
+IDI_TRAY_ICON ICON "../assets/gogoisland-tray.ico"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION GOGO_VER_MAJOR,GOGO_VER_MINOR,GOGO_VER_PATCH,0

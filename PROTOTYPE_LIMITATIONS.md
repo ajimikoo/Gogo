@@ -1,19 +1,23 @@
-# GogoIsland · Batasan Prototipe M0 (C++20 Native)
+# GogoIsland · Status Fitur & Batasan (M0 + M1 + M2 · C++20 Native)
 
-Status kode saat ini adalah **prototipe M0 (arsitektur 100% Native Windows C++20, basis versi `0.0.1`)** untuk membuktikan overlay native dengan animasi GPU `Windows.UI.Composition` dan perenderan `Direct2D`/`DirectWrite`.
+Status kode saat ini menggabungkan **M0 (overlay GPU native), M1 (Settings & persistensi lokal), dan M2 (musik GSMTC & perangkat nyata)** dalam arsitektur **100% Native Windows C++20**.
 
-## Fitur nyata yang berjalan pada M0
+## Fitur nyata yang berjalan
 
-- Overlay **Notch** hitam (`#000000`) bawaan dengan bahu cekung (`10 DIP`), menempel di tengah atas area kerja (menghormati taskbar atas).
-- Pergantian ke bentuk **Capsule**, ukuran **Kecil (90%) / Standar (100%) / Besar (115%)**, dan sakelar terpisah **Sembunyikan saat diam** melalui menu tray (atau `S` untuk ganti bentuk, `M` untuk uji animasi lambat `0,35x`).
-- Animasi pegas teredam dijalankan langsung di thread compositor GPU (`Windows.UI.Composition`) dengan kurva lebar mendahului tinggi, pembalikan mulus saat kursor kembali masuk, dan sinkronisasi region klik melalui `CompositionScopedBatch::Completed` agar penutupan panel tidak terpotong.
-- Klik area transparan (termasuk bahu cekung Notch dan margin sekitar) meneruskan klik ke jendela di belakangnya; teks DirectWrite di-cache pada DPI akhir sehingga tidak melar; dan `0` commit/wakeup grafis saat statis.
-- Penanganan Per-Monitor DPI V2, mode kontras tinggi sistem (beserta ikon tray monokrom), deteksi fullscreen, pencegahan proses ganda, dan pemulihan ikon tray saat Explorer restart.
+- **Overlay iOS Dynamic Island Native (`Windows.UI.Composition` + `Direct2D` / `DirectWrite`):**
+  - Bentuk bawaan **Notch** hitam (`#000000`) tanpa border putih & tanpa glow, serta pilihan **Capsule**, skala **90% / 100% / 115%**, dan sakelar **Sembunyikan saat diam** terpisah.
+  - Area transparan (bahu cekung Notch, sudut membulat Capsule, dan margin luar) meneruskan klik ke aplikasi di belakangnya, dilengkapi hover guard 40 ms agar penutupan selalu konsisten saat kursor meninggalkan panel.
+  - Gelombang equalizer diam saat tidak berinteraksi (tanpa loop animasi `Forever`), animasi dekoratif berhenti total saat `Hidden`, sesi terkunci (`WTS_SESSION_LOCK`), layar mati (`GUID_CONSOLE_DISPLAY_STATE`), tidur (`PBT_APMSUSPEND`), atau layar penuh, dan media yang dijeda kembali ke keadaan `Idle` / `Hidden` setelah panel atau HUD selesai (`PRD.md`).
+- **M1 — Kerangka, Pengaturan & Aksesibilitas:**
+  - Jendela **Pengaturan native** (`Settings...` di tray) dengan kartu pratinjau Notch vs Capsule, pilihan monitor nyata (`EnumDisplayMonitors`), bahasa (`id`/`en`), widget HUD, gerakan minimal (termasuk sinkronisasi `SPI_GETCLIENTAREAANIMATION` sistem), pintasan global opsional (`Alt+Shift+I`, mati secara bawaan), serta tombol **Reset**.
+  - Penyimpanan otomatis ke `%LOCALAPPDATA%\GogoIsland\settings.json` secara asynchronous non-blocking (debounced `250 ms`, penulisan temp + `MoveFileExW` atomik, flush saat keluar).
+  - Dukungan jam lokal 12/24 jam Windows (`WM_TIMECHANGE`), mode kontras tinggi + ikon tray monokrom, deteksi fullscreen, pencegahan proses ganda, dan pemulihan tray `TaskbarCreated`.
+- **M2 — Musik GSMTC, Perangkat & HUD Nyata:**
+  - **WinRT GSMTC (`Windows.Media.Control`)**: mendeteksi pemutar media Windows nyata beserta judul, artis, proyeksi posisi monotonik berbasis `LastUpdatedTime` (tanpa polling `1s` di keadaan Compact), kemampuan kontrol (mematikan seekbar untuk stream tanpa durasi), pemilih sesi jika >=2 pemutar aktif, LRU cache sampul RAM maks 3 entri (`<= 96×96`, nol cache disk) + aksen adaptif, dan penanganan pembaruan metadata dua tahap (`cover_hash`).
+  - **WASAPI Output (`eRender` saja, nol akses mikrofon) + Baterai + Kecerahan**: berjalan di worker thread terpisah agar pembacaan monitor fisik tidak memblokir UI thread, coalescing perubahan volume/drag/gulir roda mouse `±2%`, status baterai laptop nyata (tanpa angka palsu pada PC desktop), serta **HUD `1.400 ms`** tanpa mengganggu panel yang sedang dibuka.
 
-## Data simulasi (belum terhubung ke layanan sistem)
+## Fitur yang masih menunggu milestone lanjutan
 
-- **Musik lokal (`Pasang` — `Ranu` & `Senja di Pelabuhan` — `Nusa`)**: playlist simulasi lokal beserta sampul prosedural dan aksen adaptif. Belum terhubung ke GSMTC (`Windows.Media.Control`).
-- **Tab `Waktu` dan `Perangkat`**: menampilkan kartu status kesiapan milestone saja. Timer, stopwatch, Core Audio volume/mute, status baterai nyata, dan kecerahan WMI masuk pada **M2–M3**.
-- **GUI Settings lengkap** dan penyimpanan `settings.json` masuk pada **M1**.
-- **Installer per pengguna dan pembaruan bertanda tangan** masuk pada **M4**.
-- **GogoJarvis**: tidak disertakan dan tidak terhubung pada M0 (direncanakan pasca-1.0 secara opsional).
+- **Tab `Waktu` (M3):** Timer hitung mundur dan stopwatch offline lengkap dengan penanganan sleep/resume masih berstatus pratinjau.
+- **Installer & pembaruan bertanda tangan (M4–M5):** Paket saat ini berstatus pre-release portabel x64 (`v0.x.y`).
+- **GogoJarvis:** Tidak disertakan dan tidak terhubung pada v0.x/v1.0.

@@ -6,6 +6,8 @@
 
 #include <DispatcherQueue.h>
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Composition.Desktop.h>
@@ -30,15 +32,19 @@ public:
     void BounceZone(core::HitZone zone, bool pressed_down = false);
     void ScrubPlaybackLive(const core::AppState& state, float dpi_scale, bool update_text);
     uint64_t commit_count() const { return commits_; }
+    uint64_t anim_batch_count() const { return anim_batches_; }
 
 private:
     void build_visual_tree(const core::AppState& state);
     void bind_expressions();
     void sync_static_chrome_brushes(const core::AppState& state);
     void sync_media_brushes_and_positions(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area);
+    void sync_device_and_hud_brushes(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area);
     void sync_tab_visuals(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area, bool animate_pill);
     void sync_playback_progress(const core::AppState& state, float dpi_scale, bool update_text_surface);
-    void set_wave_animation(bool playing, bool compact_visible, bool reduced_motion);
+    void set_wave_animation(bool playing, bool compact_visible, bool reduced_motion, bool trigger_pulse);
+    void stop_all_animations();
+    void set_scalar_prop(const wchar_t* prop_name, float value);
 
     winrt::Windows::UI::Composition::SpringScalarNaturalMotionAnimation make_scalar_spring(
         float target,
@@ -58,7 +64,9 @@ private:
     UINT settle_notify_msg_ = 0;
     uint64_t anim_gen_ = 0;
     uint64_t commits_ = 0;
+    uint64_t anim_batches_ = 0;
     float dpi_scale_ = 1.0f;
+    std::unordered_map<std::wstring, float> prop_targets_;
 
     winrt::Windows::System::DispatcherQueueController dq_ctrl_{nullptr};
     winrt::Windows::UI::Composition::Compositor compositor_{nullptr};
@@ -115,10 +123,24 @@ private:
     winrt::Windows::UI::Composition::SpriteVisual prev_visual_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual play_visual_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual next_visual_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual session_pill_{nullptr};
 
     winrt::Windows::UI::Composition::SpriteVisual no_media_prompt_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual placeholder_time_{nullptr};
-    winrt::Windows::UI::Composition::SpriteVisual placeholder_device_{nullptr};
+
+    winrt::Windows::UI::Composition::ContainerVisual device_layer_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual device_mute_btn_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual device_vol_track_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual device_vol_fill_{nullptr};
+    winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry device_vol_clip_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual device_info_visual_{nullptr};
+
+    winrt::Windows::UI::Composition::ContainerVisual hud_group_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual hud_icon_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual hud_bar_track_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual hud_bar_fill_{nullptr};
+    winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry hud_bar_clip_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual hud_text_{nullptr};
 
     core::WorkAreaDip cached_work_area_{};
     float seek_left_dip_ = 0.0f;

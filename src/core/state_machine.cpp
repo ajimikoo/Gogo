@@ -6,6 +6,9 @@
 namespace gogo::core {
 
 StateMachine::StateMachine(AppState initial) : state_(std::move(initial)) {
+    if (state_.media.has_value() && state_.media->anchor_mono_ms == 0) {
+        state_.media->anchor_position_sec = state_.media->position_sec;
+    }
     state_.visual_state = resolve_visual_state();
 }
 
@@ -16,10 +19,31 @@ VisualState StateMachine::resolve_visual_state() const {
     if (state_.panel_open) {
         return VisualState::Expanded;
     }
-    if (!state_.media.has_value()) {
+    if (state_.hud.has_value()) {
+        return VisualState::Hud;
+    }
+    // PRD.md idle rule: paused media with no active HUD/panel yields Idle/Hidden.
+    if (!state_.media.has_value() || !state_.media->playing) {
         return state_.config.hide_when_idle ? VisualState::Hidden : VisualState::Idle;
     }
     return VisualState::CompactMusic;
+}
+
+void StateMachine::sync_projected_position(uint64_t now_ms) {
+    if (!state_.media.has_value()) {
+        return;
+    }
+    const uint32_t projected = project_position_sec(*state_.media, now_ms);
+    if (state_.media->simulated && state_.media->playing && state_.media->duration_sec > 0) {
+        const uint64_t elapsed_s = (now_ms > state_.media->anchor_mono_ms)
+            ? ((now_ms - state_.media->anchor_mono_ms) / 1000ULL)
+            : 0ULL;
+        const uint32_t wrapped = static_cast<uint32_t>(
+            (static_cast<uint64_t>(state_.media->anchor_position_sec) + elapsed_s) % state_.media->duration_sec);
+        state_.media->position_sec = wrapped;
+    } else {
+        state_.media->position_sec = projected;
+    }
 }
 
 void StateMachine::sync_visual_and_effects(VisualState prev, AppEffects& effects, uint64_t) {
@@ -39,6 +63,8 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             if (state_.config.shape != ev.shape) {
                 state_.config.shape = ev.shape;
                 fx.visual_changed = true;
+                fx.save_config = true;
+                fx.sync_tray = true;
             }
             break;
 
@@ -47,6 +73,8 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 state_.config.scale = ev.scale;
                 fx.visual_changed = true;
                 fx.immediate = true;
+                fx.save_config = true;
+                fx.sync_tray = true;
             }
             break;
 
@@ -54,6 +82,8 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             if (state_.config.hide_when_idle != ev.flag) {
                 state_.config.hide_when_idle = ev.flag;
                 fx.visual_changed = true;
+                fx.save_config = true;
+                fx.sync_tray = true;
             }
             break;
 
@@ -62,8 +92,88 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 state_.config.language = ev.language;
                 fx.theme_changed = true;
                 fx.sync_tray = true;
+                fx.save_config = true;
             }
             break;
+
+        case EventType::SetMonitorDevice:
+            if (state_.config.monitor_device != ev.text) {
+                state_.config.monitor_device = ev.text;
+                fx.monitor_changed = true;
+                fx.visual_changed = true;
+                fx.immediate = true;
+                fx.save_config = true;
+            }
+            break;
+
+        case EventType::SetHudVolumeEnabled:
+            if (state_.config.hud_volume_enabled != ev.flag) {
+                state_.config.hud_volume_enabled = ev.flag;
+                if (!ev.flag && state_.hud.has_value() &&
+                    (state_.hud->kind == HudKind::Volume || state_.hud->kind == HudKind::Mute)) {
+                    state_.hud.reset();
+                }
+                fx.save_config = true;
+            }
+            break;
+
+        case EventType::SetHudBrightnessEnabled:
+            if (state_.config.hud_brightness_enabled != ev.flag) {
+                state_.config.hud_brightness_enabled = ev.flag;
+                if (!ev.flag && state_.hud.has_value() && state_.hud->kind == HudKind::Brightness) {
+                    state_.hud.reset();
+                }
+                fx.save_config = true;
+            }
+            break;
+
+        case EventType::SetShowMascot:
+            if (state_.config.show_mascot != ev.flag) {
+                state_.config.show_mascot = ev.flag;
+                fx.clock_changed = true;
+                fx.save_config = true;
+            }
+            break;
+
+        case EventType::SetShowBattery:
+            if (state_.config.show_battery != ev.flag) {
+                state_.config.show_battery = ev.flag;
+                fx.device_changed = true;
+                fx.clock_changed = true;
+                fx.save_config = true;
+            }
+            break;
+
+        case EventType::SetHotkeyEnabled:
+            if (state_.config.hotkey_enabled != ev.flag) {
+                state_.config.hotkey_enabled = ev.flag;
+                fx.hotkey_changed = true;
+                fx.save_config = true;
+            }
+            break;
+
+        case EventType::SetFirstRunHintShown:
+            if (state_.config.first_run_hint_shown != ev.flag) {
+                state_.config.first_run_hint_shown = ev.flag;
+                fx.save_config = true;
+            }
+            break;
+
+        case EventType::ResetDefaults: {
+            const Language cur_lang = ev.language;
+            state_.config = AppConfig{};
+            state_.config.language = cur_lang;
+            state_.hud.reset();
+            fx.visual_changed = true;
+            fx.theme_changed = true;
+            fx.monitor_changed = true;
+            fx.hotkey_changed = true;
+            fx.device_changed = true;
+            fx.immediate = true;
+            fx.sync_tray = true;
+            fx.save_config = true;
+            break;
+        }
 
         case EventType::SetTrayPaused:
             if (state_.tray_paused != ev.flag) {
@@ -72,8 +182,10 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                     state_.panel_open = false;
                     state_.panel_pinned = false;
                     state_.hover_inside = false;
+                    state_.hud.reset();
                     hover_leave_deadline_ms_.reset();
                 }
+                fx.sync_tray = true;
             }
             break;
 
@@ -86,11 +198,28 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             break;
 
         case EventType::SetReducedMotion:
-            state_.config.reduced_motion = ev.flag;
+            if (state_.config.reduced_motion != ev.flag) {
+                state_.config.reduced_motion = ev.flag;
+                fx.save_config = true;
+                fx.visual_changed = true;
+                fx.immediate = true;
+            }
+            break;
+
+        case EventType::SetSystemReducedMotion:
+            if (state_.system_reduced_motion != ev.flag) {
+                state_.system_reduced_motion = ev.flag;
+                fx.visual_changed = true;
+                fx.immediate = true;
+            }
             break;
 
         case EventType::SetSlowMotion:
-            state_.config.slow_motion = ev.flag;
+            if (state_.config.slow_motion != ev.flag) {
+                state_.config.slow_motion = ev.flag;
+                fx.save_config = true;
+                fx.sync_tray = true;
+            }
             break;
 
         case EventType::FullscreenChanged:
@@ -100,22 +229,59 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                     state_.panel_open = false;
                     state_.panel_pinned = false;
                     state_.hover_inside = false;
+                    state_.hud.reset();
                     hover_leave_deadline_ms_.reset();
+                } else {
+                    sync_projected_position(now_ms);
+                }
+            }
+            break;
+
+        case EventType::SessionLockChanged:
+            if (state_.session_locked != ev.flag) {
+                state_.session_locked = ev.flag;
+                if (state_.session_locked) {
+                    state_.panel_open = false;
+                    state_.panel_pinned = false;
+                    state_.hover_inside = false;
+                    state_.hud.reset();
+                    hover_leave_deadline_ms_.reset();
+                } else {
+                    sync_projected_position(now_ms);
+                }
+            }
+            break;
+
+        case EventType::ScreenOffChanged:
+            if (state_.screen_off != ev.flag) {
+                state_.screen_off = ev.flag;
+                if (state_.screen_off) {
+                    state_.panel_open = false;
+                    state_.panel_pinned = false;
+                    state_.hover_inside = false;
+                    state_.hud.reset();
+                    hover_leave_deadline_ms_.reset();
+                } else {
+                    sync_projected_position(now_ms);
                 }
             }
             break;
 
         case EventType::ClockUpdated:
-            if (state_.clock_hour != ev.hour || state_.clock_minute != ev.minute) {
+            if (state_.clock_hour != ev.hour || state_.clock_minute != ev.minute ||
+                (!ev.text.empty() && state_.clock_text != ev.text)) {
                 state_.clock_hour = ev.hour;
                 state_.clock_minute = ev.minute;
+                if (!ev.text.empty()) {
+                    state_.clock_text = ev.text;
+                }
                 fx.clock_changed = true;
             }
             break;
 
         case EventType::PointerHoverChanged:
             state_.hover_inside = ev.flag;
-            if (state_.tray_paused || state_.fullscreen_suppressed) {
+            if (state_.tray_paused || state_.fullscreen_suppressed || state_.session_locked || state_.screen_off) {
                 break;
             }
             if (ev.flag) {
@@ -123,8 +289,10 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 if (!state_.panel_open) {
                     state_.panel_open = true;
                     state_.panel_pinned = false;
+                    state_.hud.reset();
                     if (state_.media.has_value()) {
                         state_.active_tab = PanelTab::Music;
+                        sync_projected_position(now_ms);
                     }
                 }
             } else if (state_.panel_open && !state_.panel_pinned) {
@@ -133,10 +301,11 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             break;
 
         case EventType::SummonFromKeyboard:
-            if (state_.tray_paused || state_.fullscreen_suppressed) {
+            if (state_.tray_paused || state_.fullscreen_suppressed || state_.session_locked || state_.screen_off) {
                 break;
             }
             hover_leave_deadline_ms_.reset();
+            state_.hud.reset();
             if (state_.panel_open) {
                 state_.panel_open = false;
                 state_.panel_pinned = false;
@@ -146,6 +315,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 state_.panel_pinned = true;
                 if (state_.media.has_value()) {
                     state_.active_tab = PanelTab::Music;
+                    sync_projected_position(now_ms);
                 }
                 fx.take_focus = true;
             }
@@ -172,65 +342,226 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
         case EventType::SelectTab:
             if (state_.active_tab != ev.tab) {
                 state_.active_tab = ev.tab;
+                if (ev.tab == PanelTab::Music) {
+                    sync_projected_position(now_ms);
+                }
                 fx.tab_changed = true;
+            }
+            break;
+
+        case EventType::CycleMediaSession:
+            if (state_.sessions.size() > 1) {
+                size_t cur_idx = 0;
+                for (size_t i = 0; i < state_.sessions.size(); ++i) {
+                    if (state_.selected_session_id.has_value() &&
+                        state_.sessions[i].id == *state_.selected_session_id) {
+                        cur_idx = i;
+                        break;
+                    }
+                }
+                const size_t next_idx = (cur_idx + 1) % state_.sessions.size();
+                state_.selected_session_id = state_.sessions[next_idx].id;
+                fx.track_changed = true;
+            }
+            break;
+
+        case EventType::RealMediaUpdated: {
+            state_.sessions = ev.real_sessions;
+            if (ev.real_media.has_value()) {
+                const bool prev_real = state_.media.has_value();
+                const bool same_track = prev_real &&
+                    !state_.media->simulated &&
+                    state_.media->session_id == ev.real_media->session_id &&
+                    state_.media->title == ev.real_media->title &&
+                    state_.media->artist == ev.real_media->artist &&
+                    state_.media->cover_hash == ev.real_media->cover_hash &&
+                    state_.media->cover_bgra.size() == ev.real_media->cover_bgra.size() &&
+                    state_.media->accent == ev.real_media->accent;
+                state_.media = ev.real_media;
+                if (state_.media->anchor_mono_ms == 0 && state_.media->anchor_position_sec == 0) {
+                    state_.media->anchor_position_sec = state_.media->position_sec;
+                    state_.media->anchor_mono_ms = now_ms;
+                }
+                sync_projected_position(now_ms);
+                state_.selected_session_id = ev.real_media->session_id;
+                if (same_track) {
+                    fx.playback_ticked = true;
+                } else {
+                    fx.track_changed = true;
+                }
+                fx.sync_tray = true;
+            } else if (state_.media.has_value() && !state_.media->simulated) {
+                state_.media.reset();
+                state_.selected_session_id.reset();
+                fx.track_changed = true;
+                fx.sync_tray = true;
+            }
+            break;
+        }
+
+        case EventType::RealDeviceUpdated: {
+            const auto prev_dev = state_.device;
+            state_.device = ev.device;
+            const bool audio_changed = (prev_dev.audio_available != ev.device.audio_available)
+                || (prev_dev.volume_pct != ev.device.volume_pct)
+                || (prev_dev.muted != ev.device.muted);
+            const bool bright_changed = (prev_dev.brightness_supported && ev.device.brightness_supported &&
+                prev_dev.brightness_pct != ev.device.brightness_pct);
+            const bool bat_changed = (prev_dev.has_battery != ev.device.has_battery)
+                || (prev_dev.battery_pct != ev.device.battery_pct)
+                || (prev_dev.charging != ev.device.charging);
+
+            if (audio_changed || bright_changed || bat_changed || prev_dev.output_name != ev.device.output_name) {
+                fx.device_changed = true;
+                if (bat_changed) fx.clock_changed = true;
+            }
+
+            // Never interrupt active panel input with HUD; discard HUD if fullscreen/paused
+            const bool can_hud = !ev.suppress_hud && !state_.panel_open &&
+                !state_.tray_paused && !state_.fullscreen_suppressed &&
+                !state_.session_locked && !state_.screen_off;
+            if (can_hud) {
+                if (audio_changed && ev.device.audio_available && state_.config.hud_volume_enabled) {
+                    state_.hud = HudState{
+                        ev.device.muted ? HudKind::Mute : HudKind::Volume,
+                        ev.device.volume_pct,
+                        ev.device.muted,
+                        now_ms + HUD_HOLD_MS,
+                    };
+                    fx.hud_changed = true;
+                } else if (bright_changed && ev.device.brightness_supported && state_.config.hud_brightness_enabled) {
+                    state_.hud = HudState{
+                        HudKind::Brightness,
+                        ev.device.brightness_pct,
+                        false,
+                        now_ms + HUD_HOLD_MS,
+                    };
+                    fx.hud_changed = true;
+                }
+            }
+            break;
+        }
+
+        case EventType::DeviceMuteToggleClicked:
+            if (state_.device.audio_available) {
+                fx.remote_cmd = AppEffects::RemoteCmd::ToggleMute;
+            }
+            break;
+
+        case EventType::DeviceVolumeRatio:
+            if (state_.device.audio_available) {
+                const int pct = std::clamp(static_cast<int>(std::lround(ev.ratio * 100.0f)), 0, 100);
+                state_.device.volume_pct = pct;
+                fx.device_changed = true;
+                fx.remote_cmd = AppEffects::RemoteCmd::SetVolumePct;
+                fx.remote_volume_pct = pct;
+            }
+            break;
+
+        case EventType::DeviceVolumeDelta:
+            if (state_.device.audio_available) {
+                const int pct = std::clamp(state_.device.volume_pct + ev.delta, 0, 100);
+                state_.device.volume_pct = pct;
+                fx.device_changed = true;
+                fx.remote_cmd = AppEffects::RemoteCmd::SetVolumePct;
+                fx.remote_volume_pct = pct;
             }
             break;
 
         case EventType::PlayPauseClicked:
             if (state_.media.has_value()) {
-                state_.media->playing = !state_.media->playing;
-                fx.playback_ticked = true;
+                if (state_.media->simulated) {
+                    if (state_.media->playing) {
+                        sync_projected_position(now_ms);
+                    }
+                    state_.media->playing = !state_.media->playing;
+                    state_.media->anchor_position_sec = state_.media->position_sec;
+                    state_.media->anchor_mono_ms = now_ms;
+                    fx.playback_ticked = true;
+                } else if (state_.media->can_play_pause) {
+                    fx.remote_cmd = AppEffects::RemoteCmd::PlayPause;
+                    fx.remote_session_id = state_.media->session_id;
+                }
             }
             break;
 
         case EventType::PrevTrackClicked:
-            if (state_.media.has_value() && !state_.playlist.empty()) {
-                state_.playlist_index = (state_.playlist_index + state_.playlist.size() - 1) % state_.playlist.size();
-                const bool keep_play = state_.media->playing;
-                state_.media = state_.playlist[state_.playlist_index];
-                state_.media->playing = keep_play;
-                fx.track_changed = true;
+            if (state_.media.has_value()) {
+                if (state_.media->simulated && !state_.playlist.empty()) {
+                    state_.playlist_index = (state_.playlist_index + state_.playlist.size() - 1) % state_.playlist.size();
+                    const bool keep_play = state_.media->playing;
+                    state_.media = state_.playlist[state_.playlist_index];
+                    state_.media->playing = keep_play;
+                    state_.media->anchor_position_sec = state_.media->position_sec;
+                    state_.media->anchor_mono_ms = now_ms;
+                    fx.track_changed = true;
+                } else if (!state_.media->simulated && state_.media->can_prev) {
+                    fx.remote_cmd = AppEffects::RemoteCmd::Prev;
+                    fx.remote_session_id = state_.media->session_id;
+                }
             }
             break;
 
         case EventType::NextTrackClicked:
-            if (state_.media.has_value() && !state_.playlist.empty()) {
-                state_.playlist_index = (state_.playlist_index + 1) % state_.playlist.size();
-                const bool keep_play = state_.media->playing;
-                state_.media = state_.playlist[state_.playlist_index];
-                state_.media->playing = keep_play;
-                fx.track_changed = true;
+            if (state_.media.has_value()) {
+                if (state_.media->simulated && !state_.playlist.empty()) {
+                    state_.playlist_index = (state_.playlist_index + 1) % state_.playlist.size();
+                    const bool keep_play = state_.media->playing;
+                    state_.media = state_.playlist[state_.playlist_index];
+                    state_.media->playing = keep_play;
+                    state_.media->anchor_position_sec = state_.media->position_sec;
+                    state_.media->anchor_mono_ms = now_ms;
+                    fx.track_changed = true;
+                } else if (!state_.media->simulated && state_.media->can_next) {
+                    fx.remote_cmd = AppEffects::RemoteCmd::Next;
+                    fx.remote_session_id = state_.media->session_id;
+                }
             }
             break;
 
         case EventType::SeekRatio:
-            if (state_.media.has_value() && state_.media->duration_sec > 0) {
+            if (state_.media.has_value() && state_.media->can_seek && state_.media->duration_sec > 0) {
                 const float r = std::clamp(ev.ratio, 0.0f, 1.0f);
-                state_.media->position_sec = static_cast<uint32_t>(std::lround(r * state_.media->duration_sec));
+                const uint32_t target = static_cast<uint32_t>(std::lround(r * state_.media->duration_sec));
+                state_.media->position_sec = target;
+                state_.media->anchor_position_sec = target;
+                state_.media->anchor_mono_ms = now_ms;
                 fx.playback_ticked = true;
+                if (!state_.media->simulated) {
+                    fx.remote_cmd = AppEffects::RemoteCmd::SeekSec;
+                    fx.remote_session_id = state_.media->session_id;
+                    fx.remote_seek_sec = target;
+                }
             }
             break;
 
         case EventType::ToggleSimulatedMedia:
-            if (state_.media.has_value()) {
+            if (state_.media.has_value() && state_.media->simulated) {
                 state_.media.reset();
             } else if (!state_.playlist.empty()) {
                 state_.media = state_.playlist[state_.playlist_index % state_.playlist.size()];
+                state_.media->anchor_position_sec = state_.media->position_sec;
+                state_.media->anchor_mono_ms = now_ms;
             }
             fx.track_changed = true;
+            fx.sync_tray = true;
             break;
 
         case EventType::ClearMedia:
             if (state_.media.has_value()) {
                 state_.media.reset();
                 fx.track_changed = true;
+                fx.sync_tray = true;
             }
             break;
 
         case EventType::PlaybackTick1s:
             if (state_.media.has_value() && state_.media->playing && state_.media->duration_sec > 0) {
-                state_.media->position_sec = (state_.media->position_sec + 1) % state_.media->duration_sec;
-                fx.playback_ticked = true;
+                const uint32_t prev_sec = state_.media->position_sec;
+                sync_projected_position(now_ms);
+                if (state_.media->position_sec != prev_sec) {
+                    fx.playback_ticked = true;
+                }
             }
             break;
 
@@ -255,12 +586,25 @@ AppEffects StateMachine::tick(uint64_t now_ms) {
             state_.panel_open = false;
         }
     }
+    if (state_.hud.has_value() && now_ms >= state_.hud->expires_ms) {
+        state_.hud.reset();
+        fx.hud_changed = true;
+    }
     sync_visual_and_effects(prev, fx, now_ms);
     return fx;
 }
 
 std::optional<uint64_t> StateMachine::next_deadline_ms() const {
-    return hover_leave_deadline_ms_;
+    if (hover_leave_deadline_ms_.has_value() && state_.hud.has_value()) {
+        return std::min(*hover_leave_deadline_ms_, state_.hud->expires_ms);
+    }
+    if (hover_leave_deadline_ms_.has_value()) {
+        return hover_leave_deadline_ms_;
+    }
+    if (state_.hud.has_value()) {
+        return state_.hud->expires_ms;
+    }
+    return std::nullopt;
 }
 
 } // namespace gogo::core

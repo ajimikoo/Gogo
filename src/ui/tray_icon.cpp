@@ -7,22 +7,23 @@ namespace gogo::ui {
 
 namespace {
 
-constexpr UINT IDI_APP_ICON = 101;
+constexpr UINT IDI_TRAY_ICON = 103;
 constexpr UINT IDI_MONO_ICON = 102;
 
 enum TrayCmd : UINT {
     CMD_TOGGLE_PANEL = 2001,
-    CMD_TOGGLE_SIM = 2002,
-    CMD_PLAY_PAUSE = 2003,
-    CMD_NEXT_TRACK = 2004,
-    CMD_SHAPE_NOTCH = 2005,
-    CMD_SHAPE_CAPSULE = 2006,
-    CMD_HIDE_IDLE = 2007,
-    CMD_SCALE_SMALL = 2008,
-    CMD_SCALE_STD = 2009,
-    CMD_SCALE_LARGE = 2010,
-    CMD_PAUSE_DISPLAY = 2011,
-    CMD_SLOW_MOTION = 2012,
+    CMD_OPEN_SETTINGS = 2002,
+    CMD_TOGGLE_SIM = 2003,
+    CMD_PLAY_PAUSE = 2004,
+    CMD_NEXT_TRACK = 2005,
+    CMD_SHAPE_NOTCH = 2006,
+    CMD_SHAPE_CAPSULE = 2007,
+    CMD_HIDE_IDLE = 2008,
+    CMD_SCALE_SMALL = 2009,
+    CMD_SCALE_STD = 2010,
+    CMD_SCALE_LARGE = 2011,
+    CMD_PAUSE_DISPLAY = 2012,
+    CMD_SLOW_MOTION = 2013,
     CMD_QUIT = 2099,
 };
 
@@ -45,7 +46,7 @@ void TrayManager::add_or_update(const core::AppState& state) {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY_ICON;
 
-    const UINT icon_id = state.high_contrast ? IDI_MONO_ICON : IDI_APP_ICON;
+    const UINT icon_id = state.high_contrast ? IDI_MONO_ICON : IDI_TRAY_ICON;
     nid.hIcon = static_cast<HICON>(LoadImageW(
         hinst_,
         MAKEINTRESOURCEW(icon_id),
@@ -69,6 +70,20 @@ void TrayManager::add_or_update(const core::AppState& state) {
     }
 }
 
+void TrayManager::show_first_run_hint(const core::AppState& state) {
+    if (!added_) return;
+    const auto& s = core::ui_strings(state.config.language);
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd_;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    wcscpy_s(nid.szInfoTitle, s.first_run_title);
+    wcscpy_s(nid.szInfo, s.first_run_body);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
 void TrayManager::handle_taskbar_created(const core::AppState& state) {
     added_ = false;
     add_or_update(state);
@@ -84,13 +99,17 @@ void TrayManager::remove() {
     added_ = false;
 }
 
-std::optional<core::AppEvent> TrayManager::show_context_menu(const core::AppState& state) {
+TrayMenuResult TrayManager::show_context_menu(const core::AppState& state) {
     const auto& s = core::ui_strings(state.config.language);
+    TrayMenuResult res{};
     HMENU menu = CreatePopupMenu();
-    if (!menu) return std::nullopt;
+    if (!menu) return res;
 
     AppendMenuW(menu, MF_STRING, CMD_TOGGLE_PANEL, s.tray_show_panel);
-    AppendMenuW(menu, MF_STRING | (state.media.has_value() ? MF_CHECKED : 0), CMD_TOGGLE_SIM, s.tray_toggle_sim);
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, s.tray_settings);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const bool sim_active = state.media.has_value() && state.media->simulated;
+    AppendMenuW(menu, MF_STRING | (sim_active ? MF_CHECKED : 0), CMD_TOGGLE_SIM, s.tray_toggle_sim);
     if (state.media.has_value()) {
         AppendMenuW(menu, MF_STRING, CMD_PLAY_PAUSE, s.tray_play_pause);
         AppendMenuW(menu, MF_STRING, CMD_NEXT_TRACK, s.tray_next_track);
@@ -117,55 +136,71 @@ std::optional<core::AppEvent> TrayManager::show_context_menu(const core::AppStat
 
     core::AppEvent ev{};
     switch (cmd) {
+        case CMD_OPEN_SETTINGS:
+            res.open_settings = true;
+            return res;
         case CMD_TOGGLE_PANEL:
             ev.type = core::EventType::SummonFromKeyboard;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_TOGGLE_SIM:
             ev.type = core::EventType::ToggleSimulatedMedia;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_PLAY_PAUSE:
             ev.type = core::EventType::PlayPauseClicked;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_NEXT_TRACK:
             ev.type = core::EventType::NextTrackClicked;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_SHAPE_NOTCH:
             ev.type = core::EventType::SetShape;
             ev.shape = core::OverlayShape::Notch;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_SHAPE_CAPSULE:
             ev.type = core::EventType::SetShape;
             ev.shape = core::OverlayShape::Capsule;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_HIDE_IDLE:
             ev.type = core::EventType::SetHideWhenIdle;
             ev.flag = !state.config.hide_when_idle;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_SCALE_SMALL:
             ev.type = core::EventType::SetScale;
             ev.scale = core::PanelScale::Small;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_SCALE_STD:
             ev.type = core::EventType::SetScale;
             ev.scale = core::PanelScale::Standard;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_SCALE_LARGE:
             ev.type = core::EventType::SetScale;
             ev.scale = core::PanelScale::Large;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_PAUSE_DISPLAY:
             ev.type = core::EventType::SetTrayPaused;
             ev.flag = !state.tray_paused;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_SLOW_MOTION:
             ev.type = core::EventType::SetSlowMotion;
             ev.flag = !state.config.slow_motion;
-            return ev;
+            res.event = ev;
+            return res;
         case CMD_QUIT:
             ev.type = core::EventType::TrayQuit;
-            return ev;
+            res.event = ev;
+            return res;
         default:
-            return std::nullopt;
+            return res;
     }
 }
 
