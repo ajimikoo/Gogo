@@ -648,27 +648,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
 
+        case WM_RBUTTONDOWN:
         case WM_RBUTTONUP:
-            ctrl->tracking_mouse = false;
-            if (ctrl->tray) {
-                const auto res = ctrl->tray->show_context_menu(ctrl->sm.state());
-                if (res.open_settings && ctrl->settings_win) {
-                    ctrl->settings_win->open_or_focus(ctrl->sm.state());
-                } else if (res.event) {
-                    ctrl->dispatch(*res.event);
-                }
-            }
-            if (ctrl->sm.state().visual_state == core::VisualState::Expanded && !ctrl->sm.state().panel_pinned) {
-                POINT pt{};
-                if (GetCursorPos(&pt)) {
-                    const auto g = ctrl->current_visible_geom();
-                    const float lx = static_cast<float>(pt.x - g.surface_px.x) / g.dpi_scale;
-                    const float ly = static_cast<float>(pt.y - g.surface_px.y) / g.dpi_scale;
-                    if (!core::point_in_surface_contour(g, lx, ly)) {
-                        ctrl->dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = false});
-                    }
-                }
-            }
+        case WM_RBUTTONDBLCLK:
+        case WM_CONTEXTMENU:
             return 0;
 
         case WM_KEYDOWN: {

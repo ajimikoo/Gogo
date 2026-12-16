@@ -320,6 +320,15 @@ std::string run_click_probe(AppController& ctrl) {
     const auto orig_shape = ctrl.sm.state().config.shape;
     std::string res = test_shape(core::OverlayShape::Notch, "notch");
     res += "\n" + test_shape(core::OverlayShape::Capsule, "capsule");
+    // Verify overlay right-click / context-menu messages are ignored without opening a menu
+    const LPARAM center_lp = MAKELPARAM(static_cast<int>(ctrl.current_visible_geom().local_body.center_x()),
+                                        static_cast<int>(ctrl.current_visible_geom().local_body.center_y()));
+    const LRESULT rdown = SendMessageW(ctrl.hwnd, WM_RBUTTONDOWN, MK_RBUTTON, center_lp);
+    const LRESULT rup = SendMessageW(ctrl.hwnd, WM_RBUTTONUP, 0, center_lp);
+    const LRESULT ctx = SendMessageW(ctrl.hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(ctrl.hwnd), center_lp);
+    const bool rclick_ignored = (rdown == 0 && rup == 0 && ctx == 0 &&
+        ctrl.sm.state().visual_state != core::VisualState::Expanded);
+    res += "\noverlay_right_click_disabled: pass=" + std::string(rclick_ignored ? "true" : "false");
     ctrl.dispatch(core::AppEvent{.type = core::EventType::SetShape, .shape = orig_shape});
     pump_messages_briefly();
     return res;
