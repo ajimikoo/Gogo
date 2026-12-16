@@ -142,6 +142,7 @@ core::AppConfig load_config_from_path(const std::filesystem::path& path, const c
     if (auto b = parse_bool(json, "show_mascot")) cfg.show_mascot = *b;
     if (auto b = parse_bool(json, "hotkey_enabled")) cfg.hotkey_enabled = *b;
     if (auto b = parse_bool(json, "first_run_hint_shown")) cfg.first_run_hint_shown = *b;
+    if (auto b = parse_bool(json, "lyrics_enabled")) cfg.lyrics_enabled = *b;
 
     return cfg;
 }
@@ -171,7 +172,8 @@ bool save_config_to_path(const std::filesystem::path& path, const core::AppConfi
        << "  \"show_battery\": " << bstr(cfg.show_battery) << ",\n"
        << "  \"show_mascot\": " << bstr(cfg.show_mascot) << ",\n"
        << "  \"hotkey_enabled\": " << bstr(cfg.hotkey_enabled) << ",\n"
-       << "  \"first_run_hint_shown\": " << bstr(cfg.first_run_hint_shown) << "\n"
+       << "  \"first_run_hint_shown\": " << bstr(cfg.first_run_hint_shown) << ",\n"
+       << "  \"lyrics_enabled\": " << bstr(cfg.lyrics_enabled) << "\n"
        << "}\n";
 
     std::filesystem::path tmp = path;

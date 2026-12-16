@@ -87,15 +87,146 @@ struct MediaTrack {
     uint64_t anchor_mono_ms = 0;
 };
 
+struct LyricLine {
+    uint32_t time_ms = 0;
+    std::wstring text;
+};
+
+enum class LyricsStatus {
+    Disabled = 0,
+    Loading = 1,
+    Synced = 2,
+    Unsynced = 3,
+    NotFound = 4,
+    Simulated = 5,
+};
+
+struct LyricsState {
+    LyricsStatus status = LyricsStatus::Disabled;
+    std::wstring track_key;
+    std::vector<LyricLine> lines;
+};
+
+inline uint64_t project_position_ms(const MediaTrack& track, uint64_t now_mono_ms) {
+    if (!track.playing || track.duration_sec == 0) {
+        return static_cast<uint64_t>(
+            (track.duration_sec > 0) ? std::min(track.position_sec, track.duration_sec) : track.position_sec) * 1000ULL;
+    }
+    const uint64_t elapsed_ms = (now_mono_ms > track.anchor_mono_ms) ? (now_mono_ms - track.anchor_mono_ms) : 0ULL;
+    const uint64_t base_ms = static_cast<uint64_t>(track.anchor_position_sec) * 1000ULL + elapsed_ms;
+    const uint64_t dur_ms = static_cast<uint64_t>(track.duration_sec) * 1000ULL;
+    return std::min(base_ms, dur_ms);
+}
+
 inline uint32_t project_position_sec(const MediaTrack& track, uint64_t now_mono_ms) {
     if (!track.playing || track.duration_sec == 0) {
         return (track.duration_sec > 0)
             ? std::min(track.position_sec, track.duration_sec)
             : track.position_sec;
     }
-    const uint64_t elapsed_ms = (now_mono_ms > track.anchor_mono_ms) ? (now_mono_ms - track.anchor_mono_ms) : 0ULL;
-    const uint64_t proj = static_cast<uint64_t>(track.anchor_position_sec) + (elapsed_ms / 1000ULL);
-    return static_cast<uint32_t>(std::min<uint64_t>(proj, track.duration_sec));
+    return static_cast<uint32_t>(project_position_ms(track, now_mono_ms) / 1000ULL);
+}
+
+inline int active_lyric_index(const LyricsState& lyrics, uint64_t pos_ms) {
+    if (lyrics.lines.empty()) {
+        return -1;
+    }
+    int idx = -1;
+    for (size_t i = 0; i < lyrics.lines.size(); ++i) {
+        if (lyrics.lines[i].time_ms <= pos_ms) {
+            idx = static_cast<int>(i);
+        } else {
+            break;
+        }
+    }
+    return idx;
+}
+
+inline std::vector<LyricLine> simulated_lyrics_for(const std::wstring& title) {
+    if (title == L"Pasang") {
+        return {
+            {0, L"Ombak tenang menyentuh tepian pagi"},
+            {68000, L"Angin membawa nada dari pelabuhan"},
+            {75000, L"Menyapa langkah di bawah langit biru"},
+            {84000, L"Pasang surut waktu terus berputar"},
+            {95000, L"Tetap tenang dalam irama malam"},
+        };
+    }
+    return {
+        {0, L"Senja turun di ujung dermaga"},
+        {42000, L"Lampu kapal menyala satu per satu"},
+        {52000, L"Nada hangat mengalir pelan di udara"},
+    };
+}
+
+inline std::vector<LyricLine> parse_lrc_text(const std::wstring& raw) {
+    std::vector<LyricLine> lines;
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t eol = raw.find(L'\n', pos);
+        if (eol == std::wstring::npos) eol = raw.size();
+        std::wstring line = raw.substr(pos, eol - pos);
+        pos = (eol < raw.size()) ? (eol + 1) : eol;
+        while (!line.empty() && (line.back() == L'\r' || line.back() == L' ')) {
+            line.pop_back();
+        }
+        std::vector<uint32_t> stamps;
+        size_t cur = 0;
+        while (cur < line.size() && line[cur] == L'[') {
+            const size_t close = line.find(L']', cur + 1);
+            if (close == std::wstring::npos) break;
+            const std::wstring tag = line.substr(cur + 1, close - cur - 1);
+            const size_t colon = tag.find(L':');
+            if (colon != std::wstring::npos && colon > 0 && tag[0] >= L'0' && tag[0] <= L'9') {
+                uint32_t min_v = 0;
+                bool ok_min = true;
+                for (size_t k = 0; k < colon; ++k) {
+                    if (tag[k] < L'0' || tag[k] > L'9') { ok_min = false; break; }
+                    min_v = min_v * 10u + static_cast<uint32_t>(tag[k] - L'0');
+                }
+                if (ok_min && colon + 1 < tag.size()) {
+                    const std::wstring sec_part = tag.substr(colon + 1);
+                    const size_t dot = sec_part.find_first_of(L".:");
+                    const std::wstring sec_whole = (dot == std::wstring::npos) ? sec_part : sec_part.substr(0, dot);
+                    uint32_t sec_v = 0;
+                    bool ok_sec = !sec_whole.empty();
+                    for (wchar_t ch : sec_whole) {
+                        if (ch < L'0' || ch > L'9') { ok_sec = false; break; }
+                        sec_v = sec_v * 10u + static_cast<uint32_t>(ch - L'0');
+                    }
+                    uint32_t ms_v = 0;
+                    if (ok_sec && dot != std::wstring::npos && dot + 1 < sec_part.size()) {
+                        const std::wstring frac = sec_part.substr(dot + 1);
+                        uint32_t scale = 100u;
+                        for (size_t k = 0; k < frac.size() && scale >= 1u; ++k) {
+                            if (frac[k] < L'0' || frac[k] > L'9') break;
+                            ms_v += static_cast<uint32_t>(frac[k] - L'0') * scale;
+                            scale /= 10u;
+                        }
+                    }
+                    if (ok_sec) {
+                        stamps.push_back(min_v * 60000u + sec_v * 1000u + ms_v);
+                        cur = close + 1;
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        if (stamps.empty()) continue;
+        std::wstring lyric = (cur < line.size()) ? line.substr(cur) : L"";
+        size_t start = 0;
+        while (start < lyric.size() && lyric[start] == L' ') ++start;
+        lyric = lyric.substr(start);
+        if (lyric.empty()) lyric = L"\x266A";
+        for (uint32_t ts : stamps) {
+            lines.push_back(LyricLine{ts, lyric});
+        }
+    }
+    std::stable_sort(lines.begin(), lines.end(), [](const LyricLine& a, const LyricLine& b) {
+        return a.time_ms < b.time_ms;
+    });
+    return lines;
 }
 
 enum class HudKind {
@@ -164,6 +295,7 @@ struct AppConfig {
     bool show_mascot = true;
     bool hotkey_enabled = false;
     bool first_run_hint_shown = false;
+    bool lyrics_enabled = false; // Strict opt-in: off by default
 };
 
 struct AppState {
@@ -192,6 +324,9 @@ struct AppState {
     bool hover_inside = false;
     bool panel_open = false;
     bool panel_pinned = false;
+    bool music_volume_open = false;
+    LyricsState lyrics{};
+    int active_lyric_idx = -1;
 
     bool effective_reduced_motion() const {
         return config.reduced_motion || system_reduced_motion;
@@ -226,6 +361,12 @@ enum class EventType {
     ClickedOutside,
     SelectTab,
     CycleMediaSession,
+    SessionPrevClicked,
+    SessionNextClicked,
+    ToggleLyricsClicked,
+    ToggleMusicVolumeClicked,
+    LyricsUpdated,
+    LyricTick,
     RealMediaUpdated,
     RealDeviceUpdated,
     DeviceMuteToggleClicked,
@@ -257,6 +398,7 @@ struct AppEvent {
     std::optional<MediaTrack> real_media;
     std::vector<MediaSessionInfo> real_sessions;
     DeviceStatus device{};
+    LyricsState lyrics{};
     bool suppress_hud = false;
 };
 
@@ -264,6 +406,8 @@ struct AppEffects {
     bool visual_changed = false;
     bool track_changed = false;
     bool playback_ticked = false;
+    bool lyrics_changed = false;
+    bool request_lyrics_fetch = false;
     bool clock_changed = false;
     bool tab_changed = false;
     bool theme_changed = false;

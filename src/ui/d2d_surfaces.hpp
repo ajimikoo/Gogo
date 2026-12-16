@@ -48,6 +48,12 @@ struct SurfaceResources {
     winrt::Windows::UI::Composition::CompositionDrawingSurface tab_labels[3]{nullptr, nullptr, nullptr};
 
     winrt::Windows::UI::Composition::CompositionDrawingSurface placeholder_time{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface session_prev_icon{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface session_next_icon{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface lyric_icon_off{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface lyric_icon_on{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface lyric_line{nullptr};
+    winrt::Windows::UI::Composition::CompositionDrawingSurface music_vol_pct{nullptr};
     winrt::Windows::UI::Composition::CompositionDrawingSurface session_pill{nullptr};
 
     winrt::Windows::UI::Composition::CompositionDrawingSurface device_mute_icon{nullptr};
@@ -69,6 +75,8 @@ public:
     void rebuild_device_surfaces(const core::AppState& state, float dpi_scale);
     void rebuild_hud_surfaces(const core::AppState& state, float dpi_scale);
     void update_time_labels(uint32_t position_sec, uint32_t duration_sec, float dpi_scale, bool high_contrast);
+    void update_lyric_surface(const core::AppState& state, float dpi_scale);
+    void update_music_volume_label(const core::AppState& state, float dpi_scale);
     void check_or_recover_device(float dpi_scale, const core::AppState& state);
 
     SurfaceResources& resources() { return res_; }

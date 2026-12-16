@@ -280,6 +280,7 @@ void test_m1_settings_persistence_roundtrip() {
     src.show_battery = false;
     src.hotkey_enabled = true;
     src.first_run_hint_shown = true;
+    src.lyrics_enabled = true;
 
     assert(gogo::platform::save_config_to_path(tmp, src));
     const AppConfig loaded = gogo::platform::load_config_from_path(tmp, AppConfig{});
@@ -295,6 +296,7 @@ void test_m1_settings_persistence_roundtrip() {
     assert(!loaded.show_battery);
     assert(loaded.hotkey_enabled);
     assert(loaded.first_run_hint_shown);
+    assert(loaded.lyrics_enabled);
 
     // Corrupt file recovers safely to fallback defaults
     {
@@ -378,6 +380,81 @@ void test_playback_projection_paused_idle_power_and_reduced_motion() {
     assert(fx.immediate && fx.visual_changed && !sm.state().effective_reduced_motion());
 }
 
+void test_music_lyrics_inline_volume_and_session_arrows() {
+    // 1. LRC parser: timestamps, multi-tag lines, sorting, empty tag skip
+    const std::wstring sample_lrc =
+        L"[00:12.50]Second line\n"
+        L"[00:05.00][00:25.125]Repeated hook\n"
+        L"[00:18.00]\n";
+    const auto parsed = parse_lrc_text(sample_lrc);
+    assert(parsed.size() == 4);
+    assert(parsed[0].time_ms == 5000 && parsed[0].text == L"Repeated hook");
+    assert(parsed[1].time_ms == 12500 && parsed[1].text == L"Second line");
+    assert(parsed[2].time_ms == 18000 && parsed[2].text == L"\x266A");
+    assert(parsed[3].time_ms == 25125 && parsed[3].text == L"Repeated hook");
+
+    // 2. Geometry & hit testing for Lyrics button, Volume button, inline volume row, and 2-session arrows
+    const WorkAreaDip wa{0.0f, 0.0f, 1920.0f, 1040.0f};
+    const auto base_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, false);
+    const auto lyric_exp = compute_geometry(OverlayShape::Notch, VisualState::Expanded, PanelScale::Standard, wa, 1.0f, true);
+    assert(std::abs((lyric_exp.local_body.height - base_exp.local_body.height) - 26.0f) < 0.01f);
+
+    // Without 2+ sessions, arrow areas fall back to Body; with 2+ sessions, hit SessionPrev/SessionNext
+    assert(hit_test_local_dip(base_exp, base_exp.session_prev_hit.center_x(), base_exp.session_prev_hit.center_y(), PanelTab::Music, false, false) == HitZone::Body);
+    assert(hit_test_local_dip(base_exp, base_exp.session_prev_hit.center_x(), base_exp.session_prev_hit.center_y(), PanelTab::Music, true, false) == HitZone::SessionPrev);
+    assert(hit_test_local_dip(base_exp, base_exp.session_next_hit.center_x(), base_exp.session_next_hit.center_y(), PanelTab::Music, true, false) == HitZone::SessionNext);
+    assert(hit_test_local_dip(base_exp, base_exp.lyric_hit.center_x(), base_exp.lyric_hit.center_y(), PanelTab::Music, false, false) == HitZone::MusicLyric);
+    assert(hit_test_local_dip(base_exp, base_exp.music_vol_hit.center_x(), base_exp.music_vol_hit.center_y(), PanelTab::Music, false, false) == HitZone::MusicVolume);
+    assert(hit_test_local_dip(base_exp, base_exp.seek_hit.center_x(), base_exp.seek_hit.center_y(), PanelTab::Music, false, false) == HitZone::SeekBar);
+    assert(hit_test_local_dip(base_exp, base_exp.music_vol_track_hit.center_x(), base_exp.music_vol_track_hit.center_y(), PanelTab::Music, false, true) == HitZone::MusicVolumeTrack);
+    assert(hit_test_local_dip(base_exp, base_exp.music_vol_mute_hit.center_x(), base_exp.music_vol_mute_hit.center_y(), PanelTab::Music, false, true) == HitZone::DeviceMute);
+
+    // 3. Opt-in lyrics toggle, simulated lyrics progression, stale track_key guard, inline volume auto-close, SessionPrev/Next
+    AppState init{};
+    MediaTrack sim = simulated_playlist()[0];
+    sim.playing = true;
+    sim.position_sec = 0;
+    sim.anchor_position_sec = 0;
+    sim.anchor_mono_ms = 100;
+    init.media = sim;
+    init.sessions = {
+        {L"spotify.exe", L"Spotify", sim.title, sim.artist, true},
+        {L"youtube.exe", L"YouTube", L"Clip", L"Channel", false},
+    };
+    init.selected_session_id = L"spotify.exe";
+    StateMachine sm(init);
+    assert(!sm.state().config.lyrics_enabled);
+
+    sm.handle_event(AppEvent{.type = EventType::SummonFromKeyboard}, 100);
+    auto fx = sm.handle_event(AppEvent{.type = EventType::ToggleLyricsClicked}, 200);
+    assert(sm.state().config.lyrics_enabled);
+    assert(fx.save_config && fx.lyrics_changed && fx.visual_changed);
+    assert(sm.state().lyrics.status == LyricsStatus::Simulated);
+    assert(sm.state().active_lyric_idx == 0);
+
+    // Stale external lyrics with mismatched track_key are rejected
+    LyricsState stale{};
+    stale.status = LyricsStatus::Synced;
+    stale.track_key = L"other|song";
+    stale.lines = {{0, L"Wrong track"}};
+    fx = sm.handle_event(AppEvent{.type = EventType::LyricsUpdated, .lyrics = stale}, 250);
+    assert(!fx.lyrics_changed);
+
+    // Advancing clock + LyricTick selects later line
+    fx = sm.handle_event(AppEvent{.type = EventType::LyricTick}, 70000);
+    assert(fx.lyrics_changed && sm.state().active_lyric_idx >= 1);
+
+    // Inline music volume toggle opens slider and resets cleanly on panel collapse
+    fx = sm.handle_event(AppEvent{.type = EventType::ToggleMusicVolumeClicked}, 70100);
+    assert(fx.device_changed && sm.state().music_volume_open);
+    sm.handle_event(AppEvent{.type = EventType::SessionNextClicked}, 70200);
+    assert(*sm.state().selected_session_id == L"youtube.exe");
+    sm.handle_event(AppEvent{.type = EventType::SessionPrevClicked}, 70300);
+    assert(*sm.state().selected_session_id == L"spotify.exe");
+    sm.handle_event(AppEvent{.type = EventType::EscapePressed}, 70400);
+    assert(!sm.state().music_volume_open);
+}
+
 } // namespace
 
 int main() {
@@ -389,6 +466,7 @@ int main() {
     test_m2_hud_priority_sessions_and_capabilities();
     test_m1_settings_persistence_roundtrip();
     test_playback_projection_paused_idle_power_and_reduced_motion();
-    std::cout << "All gogoisland_core_tests passed (8/8).\n";
+    test_music_lyrics_inline_volume_and_session_arrows();
+    std::cout << "All gogoisland_core_tests passed (9/9).\n";
     return 0;
 }

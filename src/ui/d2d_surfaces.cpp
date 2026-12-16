@@ -275,6 +275,8 @@ void D2DSurfaceFactory::recreate_device_resources(float dpi_scale, const core::A
     rebuild_device_surfaces(state, dpi_scale);
     rebuild_hud_surfaces(state, dpi_scale);
     update_idle_status(state, dpi_scale);
+    update_lyric_surface(state, dpi_scale);
+    update_music_volume_label(state, dpi_scale);
 }
 
 void D2DSurfaceFactory::check_or_recover_device(float dpi_scale, const core::AppState& state) {
@@ -460,6 +462,64 @@ void D2DSurfaceFactory::rebuild_chrome_and_tabs(float dpi_scale, const core::App
     };
     res_.device_mute_icon = draw_speaker(false);
     res_.device_muted_icon = draw_speaker(true);
+
+    auto draw_session_arrow = [&](bool right_dir) {
+        auto s = create_surface(24.0f, 24.0f, dpi_scale);
+        draw_to_surface(s, dpi_scale, [&](ID2D1DeviceContext* dc) {
+            winrt::com_ptr<ID2D1SolidColorBrush> bg;
+            winrt::com_ptr<ID2D1SolidColorBrush> fg;
+            winrt::check_hresult(dc->CreateSolidColorBrush(pal.ctrl, bg.put()));
+            winrt::check_hresult(dc->CreateSolidColorBrush(pal.fg, fg.put()));
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(12.0f, 12.0f), 11.0f, 11.0f), bg.get());
+            winrt::com_ptr<ID2D1Factory> f;
+            dc->GetFactory(f.put());
+            winrt::com_ptr<ID2D1PathGeometry> chev;
+            winrt::check_hresult(f->CreatePathGeometry(chev.put()));
+            winrt::com_ptr<ID2D1GeometrySink> sink;
+            winrt::check_hresult(chev->Open(sink.put()));
+            if (right_dir) {
+                sink->BeginFigure(D2D1::Point2F(10.0f, 7.6f), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink->AddLine(D2D1::Point2F(14.6f, 12.0f));
+                sink->AddLine(D2D1::Point2F(10.0f, 16.4f));
+            } else {
+                sink->BeginFigure(D2D1::Point2F(14.0f, 7.6f), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink->AddLine(D2D1::Point2F(9.4f, 12.0f));
+                sink->AddLine(D2D1::Point2F(14.0f, 16.4f));
+            }
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            winrt::check_hresult(sink->Close());
+            dc->DrawGeometry(chev.get(), fg.get(), 1.8f);
+        });
+        return s;
+    };
+    res_.session_prev_icon = draw_session_arrow(false);
+    res_.session_next_icon = draw_session_arrow(true);
+
+    auto draw_lyric_btn = [&](bool active) {
+        auto s = create_surface(34.0f, 34.0f, dpi_scale);
+        draw_to_surface(s, dpi_scale, [&](ID2D1DeviceContext* dc) {
+            if (active) {
+                winrt::com_ptr<ID2D1SolidColorBrush> pill;
+                winrt::check_hresult(dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f), pill.put()));
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(17.0f, 17.0f), 14.0f, 14.0f), pill.get());
+            }
+            const D2D1_COLOR_F col = active ? pal.fg : pal.sec;
+            winrt::com_ptr<ID2D1SolidColorBrush> br;
+            winrt::check_hresult(dc->CreateSolidColorBrush(col, br.put()));
+            // Clean iOS quote-speech / lyrics lines glyph
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(10.0f, 11.2f, 24.0f, 13.0f), 0.9f, 0.9f), br.get());
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(10.0f, 15.8f, 22.0f, 17.6f), 0.9f, 0.9f), br.get());
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(10.0f, 20.4f, 18.0f, 22.2f), 0.9f, 0.9f), br.get());
+            if (active) {
+                winrt::com_ptr<ID2D1SolidColorBrush> dot;
+                winrt::check_hresult(dc->CreateSolidColorBrush(to_d2d(core::FALLBACK_ACCENT, 1.0f), dot.put()));
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(22.2f, 21.3f), 2.0f, 2.0f), dot.get());
+            }
+        });
+        return s;
+    };
+    res_.lyric_icon_off = draw_lyric_btn(false);
+    res_.lyric_icon_on = draw_lyric_btn(true);
 }
 
 void D2DSurfaceFactory::update_idle_status(const core::AppState& state, float dpi_scale) {
@@ -756,6 +816,57 @@ void D2DSurfaceFactory::update_time_labels(
     draw_to_surface(res_.time_duration, dpi_scale, [&](ID2D1DeviceContext* dc) {
         draw_text_block(dc, dwrite_.get(), fmt_time_.get(), nullptr,
             format_mmss(duration_sec), 42.0f, 16.0f, DWRITE_TEXT_ALIGNMENT_LEADING, pal.sec, true);
+    });
+}
+
+void D2DSurfaceFactory::update_lyric_surface(const core::AppState& state, float dpi_scale) {
+    const auto pal = resolve_theme_palette(state.high_contrast);
+    const auto& str = core::ui_strings(state.config.language);
+    const auto exp_g = core::compute_geometry(
+        state.config.shape, core::VisualState::Expanded, state.config.scale, core::WorkAreaDip{}, dpi_scale, true);
+    const float lw = exp_g.lyric_rect.width;
+    const float lh = exp_g.lyric_rect.height;
+    if (!res_.lyric_line) {
+        res_.lyric_line = create_surface(lw, lh, dpi_scale);
+    }
+
+    std::wstring line;
+    D2D1_COLOR_F col = pal.sec;
+    if (state.config.lyrics_enabled && state.media.has_value()) {
+        if (state.lyrics.status == core::LyricsStatus::Loading) {
+            line = str.lyrics_loading;
+        } else if (state.lyrics.status == core::LyricsStatus::NotFound) {
+            line = str.lyrics_not_found;
+        } else if (!state.lyrics.lines.empty()) {
+            const int idx = std::clamp(state.active_lyric_idx, 0, static_cast<int>(state.lyrics.lines.size()) - 1);
+            line = state.lyrics.lines[static_cast<size_t>(idx)].text;
+            if (state.active_lyric_idx >= 0) {
+                col = pal.fg;
+            }
+        }
+    }
+
+    draw_to_surface(res_.lyric_line, dpi_scale, [&](ID2D1DeviceContext* dc) {
+        if (!line.empty()) {
+            draw_text_block(dc, dwrite_.get(), fmt_tab_.get(), ellipsis_.get(),
+                line, lw, lh, DWRITE_TEXT_ALIGNMENT_CENTER, col);
+        }
+    });
+}
+
+void D2DSurfaceFactory::update_music_volume_label(const core::AppState& state, float dpi_scale) {
+    const auto pal = resolve_theme_palette(state.high_contrast);
+    const auto& str = core::ui_strings(state.config.language);
+    if (!res_.music_vol_pct) {
+        res_.music_vol_pct = create_surface(42.0f, 16.0f, dpi_scale);
+    }
+    const auto& dev = state.device;
+    std::wstring txt = dev.audio_available
+        ? (dev.muted ? std::wstring(str.hud_muted) : (std::to_wstring(dev.volume_pct) + L"%"))
+        : L"--";
+    draw_to_surface(res_.music_vol_pct, dpi_scale, [&](ID2D1DeviceContext* dc) {
+        draw_text_block(dc, dwrite_.get(), fmt_time_.get(), nullptr,
+            txt, 42.0f, 16.0f, DWRITE_TEXT_ALIGNMENT_LEADING, pal.sec, true);
     });
 }
 

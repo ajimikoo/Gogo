@@ -123,7 +123,21 @@ private:
     winrt::Windows::UI::Composition::SpriteVisual prev_visual_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual play_visual_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual next_visual_{nullptr};
-    winrt::Windows::UI::Composition::SpriteVisual session_pill_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual session_prev_visual_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual session_next_visual_{nullptr};
+
+    winrt::Windows::UI::Composition::SpriteVisual lyric_line_visual_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual lyric_hover_bg_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual lyric_btn_visual_{nullptr};
+    winrt::Windows::UI::Composition::ShapeVisual music_vol_hover_bg_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual music_vol_btn_visual_{nullptr};
+
+    winrt::Windows::UI::Composition::ContainerVisual music_vol_row_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual music_vol_mute_btn_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual music_vol_track_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual music_vol_fill_{nullptr};
+    winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry music_vol_clip_{nullptr};
+    winrt::Windows::UI::Composition::SpriteVisual music_vol_pct_visual_{nullptr};
 
     winrt::Windows::UI::Composition::SpriteVisual no_media_prompt_{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual placeholder_time_{nullptr};
