@@ -226,11 +226,11 @@ MotionCurveMetrics measure_transition_curve(
         }
         m.visual_settle_ms = 0.0;
         for (const auto& s : samples) {
-            if (std::abs(s.w_px - m.end_w_px) > 2 || std::abs(s.h_px - m.end_h_px) > 2) {
+            if (std::abs(s.w_px - m.end_w_px) > 1 || std::abs(s.h_px - m.end_h_px) > 1) {
                 m.visual_settle_ms = s.t_ms;
             }
         }
-        // Advance one frame past last >2px delta to record settling frame timestamp
+        // Advance one frame past last >1px delta (per MOTION_SPEC <= 1 px settled error)
         for (const auto& s : samples) {
             if (s.t_ms > m.visual_settle_ms) {
                 m.visual_settle_ms = s.t_ms;
@@ -401,16 +401,16 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
     ctrl.dispatch(core::AppEvent{.type = core::EventType::ToggleSimulatedMedia});
     capture("cpp_notch_compact_lightbg");
 
-    // Expansion filmstrip covering calibrated ~280-360ms Apple curve
+    // Expansion filmstrip covering Selat 05 calibrated 320-440ms open curve
     ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
     Sleep(50);
     snap_now("film_expand_050ms");
-    Sleep(70);
-    snap_now("film_expand_120ms");
-    Sleep(80);
-    snap_now("film_expand_200ms");
+    Sleep(90);
+    snap_now("film_expand_140ms");
     Sleep(100);
-    snap_now("film_expand_300ms");
+    snap_now("film_expand_240ms");
+    Sleep(130);
+    snap_now("film_expand_370ms");
     capture("cpp_notch_expanded_lightbg");
 
     // Multi-session < > arrows + Lyrics ON + Inline Music Volume row
@@ -467,7 +467,7 @@ std::string run_snapshot_suite(AppController& ctrl, const std::filesystem::path&
 
     core::DeviceStatus hud_dev = ctrl.sm.state().device;
     hud_dev.audio_available = true;
-    hud_dev.volume_pct = 72;
+    hud_dev.volume_pct = (hud_dev.volume_pct == 72) ? 64 : 72;
     hud_dev.muted = false;
     ctrl.dispatch(core::AppEvent{.type = core::EventType::RealDeviceUpdated, .device = hud_dev});
     capture("cpp_hud_volume");
@@ -492,13 +492,24 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
     platform::GpuUtilMonitor gpu_mon;
     const auto init_res = platform::query_process_resource_stats();
     const uint32_t hz = platform::display_refresh_hz(ctrl.hwnd);
+    const double period_ms = 1000.0 / static_cast<double>(std::max(1u, hz));
     const auto dwm0 = platform::query_dwm_timing(ctrl.hwnd);
+    SYSTEM_POWER_STATUS sps{};
+    GetSystemPowerStatus(&sps);
+    const char* power_src = (sps.ACLineStatus == 1) ? "AC" : (sps.ACLineStatus == 0) ? "Battery" : "Unknown";
+    const int scale_pct = static_cast<int>(std::lround(core::scale_factor(ctrl.sm.state().config.scale) * 100.0f));
+    const int dpi_pct = static_cast<int>(std::lround(ctrl.mon.dpi_scale * 100.0f));
 
-    char hdr[512]{};
+    char hdr[640]{};
     snprintf(hdr, sizeof(hdr),
-        "measurement_info hz=%u logical_cpus=%u etw_status=unavailable(kernel_etw_requires_elevation_using_dwm_timing_and_pixel_probe)\n"
+        "measurement_info hz=%u refresh_period_ms=%.2f dpi_pct=%d panel_scale_pct=%d power=%s logical_cpus=%u "
+        "etw_status=unavailable(kernel_etw_requires_elevation_using_cpu_dispatch_dwm_flush_and_pixel_probe)\n"
         "initial_mem priv_ws_mb=%.2f(exact=%s) priv_commit_mb=%.2f total_ws_mb=%.2f shared_ws_mb=%.2f handles=%u threads=%u\n",
         hz,
+        period_ms,
+        dpi_pct,
+        scale_pct,
+        power_src,
         init_res.logical_cpus,
         init_res.mem.private_ws_mb, init_res.mem.private_ws_exact ? "true" : "false",
         init_res.mem.private_commit_mb,
@@ -553,25 +564,30 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
         }
     }
 
-    // 2. Half-Cycle Reversal, Rapid Hover Enter/Leave & Reduced Motion Mid-Flight Checks
+    // 2. Half-Cycle Reversals (25%, 50%, 75%), Rapid Hover Enter/Leave & Reduced Motion Mid-Flight Checks
     if (opts.reversal_test || opts.rapid_hover_test || opts.benchmark) {
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
-        Sleep(350);
-        pump_messages_briefly();
+        auto test_reversal_pct = [&](int wait_ms) -> bool {
+            ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
+            Sleep(420);
+            pump_messages_briefly();
+            ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
+            Sleep(static_cast<DWORD>(wait_ms));
+            pump_messages_briefly();
+            ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
+            Sleep(60);
+            pump_messages_briefly();
+            ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
+            const bool expanded = (ctrl.sm.state().visual_state == core::VisualState::Expanded);
+            Sleep(540);
+            pump_messages_briefly();
+            return expanded && ctrl.motion.is_settled(ctrl.now_ms(), 0.5f, 5.0f);
+        };
 
-        // Reversal check: expand 120ms -> collapse 110ms -> re-expand -> settle
         const auto rev_t0 = std::chrono::steady_clock::now();
         const uint64_t batches_before_rev = ctrl.compositor->anim_batch_count();
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
-        for (int f = 0; f < 7; ++f) { DwmFlush(); pump_messages_briefly(); }
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = false});
-        ctrl.sm.tick(ctrl.now_ms() + core::HOVER_CLOSE_MS + 1);
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::TickTimers});
-        for (int f = 0; f < 6; ++f) { DwmFlush(); pump_messages_briefly(); }
-        ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
-        const bool reversal_expanded = (ctrl.sm.state().visual_state == core::VisualState::Expanded);
-        Sleep(380);
-        pump_messages_briefly();
+        const bool rev_25_ok = test_reversal_pct(90);
+        const bool rev_50_ok = test_reversal_pct(180);
+        const bool rev_75_ok = test_reversal_pct(270);
         const double rev_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rev_t0).count();
         const uint64_t rev_batches = ctrl.compositor->anim_batch_count() - batches_before_rev;
 
@@ -594,18 +610,22 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
         const bool rm_snapped = (ctrl.sm.state().visual_state == core::VisualState::CompactMusic);
         ctrl.dispatch(core::AppEvent{.type = core::EventType::SetReducedMotion, .flag = false});
 
-        char rbuf[320]{};
+        char rbuf[420]{};
         snprintf(rbuf, sizeof(rbuf),
-            "interaction_stress half_cycle_reversal_ok=%s reversal_wall_ms=%.1f reversal_batches=%llu "
+            "interaction_stress rev_25_ok=%s rev_50_ok=%s rev_75_ok=%s reversal_wall_ms=%.1f reversal_batches=%llu "
             "rapid_hover_dwell_ok=%s reduced_motion_midflight_snap=%s\n",
-            reversal_expanded ? "true" : "false", rev_ms, static_cast<unsigned long long>(rev_batches),
+            rev_25_ok ? "true" : "false",
+            rev_50_ok ? "true" : "false",
+            rev_75_ok ? "true" : "false",
+            rev_ms, static_cast<unsigned long long>(rev_batches),
             rapid_ok ? "true" : "false",
             rm_snapped ? "true" : "false");
         out += rbuf;
     }
 
-    // 3. Multi-Run 50-Cycle Animation Workload (separating DWM timing, app commits, CPU & GPU)
+    // 3. Multi-Run 50-Cycle Animation Workload (separating CPU dispatch, animation scheduling, DWM flush & presentation note)
     const uint32_t runs = std::max(1u, opts.benchmark_runs);
+    const double slow_frame_thresh_ms = period_ms * 1.5;
     for (uint32_t run_idx = 1; run_idx <= runs; ++run_idx) {
         ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
         Sleep(400);
@@ -618,16 +638,22 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
         const auto anim_t0 = std::chrono::steady_clock::now();
 
         std::vector<double> vsync_ms;
+        std::vector<double> dispatch_us;
         vsync_ms.reserve(50 * 24);
+        dispatch_us.reserve(100);
         for (int i = 0; i < 50; ++i) {
+            const auto d0 = std::chrono::steady_clock::now();
             ctrl.dispatch(core::AppEvent{.type = core::EventType::PointerHoverChanged, .flag = true});
+            dispatch_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - d0).count());
             for (int f = 0; f < 14; ++f) {
                 const auto s = std::chrono::steady_clock::now();
                 DwmFlush();
                 pump_messages_briefly();
                 vsync_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s).count());
             }
+            const auto d1 = std::chrono::steady_clock::now();
             ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
+            dispatch_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - d1).count());
             for (int f = 0; f < 10; ++f) {
                 const auto s = std::chrono::steady_clock::now();
                 DwmFlush();
@@ -645,7 +671,12 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
         const uint64_t app_commits = ctrl.compositor->commit_count() - commits_start;
         const uint64_t app_batches = ctrl.compositor->anim_batch_count() - batches_start;
 
+        uint64_t gt_1_5x_period = 0;
+        for (double v : vsync_ms) {
+            if (v > slow_frame_thresh_ms) ++gt_1_5x_period;
+        }
         std::sort(vsync_ms.begin(), vsync_ms.end());
+        std::sort(dispatch_us.begin(), dispatch_us.end());
 
         char gbuf[64]{};
         std::string gpu_str;
@@ -670,17 +701,19 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
             }()
             : std::string("unavailable(win11_dwm_timing_static_without_etw)");
 
-        char run_buf[640]{};
+        char run_buf[720]{};
         snprintf(run_buf, sizeof(run_buf),
             "run_%u cycles=50 app_commits=%llu app_anim_batches=%llu anim_cpu_pct=%.4f app_gpu_pct=%s "
+            "cpu_dispatch_us(med=%.1f p95=%.1f max=%.1f) "
             "priv_ws_mb=%.2f priv_commit_mb=%.2f total_ws_mb=%.2f handles=%u threads=%u "
-            "dwm_flush_ms(samples=%zu med=%.3f p95=%.3f p99=%.3f max=%.3f) "
-            "dwm_timing(%s)\n",
+            "dwm_flush_ms(samples=%zu med=%.3f p95=%.3f p99=%.3f max=%.3f gt_1_5x_period=%llu) "
+            "presentation_etw(%s)\n",
             run_idx,
             static_cast<unsigned long long>(app_commits),
             static_cast<unsigned long long>(app_batches),
             anim_cpu_pct,
             gpu_str.c_str(),
+            pct_sorted(dispatch_us, 50), pct_sorted(dispatch_us, 95), pct_sorted(dispatch_us, 100),
             res_end.mem.private_ws_mb,
             res_end.mem.private_commit_mb,
             res_end.mem.total_ws_mb,
@@ -688,6 +721,7 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
             res_end.thread_count,
             vsync_ms.size(),
             pct_sorted(vsync_ms, 50), pct_sorted(vsync_ms, 95), pct_sorted(vsync_ms, 99), pct_sorted(vsync_ms, 100),
+            static_cast<unsigned long long>(gt_1_5x_period),
             dwm_stats_str.c_str());
         out += run_buf;
     }
@@ -735,7 +769,12 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
             out += sbuf;
         };
 
-        // CompactMusic stationary check (half of static_secs, min 5s)
+        // CompactMusic stationary check (wait for any queued collapse batch / region timers from cycles to drain first)
+        ctrl.dispatch(core::AppEvent{.type = core::EventType::EscapePressed});
+        ctrl.settling_collapse = false;
+        ctrl.sync_window_clip(false);
+        Sleep(1100);
+        pump_messages_briefly();
         measure_static("compact_music", std::max(5u, opts.static_secs / 2));
 
         // Pause media -> enters Idle state -> verify 0 extra commits
@@ -846,8 +885,43 @@ std::string run_benchmark_suite(AppController& ctrl, const AppOptions& opts) {
             std::filesystem::create_directories(opts.perf_csv.parent_path());
             csv.open(opts.perf_csv, std::ios::binary | std::ios::trunc);
             csv << "second,private_ws_mib,private_commit_mib,total_ws_mib,handles,threads,cpu_pct,gpu_pct,commits_delta,wakeups_delta\n";
+            run_idle_loop(opts.idle_secs, &csv);
+        } else {
+            // Unpolled passive idle window (no 1 Hz Toolhelp32/PDH harness self-polling overhead)
+            const uint64_t commits_0 = ctrl.compositor->commit_count();
+            const uint64_t wakeups_0 = ctrl.msg_wakeups;
+            const auto r0 = platform::query_process_resource_stats();
+            const auto t0 = std::chrono::steady_clock::now();
+            SetTimer(ctrl.hwnd, 98, std::clamp(opts.idle_secs, 1u, 3600u) * 1000u, nullptr);
+            MSG msg{};
+            while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                ++ctrl.msg_wakeups;
+                if (msg.message == WM_TIMER && msg.wParam == 98) {
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            KillTimer(ctrl.hwnd, 98);
+            const double wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const auto r1 = platform::query_process_resource_stats();
+            const double avg_cpu = static_cast<double>(r1.cpu_100ns - r0.cpu_100ns)
+                / 1e5 / std::max(0.001, wall_s) / static_cast<double>(r1.logical_cpus);
+            char pbuf[320]{};
+            snprintf(pbuf, sizeof(pbuf),
+                "passive_idle_summary secs=%.2f avg_cpu_pct=%.4f priv_ws_mb=%.2f priv_commit_mb=%.2f total_ws_mb=%.2f "
+                "handles=%u threads=%u msg_wakeups=%llu commits_delta=%llu\n",
+                wall_s,
+                avg_cpu,
+                r1.mem.private_ws_mb,
+                r1.mem.private_commit_mb,
+                r1.mem.total_ws_mb,
+                r1.handle_count,
+                r1.thread_count,
+                static_cast<unsigned long long>(ctrl.msg_wakeups - wakeups_0),
+                static_cast<unsigned long long>(ctrl.compositor->commit_count() - commits_0));
+            out += pbuf;
         }
-        run_idle_loop(opts.idle_secs, csv.is_open() ? &csv : nullptr);
     }
 
     (void)dwm0;

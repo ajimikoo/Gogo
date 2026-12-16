@@ -464,7 +464,9 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
             break;
 
         case EventType::RealMediaUpdated: {
+            const bool prev_multi = (state_.sessions.size() > 1);
             state_.sessions = ev.real_sessions;
+            const bool next_multi = (state_.sessions.size() > 1);
             if (ev.real_media.has_value()) {
                 const bool prev_real = state_.media.has_value();
                 const bool meta_same = prev_real &&
@@ -476,6 +478,7 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                     state_.media->cover_hash == ev.real_media->cover_hash &&
                     state_.media->cover_bgra.size() == ev.real_media->cover_bgra.size() &&
                     state_.media->accent == ev.real_media->accent;
+                const int prev_lyric_idx = state_.active_lyric_idx;
                 state_.media = ev.real_media;
                 if (state_.media->anchor_mono_ms == 0 && state_.media->anchor_position_sec == 0) {
                     state_.media->anchor_position_sec = state_.media->position_sec;
@@ -485,10 +488,18 @@ AppEffects StateMachine::handle_event(const AppEvent& ev, uint64_t now_ms) {
                 state_.selected_session_id = ev.real_media->session_id;
                 if (same_track) {
                     fx.playback_ticked = true;
+                    if (prev_multi != next_multi) {
+                        fx.track_changed = true;
+                    }
+                    if (state_.config.lyrics_enabled && prev_lyric_idx != state_.active_lyric_idx) {
+                        fx.lyrics_changed = true;
+                    }
                 } else {
                     fx.track_changed = true;
                     if (!meta_same && state_.config.lyrics_enabled) {
                         refresh_lyrics_for_track(fx, now_ms);
+                    } else if (state_.config.lyrics_enabled && prev_lyric_idx != state_.active_lyric_idx) {
+                        fx.lyrics_changed = true;
                     }
                 }
                 fx.sync_tray = true;

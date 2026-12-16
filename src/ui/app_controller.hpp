@@ -2,6 +2,7 @@
 
 #include "core/layout.hpp"
 #include "core/model.hpp"
+#include "core/motion.hpp"
 #include "core/state_machine.hpp"
 #include "platform/device_bridge.hpp"
 #include "platform/gsmtc_bridge.hpp"
@@ -43,6 +44,7 @@ struct AppController {
     UINT summon_msg = 0;
 
     core::StateMachine sm;
+    core::ShellMotionModel motion;
     platform::MonitorInfoDip mon{};
     std::unique_ptr<IslandCompositor> compositor;
     std::unique_ptr<TrayManager> tray;
@@ -68,7 +70,10 @@ struct AppController {
     std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
 
     explicit AppController(core::AppState initial_state)
-        : sm(std::move(initial_state)) {}
+        : sm(std::move(initial_state)) {
+        const auto g = current_geom();
+        motion.snap_to(g.metrics, sm.state().config.shape, g.visible, 0);
+    }
 
     uint64_t now_ms() const {
         return static_cast<uint64_t>(
@@ -85,13 +90,22 @@ struct AppController {
             st.config.lyrics_enabled &&
             st.media.has_value();
         return core::compute_geometry(
-            st.config.shape, st.visual_state, st.config.scale, mon.work_area, mon.dpi_scale, lyrics_open);
+            st.config.shape, st.visual_state, st.config.scale, mon.work_area, mon.dpi_scale,
+            lyrics_open, st.active_tab, st.media.has_value());
     }
 
-    core::HitZone hit_test_now(const core::OverlayGeometry& g, float lx, float ly) const {
+    core::OverlayGeometry current_visible_geom() const {
+        return motion.live_contour_geometry(current_geom(), now_ms());
+    }
+
+    core::HitZone hit_test_now(const core::OverlayGeometry& target_g, float lx, float ly) const {
         const auto& st = sm.state();
+        const uint64_t t = now_ms();
+        const auto visible_g = motion.live_contour_geometry(target_g, t);
+        const bool clickable = motion.controls_clickable(target_g, t, st.panel_open);
         return core::hit_test_local_dip(
-            g, lx, ly, st.active_tab, st.sessions.size() > 1, st.music_volume_open);
+            target_g, lx, ly, st.active_tab, st.sessions.size() > 1, st.music_volume_open,
+            &visible_g, clickable);
     }
 
     void update_hotkey();

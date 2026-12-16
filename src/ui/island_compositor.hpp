@@ -2,6 +2,7 @@
 
 #include "core/layout.hpp"
 #include "core/model.hpp"
+#include "core/motion.hpp"
 #include "d2d_surfaces.hpp"
 
 #include <DispatcherQueue.h>
@@ -43,20 +44,19 @@ private:
     void sync_tab_visuals(const core::AppState& state, float dpi_scale, const core::WorkAreaDip& work_area, bool animate_pill);
     void sync_playback_progress(const core::AppState& state, float dpi_scale, bool update_text_surface);
     void set_wave_animation(bool playing, bool compact_visible, bool reduced_motion, bool trigger_pulse);
+    void reset_hover_visuals();
     void stop_all_animations();
     void set_scalar_prop(const wchar_t* prop_name, float value);
 
     winrt::Windows::UI::Composition::SpringScalarNaturalMotionAnimation make_scalar_spring(
         float target,
-        float damping_ratio,
-        int period_ms,
+        core::SpringTuning tuning,
         bool slow_motion) const;
 
     void start_scalar_spring(
         const wchar_t* prop_name,
         float target,
-        float damping_ratio,
-        int period_ms,
+        core::SpringTuning tuning,
         bool slow_motion,
         bool immediate);
 
