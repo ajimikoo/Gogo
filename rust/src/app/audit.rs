@@ -1954,6 +1954,19 @@ pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(),
     app.overlay.reset_compositor_stats();
     record("initial", 0, app);
 
+    let pump_msgs = || {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        };
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    };
+
     let submit_state = |app: &mut App, t: u64| {
         let g = app.geometry();
         let ui = widgets::snapshot_with_target(app.sm.state(), &g, &g, t);
@@ -1972,7 +1985,12 @@ pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(),
         sim_now += 100;
         submit_state(app, sim_now);
         let _ = app.overlay.compositor_settle_region();
+        if i % 10 == 0 {
+            pump_msgs();
+        }
         if i % 250 == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            pump_msgs();
             record("expand_collapse", i, app);
         }
     }
@@ -1987,7 +2005,12 @@ pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(),
         app.sm.tick(sim_now + 100);
         sim_now += 100;
         submit_state(app, sim_now);
+        if i % 10 == 0 {
+            pump_msgs();
+        }
         if i % 250 == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            pump_msgs();
             record("rapid_reversals", i, app);
         }
     }
@@ -2032,6 +2055,8 @@ pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(),
     app.sm.tick(sim_now + 100);
     submit_state(app, sim_now + 100);
     let _ = app.overlay.compositor_settle_region();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    pump_msgs();
     record("post_settlement", 0, app);
 
     fs::write(out_csv, &csv).map_err(|e| format!("write stress csv failed: {e}"))?;
