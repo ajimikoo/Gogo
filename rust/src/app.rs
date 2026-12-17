@@ -1,8 +1,6 @@
 use crate::{
     core::{
         i18n::ui_strings,
-        layout::*,
-        lyrics::project_position_ms,
         model::{AppEvent::*, *},
         motion::ShellMotionModel,
         state_machine::StateMachine,
@@ -11,21 +9,38 @@ use crate::{
         device::DeviceBridge, gsmtc::GsmtcBridge, lyrics_bridge::LyricsBridge, settings_store::*,
         single_instance::*, tray::*, win_util::*,
     },
+    runtime::{metrics, registry::PRODUCTION_WIDGETS, scheduler::DeadlineScheduler},
+    services::ServiceBundle,
+    shell::geometry::{
+        compute_geometry_for_state_with_width, estimate_compact_width_dip,
+        point_in_surface_contour, HitZone, OverlayGeometry, RectDip,
+    },
+    shell::interaction::{focus_rect, slider_event, step_focus, zone_activation_event},
     ui::*,
+    widgets::{
+        task_priority, BuiltInWidgets, ScheduleContext, SCHEDULER_TIMER_ID, TASK_CLOCK,
+        TASK_DEADLINE, TASK_FRAME, TASK_GUARD, TASK_LYRIC, TASK_PLAYBACK, TASK_WATCH,
+    },
 };
 use std::{
     cell::RefCell,
     sync::atomic::{AtomicIsize, Ordering},
 };
+use windows::core::w;
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
     System::{
+        Power::{RegisterPowerSettingNotification, HPOWERNOTIFY},
         RemoteDesktop::*,
         SystemInformation::{GetLocalTime, GetTickCount64},
+        SystemServices::{
+            GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_CONSOLE_DISPLAY_STATE,
+        },
     },
     UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+mod audit;
 mod input;
 mod widgets;
 
@@ -34,13 +49,14 @@ const DEVICE: u32 = WM_APP + 23;
 const LYRICS: u32 = WM_APP + 24;
 const FOREGROUND: u32 = WM_APP + 20;
 const SETTINGS: u32 = WM_APP + 25;
-const FRAME: usize = 1;
-const DEADLINE: usize = 2;
-const GUARD: usize = 3;
-const CLOCK: usize = 4;
-const PLAYBACK: usize = 5;
-const LYRIC: usize = 6;
-const WATCH: usize = 7;
+const FRAME: usize = TASK_FRAME;
+const DEADLINE: usize = TASK_DEADLINE;
+const GUARD: usize = TASK_GUARD;
+const CLOCK: usize = TASK_CLOCK;
+const PLAYBACK: usize = TASK_PLAYBACK;
+const LYRIC: usize = TASK_LYRIC;
+const WATCH: usize = TASK_WATCH;
+const SCHEDULER_TIMER: usize = SCHEDULER_TIMER_ID;
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
     static APP:RefCell<Option<App>>=const { RefCell::new(None) };
@@ -69,19 +85,13 @@ unsafe extern "system" fn foreground(
     post(FOREGROUND);
 }
 
-struct Services {
-    tray: TrayManager,
-    writer: AsyncSettingsWriter,
-    device: DeviceBridge,
-    media: GsmtcBridge,
-    lyrics: LyricsBridge,
-}
 struct App {
     hwnd: HWND,
     sm: StateMachine,
     motion: ShellMotionModel,
     monitor: MonitorInfo,
-    services: Option<Services>,
+    widgets: BuiltInWidgets,
+    services: Option<ServiceBundle>,
     settings: Option<SettingsHost>,
     overlay: OverlayHost,
     previous: HWND,
@@ -92,14 +102,34 @@ struct App {
     suppress_until: u64,
     summon: u32,
     collapsing: bool,
-    timers: [u64; 8],
+    scheduler: DeadlineScheduler<usize>,
+    native_timer_deadline: u64,
 }
 
 pub fn run() -> Result<(), String> {
     set_dpi_awareness();
+    metrics::init_from_env();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let probe = args.iter().any(|a| a == "--click-test");
-    let _guard = if !probe {
+    let click_test = args.iter().any(|a| a == "--click-test");
+    let mut snapshot_dir: Option<std::path::PathBuf> = None;
+    let mut perf_audit: Option<std::path::PathBuf> = None;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].to_str() {
+            Some("--snapshot-dir") => {
+                idx += 1;
+                snapshot_dir = args.get(idx).map(std::path::PathBuf::from);
+            }
+            Some("--perf-audit") => {
+                idx += 1;
+                perf_audit = args.get(idx).map(std::path::PathBuf::from);
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    let headless = click_test || snapshot_dir.is_some() || perf_audit.is_some();
+    let _guard = if !headless {
         let Some(lock) = SingleInstance::acquire() else {
             return Ok(());
         };
@@ -109,14 +139,33 @@ pub fn run() -> Result<(), String> {
     };
     let path = default_settings_path();
     let mut s = AppState::default();
-    if !probe {
+    s.grid_modes = PRODUCTION_WIDGETS.modes().collect();
+    let mut settings_can_write = true;
+    if !headless {
         s.config.language = detect_system_language();
-        s.config = load_config_from_path(&path, &s.config);
+        let loaded = load_settings_from_path(&path, &s.config);
+        s.config = loaded.config;
+        settings_can_write = loaded.can_write;
+        if let Some(warning) = loaded.warning {
+            let message = if matches!(warning, SettingsLoadWarning::FutureVersion(_)) {
+                w!("Settings were created by a newer GogoIsland version and will not be overwritten.")
+            } else {
+                w!("Settings could not be read safely and will not be overwritten.")
+            };
+            unsafe {
+                let _ = MessageBoxW(
+                    None,
+                    message,
+                    w!("GogoIsland settings"),
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+        }
         s.system_reduced_motion = is_system_reduced_motion_active();
         s.high_contrast = high_contrast();
     }
-    let mut simulate = probe;
-    for arg in args {
+    let mut simulate = click_test;
+    for arg in &args {
         match arg.to_str() {
             Some("--simulate") => simulate = true,
             Some("--no-sim") => simulate = false,
@@ -127,15 +176,15 @@ pub fn run() -> Result<(), String> {
             _ => {}
         }
     }
-    s.config.reduced_motion |= probe;
+    s.config.reduced_motion |= headless;
     (s.clock_hour, s.clock_minute, s.clock_text) = current_clock();
     let monitor = resolve_monitor(&s.config.monitor_device);
     let overlay = OverlayHost::new()?;
     let hwnd = overlay.hwnd();
     TARGET.store(hwnd.0 as isize, Ordering::Release);
-    let services = (!probe).then(|| Services {
+    let services = (!headless).then(|| ServiceBundle {
         tray: TrayManager::new(hwnd, WM_TRAY_ICON),
-        writer: AsyncSettingsWriter::new(path, 250),
+        writer: AsyncSettingsWriter::new_with_write_permission(path, 250, settings_can_write),
         device: DeviceBridge::new(|| post(DEVICE)),
         media: GsmtcBridge::new(|| post(MEDIA)),
         lyrics: LyricsBridge::new(|| post(LYRICS)),
@@ -145,6 +194,7 @@ pub fn run() -> Result<(), String> {
         sm: StateMachine::new(s),
         motion: Default::default(),
         monitor,
+        widgets: BuiltInWidgets::new(),
         services,
         overlay,
         previous: HWND::default(),
@@ -156,7 +206,8 @@ pub fn run() -> Result<(), String> {
         suppress_until: now() + 1500,
         summon: registered_summon_message(),
         collapsing: false,
-        timers: [0; 8],
+        scheduler: DeadlineScheduler::default(),
+        native_timer_deadline: 0,
     };
     if simulate {
         app.sm.handle_event(&ToggleSimulatedMedia, now());
@@ -165,10 +216,19 @@ pub fn run() -> Result<(), String> {
     app.sync_tray();
     app.hotkey();
     app.schedule();
-    APP.with(|a| a.replace(Some(app)));
-    let result = if probe {
-        input::probe(hwnd)
+    let result = if let Some(dir) = snapshot_dir {
+        audit::run_snapshot_suite(&mut app, &dir)
+    } else if let Some(out) = perf_audit {
+        audit::run_perf_audit(&mut app, &out)
+    } else if click_test {
+        APP.with(|a| a.replace(Some(app)));
+        let r = input::probe(hwnd);
+        TARGET.store(0, Ordering::Release);
+        let app = APP.with(|a| a.take());
+        drop(app);
+        return r;
     } else {
+        APP.with(|a| a.replace(Some(app)));
         unsafe { pump(hwnd) }
     };
     TARGET.store(0, Ordering::Release);
@@ -188,6 +248,16 @@ unsafe fn pump(hwnd: HWND) -> Result<(), String> {
         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
     );
     let registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok();
+    let _power_notifications: Vec<HPOWERNOTIFY> = [
+        GUID_ACDC_POWER_SOURCE,
+        GUID_BATTERY_PERCENTAGE_REMAINING,
+        GUID_CONSOLE_DISPLAY_STATE,
+    ]
+    .iter()
+    .filter_map(|guid| {
+        RegisterPowerSettingNotification(HANDLE(hwnd.0), guid, DEVICE_NOTIFY_WINDOW_HANDLE).ok()
+    })
+    .collect();
     post(FOREGROUND);
     let mut msg = MSG::default();
     let result = loop {
@@ -229,10 +299,12 @@ pub(crate) fn message(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -> Option<LRESU
 
 impl App {
     fn geometry(&self) -> OverlayGeometry {
-        compute_geometry_for_state(
-            self.sm.state(),
+        let s = self.sm.state();
+        compute_geometry_for_state_with_width(
+            s,
             self.monitor.work_area,
             self.monitor.dpi_scale,
+            estimate_compact_width_dip(s),
         )
     }
     fn position(&mut self) -> Result<(), String> {
@@ -251,14 +323,16 @@ impl App {
         let t = now();
         let g = self.geometry();
         let moving = !self.motion.is_settled(t);
-        let live = if moving {
-            self.motion.live_contour_geometry(&g, t)
-        } else {
-            g
-        };
+        let live_buf = moving.then(|| self.motion.live_contour_geometry(&g, t));
+        let live = live_buf.as_ref().unwrap_or(&g);
         self.collapsing &= moving;
-        let mut ui = widgets::snapshot(self.sm.state(), &live, t);
-        ui.focus = self.focus_rect();
+        let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, live, t);
+        let mut focus = self.focus_rect();
+        if focus.width > 0.0 && focus.height > 0.0 {
+            focus.x -= g.local_body.x;
+            focus.y -= g.local_body.y;
+        }
+        ui.focus = focus;
         self.overlay.apply(&ui);
         let ok = self.overlay.render_now();
         self.overlay
@@ -272,20 +346,34 @@ impl App {
         ok
     }
     fn arm(&mut self, id: usize, at: Option<u64>) {
-        if self.services.is_none() || self.timers[id] == at.unwrap_or(0) {
+        if self.services.is_none() {
             return;
         }
-        self.timers[id] = at.unwrap_or(0);
+        let changed = match at {
+            Some(deadline) => self.scheduler.schedule(id, deadline, task_priority(id)),
+            None => self.scheduler.cancel(id),
+        };
+        if changed {
+            self.rearm_scheduler();
+        }
+    }
+    fn rearm_scheduler(&mut self) {
+        let deadline = self.scheduler.next_deadline_ms();
+        let next = deadline.unwrap_or(0);
+        if self.native_timer_deadline == next {
+            return;
+        }
+        self.native_timer_deadline = next;
         unsafe {
-            if let Some(at) = at {
+            if let Some(at) = deadline {
                 SetTimer(
                     Some(self.hwnd),
-                    id,
+                    SCHEDULER_TIMER,
                     at.saturating_sub(now()).clamp(10, 0x7fffffff) as u32,
                     None,
                 );
             } else {
-                let _ = KillTimer(Some(self.hwnd), id);
+                let _ = KillTimer(Some(self.hwnd), SCHEDULER_TIMER);
             }
         }
     }
@@ -293,35 +381,22 @@ impl App {
         let t = now();
         let s = self.sm.state();
         let expanded = s.visual_state == VisualState::Expanded;
-        let music = expanded && s.active_tab == PanelTab::Music;
-        let time =
-            (expanded || s.visual_state == VisualState::Idle) && s.active_tab == PanelTab::Time;
-        let watch = time
-            && s.stopwatch.running
-            && (s.time_subtab_stopwatch || (!expanded && !s.timer.running));
-        let mut deadline = self.sm.next_deadline_ms();
-        if time && s.timer.running && !watch {
-            let next = t + 1 + s.timer.remaining_at(t).saturating_sub(1) % 1000;
-            deadline = Some(deadline.unwrap_or(next).min(next));
-        }
         let guard = expanded && !s.panel_pinned;
         let clock = expanded || (s.visual_state == VisualState::Idle && !s.config.show_mascot);
-        let playing = s.media.as_ref().filter(|m| m.playing && m.duration_sec > 0);
-        let lyric = playing
-            .filter(|_| {
-                s.config.lyrics_enabled && (music || s.visual_state == VisualState::CompactMusic)
-            })
-            .and_then(|m| {
-                let pos = project_position_ms(m, t);
-                s.lyrics
-                    .lines
-                    .iter()
-                    .find(|x| x.time_ms as u64 > pos)
-                    .map(|x| t + x.time_ms as u64 - pos + 8)
-            });
-        let playback = music && playing.is_some();
-        self.arm(DEADLINE, deadline);
-        self.arm(LYRIC, lyric);
+        let ctx = ScheduleContext {
+            next_clock_ms: None,
+            state_machine_deadline_ms: self.sm.next_deadline_ms(),
+        };
+        let widget_tasks = self.widgets.collect_schedule(s, t, ctx);
+        for (id, at, _prio) in widget_tasks {
+            if matches!(id, PLAYBACK | WATCH)
+                && at.is_some()
+                && self.scheduler.deadline_ms(id).is_some()
+            {
+                continue;
+            }
+            self.arm(id, at);
+        }
         self.arm(
             CLOCK,
             clock.then(|| {
@@ -329,14 +404,8 @@ impl App {
                 t + 60000 - lt.wSecond as u64 * 1000 - lt.wMilliseconds as u64
             }),
         );
-        for (id, active, delay) in [
-            (PLAYBACK, playback, 1000),
-            (WATCH, watch, 100),
-            (GUARD, guard, 40),
-        ] {
-            if !active || self.timers[id] == 0 {
-                self.arm(id, active.then_some(t + delay));
-            }
+        if !guard || self.scheduler.deadline_ms(GUARD).is_none() {
+            self.arm(GUARD, guard.then_some(t + 40));
         }
     }
     fn hotkey(&self) {
@@ -374,6 +443,17 @@ impl App {
         let t = now();
         let prev = self.sm.state().visual_state;
         let fx = self.sm.handle_event(&event, t);
+        if fx.visual_changed
+            || fx.track_changed
+            || fx.lyrics_changed
+            || fx.device_changed
+            || fx.hud_changed
+            || fx.mode_changed
+            || fx.tab_changed
+            || fx.playback_ticked
+        {
+            metrics::record_widget_update();
+        }
         let s = self.sm.state();
         if let Some(sys) = &self.services {
             if matches!(

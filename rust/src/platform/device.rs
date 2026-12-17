@@ -1,24 +1,26 @@
 //! Device bridge: WASAPI output volume/mute, battery, brightness (worker thread).
 
 use std::ffi::c_void;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
-use windows::core::{GUID, IUnknown};
+use windows::core::{implement_decl, IUnknown, GUID, PCWSTR};
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,
 };
 use windows::Win32::Foundation::{POINT, PROPERTYKEY};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::Endpoints::{
+    IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+};
 use windows::Win32::Media::Audio::{
-    eConsole, eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator,
+    eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator,
+    IMMNotificationClient, IMMNotificationClient_Impl, AUDIO_VOLUME_NOTIFICATION_DATA,
+    DEVICE_STATE,
 };
-use windows::Win32::System::Com::StructuredStorage::{
-    PropVariantClear, PropVariantToStringAlloc,
-};
+use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_MULTITHREADED, STGM_READ,
@@ -33,12 +35,15 @@ const PKEY_DEVICE_FRIENDLY_NAME_FMTID: GUID =
     GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0);
 const PKEY_DEVICE_FRIENDLY_NAME_PID: u32 = 14;
 
-const REBIND_INTERVAL: Duration = Duration::from_millis(1000);
-const POWER_INTERVAL: Duration = Duration::from_millis(600);
+const REBIND_FALLBACK_WITH_NOTIFY: Duration = Duration::from_secs(60);
+const REBIND_FALLBACK_NO_NOTIFY: Duration = Duration::from_secs(5);
+const POWER_FALLBACK_WITH_BRIGHTNESS: Duration = Duration::from_secs(10);
+const POWER_FALLBACK_POWER_ONLY: Duration = Duration::from_secs(30);
 
 struct Commands {
     stopping: bool,
     req_rebind: bool,
+    req_volume_refresh: bool,
     req_power: bool,
     req_volume_pct: Option<i32>,
     req_mute_toggles: u32,
@@ -82,6 +87,7 @@ impl DeviceBridge {
             cmd: Mutex::new(Commands {
                 stopping: false,
                 req_rebind: true,
+                req_volume_refresh: false,
                 req_power: true,
                 req_volume_pct: None,
                 req_mute_toggles: 0,
@@ -148,11 +154,9 @@ impl DeviceBridge {
     pub fn stop(&self) {
         {
             let mut cmd = self.shared.cmd.lock().unwrap();
-            if cmd.stopping {
-                // Still make sure the worker is joined if a previous stop was interrupted.
-            }
             cmd.stopping = true;
             cmd.req_rebind = false;
+            cmd.req_volume_refresh = false;
             cmd.req_power = false;
             cmd.req_volume_pct = None;
             cmd.req_mute_toggles = 0;
@@ -195,27 +199,139 @@ fn worker_loop(shared: Arc<Shared>) {
 
 struct Pending {
     do_rebind: bool,
+    do_volume_refresh: bool,
     do_power: bool,
     volume_pct: Option<i32>,
     mute_toggles: u32,
 }
 
+struct VolumeCallback {
+    shared: Weak<Shared>,
+}
+
+implement_decl! {
+    impl VolumeCallback as VolumeCallback_Impl: [IAudioEndpointVolumeCallback]
+}
+
+impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
+    fn OnNotify(&self, _pnotify: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
+        if let Some(shared) = self.shared.upgrade() {
+            if let Ok(mut cmd) = shared.cmd.lock() {
+                if !cmd.stopping {
+                    cmd.req_volume_refresh = true;
+                    drop(cmd);
+                    shared.signal();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct EndpointNotifyCallback {
+    shared: Weak<Shared>,
+}
+
+implement_decl! {
+    impl EndpointNotifyCallback as EndpointNotifyCallback_Impl: [IMMNotificationClient]
+}
+
+impl IMMNotificationClient_Impl for EndpointNotifyCallback_Impl {
+    fn OnDeviceStateChanged(
+        &self,
+        _pwstrdeviceid: &PCWSTR,
+        _dwnewstate: DEVICE_STATE,
+    ) -> windows::core::Result<()> {
+        self.trigger_rebind();
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
+        self.trigger_rebind();
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(
+        &self,
+        flow: EDataFlow,
+        _role: ERole,
+        _pwstrdefaultdeviceid: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        if flow == eRender {
+            self.trigger_rebind();
+        }
+        Ok(())
+    }
+    fn OnPropertyValueChanged(
+        &self,
+        _pwstrdeviceid: &PCWSTR,
+        _key: &PROPERTYKEY,
+    ) -> windows::core::Result<()> {
+        self.trigger_rebind();
+        Ok(())
+    }
+}
+
+impl EndpointNotifyCallback {
+    fn trigger_rebind(&self) {
+        if let Some(shared) = self.shared.upgrade() {
+            if let Ok(mut cmd) = shared.cmd.lock() {
+                if !cmd.stopping {
+                    cmd.req_rebind = true;
+                    drop(cmd);
+                    shared.signal();
+                }
+            }
+        }
+    }
+}
+
 struct EndpointHandles {
     enumerator: Option<IMMDeviceEnumerator>,
+    enumerator_notify: Option<IMMNotificationClient>,
     endpoint: Option<IMMDevice>,
     volume: Option<IAudioEndpointVolume>,
+    volume_notify: Option<IAudioEndpointVolumeCallback>,
+    shared: Weak<Shared>,
 }
 
 impl EndpointHandles {
-    fn new() -> Self {
+    fn new(shared: Weak<Shared>) -> Self {
         Self {
             enumerator: None,
+            enumerator_notify: None,
             endpoint: None,
             volume: None,
+            volume_notify: None,
+            shared,
         }
     }
 
+    fn unregister_volume_notify(&mut self) {
+        if let (Some(vol), Some(cb)) = (self.volume.as_ref(), self.volume_notify.take()) {
+            let _ = unsafe { vol.UnregisterControlChangeNotify(&cb) };
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.unregister_volume_notify();
+        self.volume = None;
+        self.endpoint = None;
+        if let (Some(enum_ref), Some(cb)) =
+            (self.enumerator.as_ref(), self.enumerator_notify.take())
+        {
+            let _ = unsafe { enum_ref.UnregisterEndpointNotificationCallback(&cb) };
+        }
+        self.enumerator = None;
+    }
+
+    fn notifications_active(&self) -> bool {
+        self.enumerator_notify.is_some() && (self.volume.is_none() || self.volume_notify.is_some())
+    }
+
     fn rebind(&mut self) -> DeviceStatus {
+        self.unregister_volume_notify();
         self.volume = None;
         self.endpoint = None;
 
@@ -228,6 +344,17 @@ impl EndpointHandles {
                 )
                 .ok()
             };
+            if let Some(enumerator) = self.enumerator.as_ref() {
+                if self.enumerator_notify.is_none() {
+                    let cb: IMMNotificationClient = EndpointNotifyCallback {
+                        shared: self.shared.clone(),
+                    }
+                    .into();
+                    if unsafe { enumerator.RegisterEndpointNotificationCallback(&cb) }.is_ok() {
+                        self.enumerator_notify = Some(cb);
+                    }
+                }
+            }
         }
         let Some(enumerator) = self.enumerator.as_ref() else {
             return unavailable_audio_status();
@@ -243,7 +370,8 @@ impl EndpointHandles {
             return unavailable_audio_status();
         };
 
-        let output_name = read_friendly_name(&endpoint).unwrap_or_else(|| "Default output".to_string());
+        let output_name =
+            read_friendly_name(&endpoint).unwrap_or_else(|| "Default output".to_string());
 
         let volume_iface = unsafe {
             endpoint
@@ -267,6 +395,14 @@ impl EndpointHandles {
             (Ok(level), Ok(muted)) => (true, volume_scalar_to_pct(level), muted.as_bool()),
             _ => (false, 0, false),
         };
+
+        let vol_cb: IAudioEndpointVolumeCallback = VolumeCallback {
+            shared: self.shared.clone(),
+        }
+        .into();
+        if unsafe { vol.RegisterControlChangeNotify(&vol_cb) }.is_ok() {
+            self.volume_notify = Some(vol_cb);
+        }
 
         self.endpoint = Some(endpoint);
         self.volume = Some(vol.clone());
@@ -346,12 +482,28 @@ fn read_friendly_name(endpoint: &IMMDevice) -> Option<String> {
 
 fn worker_body(shared: &Arc<Shared>) {
     let mut local = DeviceStatus::default();
-    let mut handles = EndpointHandles::new();
+    let mut handles = EndpointHandles::new(Arc::downgrade(shared));
     let mut next_rebind = Instant::now();
     let mut next_power = Instant::now();
 
     loop {
-        let pending = wait_for_work(shared, &mut next_rebind, &mut next_power);
+        let rebind_interval = if handles.notifications_active() {
+            REBIND_FALLBACK_WITH_NOTIFY
+        } else {
+            REBIND_FALLBACK_NO_NOTIFY
+        };
+        let power_interval = if local.brightness_supported {
+            POWER_FALLBACK_WITH_BRIGHTNESS
+        } else {
+            POWER_FALLBACK_POWER_ONLY
+        };
+        let pending = wait_for_work(
+            shared,
+            &mut next_rebind,
+            &mut next_power,
+            rebind_interval,
+            power_interval,
+        );
         let Some(pending) = pending else {
             break;
         };
@@ -364,6 +516,12 @@ fn worker_body(shared: &Arc<Shared>) {
             candidate.volume_pct = fresh.volume_pct;
             candidate.muted = fresh.muted;
             candidate.output_name = fresh.output_name;
+        } else if pending.do_volume_refresh {
+            if let Some((volume_pct, muted)) = handles.re_read_volume() {
+                candidate.audio_available = true;
+                candidate.volume_pct = volume_pct;
+                candidate.muted = muted;
+            }
         }
 
         if pending.do_power {
@@ -398,12 +556,16 @@ fn worker_body(shared: &Arc<Shared>) {
 
         shared.publish_if_changed(&mut local, candidate);
     }
+
+    handles.shutdown();
 }
 
 fn wait_for_work(
     shared: &Arc<Shared>,
     next_rebind: &mut Instant,
     next_power: &mut Instant,
+    rebind_interval: Duration,
+    power_interval: Duration,
 ) -> Option<Pending> {
     let mut cmd = shared.cmd.lock().unwrap();
     loop {
@@ -414,6 +576,7 @@ fn wait_for_work(
         let rebind_due = now >= *next_rebind;
         let power_due = now >= *next_power;
         let has_command = cmd.req_rebind
+            || cmd.req_volume_refresh
             || cmd.req_power
             || rebind_due
             || power_due
@@ -421,19 +584,22 @@ fn wait_for_work(
             || cmd.req_mute_toggles > 0;
         if has_command {
             let do_rebind = cmd.req_rebind || rebind_due;
+            let do_volume_refresh = cmd.req_volume_refresh;
             let do_power = cmd.req_power || power_due;
             let volume_pct = cmd.req_volume_pct.take();
             let mute_toggles = std::mem::take(&mut cmd.req_mute_toggles);
             cmd.req_rebind = false;
+            cmd.req_volume_refresh = false;
             cmd.req_power = false;
             if do_rebind {
-                *next_rebind = now + REBIND_INTERVAL;
+                *next_rebind = now + rebind_interval;
             }
             if do_power {
-                *next_power = now + POWER_INTERVAL;
+                *next_power = now + power_interval;
             }
             return Some(Pending {
                 do_rebind,
+                do_volume_refresh,
                 do_power,
                 volume_pct,
                 mute_toggles,

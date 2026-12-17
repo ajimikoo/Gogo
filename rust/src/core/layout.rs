@@ -484,19 +484,14 @@ pub fn max_surface_bounds_dip(
     );
     let pad = SHADOW_PADDING_DIP;
     let max_w = (wide_notch.width + wide_notch.shoulder * 2.0).max(wide_caps.width);
-    let max_h =
-        (wide_notch.height + wide_notch.top_gap).max(wide_caps.height + wide_caps.top_gap);
+    let max_h = (wide_notch.height + wide_notch.top_gap).max(wide_caps.height + wide_caps.top_gap);
     let total_w = (max_w + pad * 2.0).min(work_area.width.max(160.0));
     let total_h = (max_h + pad).min(work_area.height.max(64.0));
     let max_x = work_area.x + work_area.width - total_w;
     let x = if max_x < work_area.x {
         work_area.x
     } else {
-        clamp_f32(
-            work_area.center_x() - total_w * 0.5,
-            work_area.x,
-            max_x,
-        )
+        clamp_f32(work_area.center_x() - total_w * 0.5, work_area.x, max_x)
     };
     RectDip {
         x,
@@ -617,11 +612,7 @@ pub fn compute_geometry_ext(
     let body_x = if body_max_x < body_min_x {
         body_min_x
     } else {
-        clamp_f32(
-            work_area.center_x() - body_w * 0.5,
-            body_min_x,
-            body_max_x,
-        )
+        clamp_f32(work_area.center_x() - body_w * 0.5, body_min_x, body_max_x)
     };
     let body_y = work_area.y + m.top_gap;
 
@@ -721,9 +712,7 @@ pub fn compute_geometry_ext(
         let gap = 8.0 * f;
         let cols_first = count.min(4).max(1);
         let cell_w = (88.0 * f).min((body_w - pad_h * 2.0 + gap) / cols_first as f32 - gap);
-        let cell_h = (72.0 * f).min(
-            (body_h - 48.0 * f - gap * (rows - 1) as f32) / rows as f32,
-        );
+        let cell_h = (72.0 * f).min((body_h - 48.0 * f - gap * (rows - 1) as f32) / rows as f32);
         let grid_y0 = (g.header_mode_hit.bottom() + 4.0 * f).max(ly + 40.0 * f);
         for i in 0..count {
             let row = i / 4;
@@ -798,9 +787,7 @@ pub fn compute_geometry_ext(
         g.lyric_divider = RectDip::default();
 
         if lyrics_open {
-            let lyr_y = (g.cover_y + g.cover_size)
-                .max(g.badge_rect.bottom())
-                + 6.0 * f;
+            let lyr_y = (g.cover_y + g.cover_size).max(g.badge_rect.bottom()) + 6.0 * f;
             g.lyric_rect = RectDip {
                 x: lx + pad_h,
                 y: lyr_y,
@@ -815,8 +802,7 @@ pub fn compute_geometry_ext(
         let pp = (34.0 * f).max(MIN_BUTTON_TARGET_DIP);
         let side = (34.0 * f).max(MIN_BUTTON_TARGET_DIP);
         let btn_cy = ly + body_h - pad_bot - pp * 0.5;
-        let max_tr_gap =
-            ((body_w - pad_h * 2.0 - side * 4.0 - pp - 8.0) * 0.5).max(6.0);
+        let max_tr_gap = ((body_w - pad_h * 2.0 - side * 4.0 - pp - 8.0) * 0.5).max(6.0);
         let tr_gap = (16.0 * f).min(max_tr_gap);
 
         g.lyric_hit = RectDip {
@@ -999,6 +985,17 @@ pub fn compute_geometry_for_state(
     work_area: WorkAreaDip,
     dpi_scale: f32,
 ) -> OverlayGeometry {
+    compute_geometry_for_state_with_width(state, work_area, dpi_scale, 0.0)
+}
+
+/// Variant of `compute_geometry_for_state` that honors a dynamic measured
+/// compact width (for example compact lyrics in 156..392 DIP).
+pub fn compute_geometry_for_state_with_width(
+    state: &AppState,
+    work_area: WorkAreaDip,
+    dpi_scale: f32,
+    compact_width_override_dip: f32,
+) -> OverlayGeometry {
     let lyrics_open = state.lyrics_panel_open();
     let multi = count_controllable_sessions(&state.sessions) > 1;
     compute_geometry_ext(
@@ -1013,7 +1010,7 @@ pub fn compute_geometry_for_state(
         state.mode_grid_open,
         multi,
         state.grid_modes.len() as i32,
-        0.0,
+        compact_width_override_dip,
         state.music_volume_open,
         state.time_subtab_stopwatch,
     )
@@ -1212,4 +1209,65 @@ pub fn hit_test_local_dip_with(
         }
     }
     HitZone::Body
+}
+
+/// Single source of truth for ordered interactive / keyboard-focusable controls
+/// and their surface-local DIP bounds in the expanded overlay.
+pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZone, RectDip)> {
+    let mut out = Vec::new();
+    if g.state != VisualState::Expanded {
+        return out;
+    }
+
+    out.push((HitZone::HeaderMode, g.header_mode_hit));
+    out.push((HitZone::HeaderPin, g.header_pin_hit));
+    out.push((HitZone::HeaderSettings, g.header_settings_hit));
+
+    if state.mode_grid_open {
+        let n = (state.grid_modes.len() as i32).clamp(0, 8);
+        for i in 0..n {
+            out.push((grid_zone_for_index(i), g.grid_cells[i as usize]));
+        }
+        return out;
+    }
+
+    match state.active_tab {
+        PanelTab::Music if state.media.is_some() => {
+            if count_controllable_sessions(&state.sessions) > 1 {
+                out.push((HitZone::SessionPrev, g.session_prev_hit));
+                out.push((HitZone::SessionNext, g.session_next_hit));
+            }
+            if state.music_volume_open {
+                out.push((HitZone::DeviceMute, g.music_vol_mute_hit));
+                out.push((HitZone::MusicVolumeTrack, g.music_vol_track_hit));
+            } else {
+                out.push((HitZone::SeekBar, g.seek_hit));
+            }
+            out.push((HitZone::MusicLyric, g.lyric_hit));
+            out.push((HitZone::Prev, g.prev_hit));
+            out.push((HitZone::PlayPause, g.play_hit));
+            out.push((HitZone::Next, g.next_hit));
+            out.push((HitZone::MusicVolume, g.music_vol_hit));
+        }
+        PanelTab::Device => {
+            out.push((HitZone::DeviceMute, g.device_mute_hit));
+            out.push((HitZone::DeviceVolumeBar, g.device_vol_hit));
+        }
+        PanelTab::Time => {
+            out.push((HitZone::TimeSubtabTimer, g.time_subtab_timer));
+            out.push((HitZone::TimeSubtabStopwatch, g.time_subtab_stopwatch));
+            if state.time_subtab_stopwatch {
+                out.push((HitZone::StopwatchToggle, g.stopwatch_toggle));
+                out.push((HitZone::StopwatchReset, g.stopwatch_reset));
+            } else {
+                out.push((HitZone::TimerMinus, g.timer_minus));
+                out.push((HitZone::TimerToggle, g.timer_toggle));
+                out.push((HitZone::TimerPlus, g.timer_plus));
+                out.push((HitZone::TimerReset, g.timer_reset));
+            }
+        }
+        _ => {}
+    }
+
+    out
 }

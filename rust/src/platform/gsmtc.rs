@@ -22,8 +22,8 @@ use windows::Media::Control::{
     PlaybackInfoChangedEventArgs, SessionsChangedEventArgs, TimelinePropertiesChangedEventArgs,
 };
 use windows::Storage::Streams::{
-    Buffer, DataReader, DataWriter, InputStreamOptions, IRandomAccessStream,
-    IRandomAccessStreamReference, InMemoryRandomAccessStream,
+    Buffer, DataReader, DataWriter, IRandomAccessStream, IRandomAccessStreamReference,
+    InMemoryRandomAccessStream, InputStreamOptions,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
@@ -36,7 +36,9 @@ const MAX_THUMB_BYTES: u64 = 6 * 1024 * 1024;
 const THUMB_CHUNK_MAX: u64 = 262_144;
 const COVER_MAX_DIM: u32 = 128;
 const COVER_LRU_CAP: usize = 3;
-const POLL_INTERVAL: Duration = Duration::from_millis(400);
+const POLL_FALLBACK_DISCONNECTED: Duration = Duration::from_millis(400);
+const POLL_IDLE_WITH_EVENTS: Duration = Duration::from_secs(15);
+const POLL_ACTIVE_WITH_EVENTS: Duration = Duration::from_secs(3);
 const MANAGER_RETRY_INTERVAL: Duration = Duration::from_millis(3000);
 const LAZY_THUMB_RETRY_DELAY: Duration = Duration::from_millis(300);
 const OP_POLL_SLEEP: Duration = Duration::from_millis(10);
@@ -244,7 +246,7 @@ struct CoverCacheEntry {
     thumb_hash: u64,
     w: i32,
     h: i32,
-    rgba: Vec<u8>,
+    rgba: Arc<[u8]>,
     accent: Rgb,
 }
 
@@ -260,7 +262,7 @@ struct Worker {
     cached_key: String,
     cached_w: i32,
     cached_h: i32,
-    cached_rgba: Vec<u8>,
+    cached_rgba: Arc<[u8]>,
     cached_thumb_hash: u64,
     prev_track_thumb_hash: u64,
     lazy_thumb_retries_left: u32,
@@ -289,12 +291,31 @@ impl Worker {
             cached_key: String::new(),
             cached_w: 0,
             cached_h: 0,
-            cached_rgba: Vec::new(),
+            cached_rgba: Arc::from([]),
             cached_thumb_hash: 0,
             prev_track_thumb_hash: 0,
             lazy_thumb_retries_left: 0,
             cached_accent: FALLBACK_ACCENT,
             cover_lru: Vec::new(),
+        }
+    }
+
+    fn poll_interval(&self) -> Duration {
+        let manager_events =
+            self.manager_tokens.sessions.is_some() && self.manager_tokens.current.is_some();
+        if self.active_session.is_none() {
+            if manager_events {
+                return POLL_IDLE_WITH_EVENTS;
+            }
+            return POLL_FALLBACK_DISCONNECTED;
+        }
+        let session_events = self.active_tokens.props.is_some()
+            && self.active_tokens.playback.is_some()
+            && self.active_tokens.timeline.is_some();
+        if manager_events && session_events {
+            POLL_ACTIVE_WITH_EVENTS
+        } else {
+            POLL_FALLBACK_DISCONNECTED
         }
     }
 
@@ -304,7 +325,8 @@ impl Worker {
         let mut lazy_deadline: Option<Instant> = None;
 
         loop {
-            let work = self.wait_for_work(&mut next_poll, &mut next_manager_retry, &mut lazy_deadline);
+            let work =
+                self.wait_for_work(&mut next_poll, &mut next_manager_retry, &mut lazy_deadline);
             match work {
                 Work::Stop => break,
                 Work::AttemptManager => {
@@ -313,7 +335,7 @@ impl Worker {
                         st.props_dirty = true;
                         st.need_refresh = true;
                         drop(st);
-                        next_poll = Instant::now() + POLL_INTERVAL;
+                        next_poll = Instant::now() + self.poll_interval();
                     }
                 }
                 Work::Command(command) => {
@@ -321,7 +343,7 @@ impl Worker {
                 }
                 Work::Refresh => {
                     self.refresh();
-                    next_poll = Instant::now() + POLL_INTERVAL;
+                    next_poll = Instant::now() + self.poll_interval();
                     lazy_deadline = if self.lazy_thumb_retries_left > 0 {
                         Some(Instant::now() + LAZY_THUMB_RETRY_DELAY)
                     } else {
@@ -330,6 +352,7 @@ impl Worker {
                 }
             }
         }
+        self.unhook_manager();
     }
 
     fn wait_for_work(
@@ -368,8 +391,7 @@ impl Worker {
             if let Some(deadline) = *lazy_deadline {
                 if now >= deadline {
                     *lazy_deadline = None;
-                    self.lazy_thumb_retries_left =
-                        self.lazy_thumb_retries_left.saturating_sub(1);
+                    self.lazy_thumb_retries_left = self.lazy_thumb_retries_left.saturating_sub(1);
                     st.props_dirty = true;
                     return Work::Refresh;
                 }
@@ -496,7 +518,7 @@ impl Worker {
         self.cached_key.clear();
         self.cached_w = 0;
         self.cached_h = 0;
-        self.cached_rgba.clear();
+        self.cached_rgba = Arc::from([]);
         self.cached_thumb_hash = 0;
         self.prev_track_thumb_hash = 0;
         self.lazy_thumb_retries_left = 0;
@@ -512,7 +534,7 @@ impl Worker {
             let hit = self.cover_lru.remove(pos);
             self.cached_w = hit.w;
             self.cached_h = hit.h;
-            self.cached_rgba = hit.rgba.clone();
+            self.cached_rgba = Arc::clone(&hit.rgba);
             self.cached_thumb_hash = hit.thumb_hash;
             self.cached_accent = hit.accent;
             self.cover_lru.push(hit);
@@ -525,11 +547,12 @@ impl Worker {
         if self.cover_lru.len() >= COVER_LRU_CAP {
             self.cover_lru.remove(0);
         }
+        let rgba: Arc<[u8]> = rgba.into();
         self.cover_lru.push(CoverCacheEntry {
             thumb_hash: raw_hash,
             w,
             h,
-            rgba: rgba.clone(),
+            rgba: Arc::clone(&rgba),
             accent,
         });
         self.cached_w = w;
@@ -660,9 +683,7 @@ impl Worker {
 
             let mut uid = String::new();
             for prev in &prev_entries {
-                if prev.session == session
-                    && prev.aumid == aumid
-                    && !uid_in_use(&entries, &prev.id)
+                if prev.session == session && prev.aumid == aumid && !uid_in_use(&entries, &prev.id)
                 {
                     uid = prev.id.clone();
                     break;
@@ -694,8 +715,7 @@ impl Worker {
                 app_name: friendly_app_name(&aumid),
                 title: String::new(),
                 artist: String::new(),
-                playing: status
-                    == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
+                playing: status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
                 controllable: true,
             });
         }
@@ -777,9 +797,7 @@ impl Worker {
             .and_then(|info| info.PlaybackStatus().ok())
             .unwrap_or(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped);
         let playing = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-        let controls = playback_info
-            .as_ref()
-            .and_then(|info| info.Controls().ok());
+        let controls = playback_info.as_ref().and_then(|info| info.Controls().ok());
         let (can_play_pause, can_next, can_prev, position_enabled) =
             controls_flags(controls.as_ref());
 
@@ -817,8 +835,7 @@ impl Worker {
         };
         if playing && dur_sec > 0 && last_updated_100ns > 0 {
             let ft = unsafe { GetSystemTimeAsFileTime() };
-            let now_100ns =
-                (((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)) as i64;
+            let now_100ns = (((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)) as i64;
             if now_100ns > last_updated_100ns {
                 let age_sec = (now_100ns - last_updated_100ns) / 10_000_000;
                 if age_sec >= 0 && age_sec <= dur_sec {
@@ -849,7 +866,7 @@ impl Worker {
             self.cached_key = cache_key.clone();
             self.cached_w = 0;
             self.cached_h = 0;
-            self.cached_rgba.clear();
+            self.cached_rgba = Arc::from([]);
             self.cached_thumb_hash = 0;
             self.cached_accent = fallback_accent_for_key(&cache_key);
             self.lazy_thumb_retries_left = 2;
@@ -874,7 +891,7 @@ impl Worker {
             } else if track_key_changed {
                 self.cached_w = 0;
                 self.cached_h = 0;
-                self.cached_rgba.clear();
+                self.cached_rgba = Arc::from([]);
                 self.cached_thumb_hash = 0;
                 self.cached_accent = fallback_accent_for_key(&cache_key);
             }
@@ -1113,7 +1130,9 @@ fn decode_thumbnail_bytes(raw: &[u8], shared: &Shared) -> Option<(i32, i32, Vec<
     Some((dst_w as i32, dst_h as i32, rgba))
 }
 
-fn controls_are_controllable(controls: &GlobalSystemMediaTransportControlsSessionPlaybackControls) -> bool {
+fn controls_are_controllable(
+    controls: &GlobalSystemMediaTransportControlsSessionPlaybackControls,
+) -> bool {
     controls.IsPlayPauseToggleEnabled().unwrap_or(false)
         || controls.IsPlayEnabled().unwrap_or(false)
         || controls.IsPauseEnabled().unwrap_or(false)

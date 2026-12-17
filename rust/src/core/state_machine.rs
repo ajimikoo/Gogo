@@ -8,9 +8,8 @@ use super::lyrics::{
     simulated_lyrics_for,
 };
 use super::model::{
-    count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceStatus,
-    HudKind, HudState, LyricsState, LyricsStatus, PanelMode, PanelTab, RemoteCmd,
-    VisualState,
+    count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceStatus, HudKind,
+    HudState, LyricsState, LyricsStatus, PanelMode, PanelTab, RemoteCmd, VisualState,
 };
 
 pub const HOVER_CLOSE_MS: u64 = 80;
@@ -113,8 +112,8 @@ impl StateMachine {
         };
         if media.simulated && media.playing && media.duration_sec > 0 {
             let elapsed_s = now_ms.saturating_sub(media.anchor_mono_ms) / 1000;
-            let wrapped = ((media.anchor_position_sec as u64 + elapsed_s)
-                % media.duration_sec as u64) as u32;
+            let wrapped =
+                ((media.anchor_position_sec as u64 + elapsed_s) % media.duration_sec as u64) as u32;
             media.position_sec = wrapped;
         } else {
             media.position_sec = project_position_sec(media, now_ms);
@@ -169,8 +168,7 @@ impl StateMachine {
             fx.lyrics_changed = true;
             return;
         }
-        if self.state.lyrics.track_key != key
-            || self.state.lyrics.status == LyricsStatus::Disabled
+        if self.state.lyrics.track_key != key || self.state.lyrics.status == LyricsStatus::Disabled
         {
             self.state.lyrics.status = LyricsStatus::Loading;
             self.state.lyrics.track_key = key;
@@ -239,12 +237,7 @@ impl StateMachine {
         }
     }
 
-    fn apply_suppression_change(
-        &mut self,
-        active: bool,
-        prev_active: bool,
-        now_ms: u64,
-    ) -> bool {
+    fn apply_suppression_change(&mut self, active: bool, prev_active: bool, now_ms: u64) -> bool {
         if prev_active == active {
             return false;
         }
@@ -319,9 +312,11 @@ impl StateMachine {
                 if self.state.config.hud_volume_enabled != *flag {
                     self.state.config.hud_volume_enabled = *flag;
                     if !*flag
-                        && self.state.hud.as_ref().is_some_and(|h| {
-                            h.kind == HudKind::Volume || h.kind == HudKind::Mute
-                        })
+                        && self
+                            .state
+                            .hud
+                            .as_ref()
+                            .is_some_and(|h| h.kind == HudKind::Volume || h.kind == HudKind::Mute)
                     {
                         self.state.hud = None;
                     }
@@ -448,7 +443,10 @@ impl StateMachine {
             }
             AppEvent::ClockUpdated { hour, minute, text } => {
                 let text_changed = !text.is_empty() && self.state.clock_text != *text;
-                if self.state.clock_hour != *hour || self.state.clock_minute != *minute || text_changed {
+                if self.state.clock_hour != *hour
+                    || self.state.clock_minute != *minute
+                    || text_changed
+                {
                     self.state.clock_hour = *hour;
                     self.state.clock_minute = *minute;
                     if !text.is_empty() {
@@ -472,8 +470,7 @@ impl StateMachine {
                         self.state.panel_open = true;
                         self.state.panel_pinned = false;
                         self.state.hud = None;
-                        if self.state.media.is_some()
-                            && self.state.active_mode == PanelMode::Music
+                        if self.state.media.is_some() && self.state.active_mode == PanelMode::Music
                         {
                             self.sync_projected_position(now_ms);
                         }
@@ -581,7 +578,11 @@ impl StateMachine {
                         let cur = self.state.grid_focus_idx.clamp(0, count - 1);
                         let step = if *delta == 4 || *delta == -4 {
                             if count <= 4 {
-                                if *delta > 0 { 1 } else { -1 }
+                                if *delta > 0 {
+                                    1
+                                } else {
+                                    -1
+                                }
                             } else {
                                 *delta
                             }
@@ -612,7 +613,8 @@ impl StateMachine {
                     let count = self.state.grid_modes.len();
                     if count > 1 {
                         let count_i = count as i32;
-                        let cur = grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
+                        let cur =
+                            grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                         let step = if *delta >= 0 { 1 } else { -1 };
                         let next = ((cur + step) % count_i + count_i) % count_i;
                         let mode = self.state.grid_modes[next as usize];
@@ -627,8 +629,7 @@ impl StateMachine {
                     if self.state.panel_pinned {
                         self.hover_leave_deadline_ms = None;
                     } else if !self.state.hover_inside {
-                        self.hover_leave_deadline_ms =
-                            Some(now_ms.saturating_add(HOVER_CLOSE_MS));
+                        self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
                     }
                     fx.header_changed = true;
                 }
@@ -699,21 +700,13 @@ impl StateMachine {
                             fx.lyrics_changed = true;
                         }
                         let should_refresh = self.state.config.lyrics_enabled
-                            && self
-                                .state
-                                .media
-                                .as_ref()
-                                .is_some_and(|m| !m.simulated);
+                            && self.state.media.as_ref().is_some_and(|m| !m.simulated);
                         if should_refresh {
                             self.refresh_lyrics_for_track(fx, now_ms);
                         }
                     } else {
                         let should_refresh = self.state.config.lyrics_enabled
-                            && self
-                                .state
-                                .media
-                                .as_ref()
-                                .is_some_and(|m| !m.simulated)
+                            && self.state.media.as_ref().is_some_and(|m| !m.simulated)
                             && matches!(
                                 self.state.lyrics.status,
                                 LyricsStatus::LocalOnly
@@ -747,16 +740,21 @@ impl StateMachine {
                 }
             }
             AppEvent::LyricTick => {
-                if self
-                    .state
-                    .media
-                    .as_ref()
-                    .is_some_and(|m| m.playing)
-                {
-                    let prev_sec = self.state.media.as_ref().map(|m| m.position_sec).unwrap_or(0);
+                if self.state.media.as_ref().is_some_and(|m| m.playing) {
+                    let prev_sec = self
+                        .state
+                        .media
+                        .as_ref()
+                        .map(|m| m.position_sec)
+                        .unwrap_or(0);
                     let prev_idx = self.state.active_lyric_idx;
                     self.sync_projected_position(now_ms);
-                    let next_sec = self.state.media.as_ref().map(|m| m.position_sec).unwrap_or(0);
+                    let next_sec = self
+                        .state
+                        .media
+                        .as_ref()
+                        .map(|m| m.position_sec)
+                        .unwrap_or(0);
                     if next_sec != prev_sec {
                         fx.playback_ticked = true;
                     }
@@ -775,11 +773,8 @@ impl StateMachine {
                     // session when the user just switched to another still-present session.
                     if let Some(selected) = self.state.selected_session_id.as_ref() {
                         if selected != &new_media.session_id {
-                            let still_present = self
-                                .state
-                                .sessions
-                                .iter()
-                                .any(|s| &s.id == selected);
+                            let still_present =
+                                self.state.sessions.iter().any(|s| &s.id == selected);
                             if still_present {
                                 return;
                             }
@@ -787,10 +782,11 @@ impl StateMachine {
                     }
 
                     let prev_any = self.state.media.is_some();
-                    let session_switched = prev_any
-                        && self.state.media.as_ref().is_some_and(|m| {
-                            m.session_id != new_media.session_id || m.simulated
-                        });
+                    let session_switched =
+                        prev_any
+                            && self.state.media.as_ref().is_some_and(|m| {
+                                m.session_id != new_media.session_id || m.simulated
+                            });
                     let meta_same = prev_any
                         && self.state.media.as_ref().is_some_and(|m| {
                             !m.simulated
@@ -847,11 +843,7 @@ impl StateMachine {
                     }
                     fx.sync_tray = true;
                 } else {
-                    let clear_real = self
-                        .state
-                        .media
-                        .as_ref()
-                        .is_some_and(|m| !m.simulated);
+                    let clear_real = self.state.media.as_ref().is_some_and(|m| !m.simulated);
                     if clear_real {
                         self.state.media = None;
                         self.state.selected_session_id = None;
@@ -984,11 +976,7 @@ impl StateMachine {
                 }
             }
             AppEvent::ToggleSimulatedMedia => {
-                let is_sim_active = self
-                    .state
-                    .media
-                    .as_ref()
-                    .is_some_and(|m| m.simulated);
+                let is_sim_active = self.state.media.as_ref().is_some_and(|m| m.simulated);
                 if is_sim_active {
                     self.state.media = None;
                 } else if !self.state.playlist.is_empty() {
@@ -1024,10 +1012,20 @@ impl StateMachine {
                     .as_ref()
                     .is_some_and(|m| m.playing && m.duration_sec > 0)
                 {
-                    let prev_sec = self.state.media.as_ref().map(|m| m.position_sec).unwrap_or(0);
+                    let prev_sec = self
+                        .state
+                        .media
+                        .as_ref()
+                        .map(|m| m.position_sec)
+                        .unwrap_or(0);
                     let prev_idx = self.state.active_lyric_idx;
                     self.sync_projected_position(now_ms);
-                    let next_sec = self.state.media.as_ref().map(|m| m.position_sec).unwrap_or(0);
+                    let next_sec = self
+                        .state
+                        .media
+                        .as_ref()
+                        .map(|m| m.position_sec)
+                        .unwrap_or(0);
                     if next_sec != prev_sec {
                         fx.playback_ticked = true;
                     }
@@ -1082,10 +1080,8 @@ impl StateMachine {
             }
             AppEvent::TimerAddMinutes(delta) => {
                 let cur = (self.state.timer.configured_sec / 60) as i32;
-                let next = (cur + *delta).clamp(
-                    TIMER_MIN_MINUTES as i32,
-                    TIMER_MAX_MINUTES as i32,
-                ) as u32;
+                let next =
+                    (cur + *delta).clamp(TIMER_MIN_MINUTES as i32, TIMER_MAX_MINUTES as i32) as u32;
                 self.state.timer.set_minutes(next, now_ms);
                 fx.visual_changed = true;
                 fx.clock_changed = true;

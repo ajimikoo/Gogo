@@ -1,0 +1,264 @@
+//! Music widget domain module (R01-A / R01-B).
+
+use crate::core::model::{AppEvent, AppState, MediaTrack, PanelMode, PanelTab, VisualState};
+use crate::runtime::lifecycle::{resolve_lifecycle, LifecycleInput, WidgetLifecycle};
+use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
+use crate::runtime::scheduler::TaskPriority;
+use crate::widgets::{
+    is_shell_expanded, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
+    WidgetLayoutSpec, TASK_LYRIC, TASK_PLAYBACK,
+};
+
+pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 192.0;
+pub const COMPACT_MUSIC_HEIGHT_DIP: f32 = 30.0;
+pub const COMPACT_LYRICS_MIN_WIDTH_DIP: f32 = 156.0;
+pub const COMPACT_LYRICS_MAX_WIDTH_DIP: f32 = 392.0;
+pub const EXPANDED_MUSIC_WIDTH_DIP: f32 = 392.0;
+pub const EXPANDED_MUSIC_HEIGHT_DIP: f32 = 182.0;
+pub const EXPANDED_MUSIC_LYRICS_HEIGHT_DIP: f32 = 244.0;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MusicWidget;
+
+impl MusicWidget {
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+/// Project current track playback position in whole seconds using monotonic anchor.
+#[inline]
+pub fn project_position_sec(media: &MediaTrack, now_ms: u64) -> u32 {
+    if !media.playing || media.anchor_mono_ms == 0 {
+        return media.position_sec;
+    }
+    let delta_sec = now_ms.saturating_sub(media.anchor_mono_ms) / 1000;
+    let base = media.anchor_position_sec.saturating_add(delta_sec as u32);
+    if media.duration_sec > 0 {
+        base.min(media.duration_sec)
+    } else {
+        base
+    }
+}
+
+/// Project current track playback position in milliseconds using monotonic anchor.
+#[inline]
+pub fn project_position_ms(media: &MediaTrack, now_ms: u64) -> u64 {
+    if !media.playing || media.anchor_mono_ms == 0 {
+        return media.position_sec as u64 * 1000;
+    }
+    let base =
+        media.anchor_position_sec as u64 * 1000 + now_ms.saturating_sub(media.anchor_mono_ms);
+    if media.duration_sec > 0 {
+        base.min(media.duration_sec as u64 * 1000)
+    } else {
+        base
+    }
+}
+
+impl IslandWidget for MusicWidget {
+    fn id(&self) -> WidgetId {
+        WidgetId("music")
+    }
+
+    fn metadata(&self) -> WidgetDescriptor {
+        *PRODUCTION_WIDGETS
+            .find_mode(PanelMode::Music)
+            .expect("music widget registered")
+    }
+
+    fn lifecycle(&self, state: &AppState) -> WidgetLifecycle {
+        let enabled = !state.tray_paused
+            && !state.fullscreen_suppressed
+            && !state.session_locked
+            && !state.screen_off;
+        let expanded = is_shell_expanded(state) && state.active_tab == PanelTab::Music;
+        let compact = state.visual_state == VisualState::CompactMusic;
+        let playing = state.media.as_ref().is_some_and(|m| m.playing);
+        resolve_lifecycle(LifecycleInput {
+            enabled,
+            shell_visible: expanded || compact,
+            selected: expanded || compact,
+            background_work: playing,
+            expanded,
+        })
+    }
+
+    fn layout_spec(&self, state: &AppState) -> WidgetLayoutSpec {
+        let expanded_h = if state.lyrics_panel_open() {
+            EXPANDED_MUSIC_LYRICS_HEIGHT_DIP
+        } else {
+            EXPANDED_MUSIC_HEIGHT_DIP
+        };
+        WidgetLayoutSpec {
+            compact_width: COMPACT_MUSIC_WIDTH_DIP,
+            compact_height: COMPACT_MUSIC_HEIGHT_DIP,
+            expanded_width: EXPANDED_MUSIC_WIDTH_DIP,
+            expanded_height: expanded_h,
+        }
+    }
+
+    fn compact_presentation(&self, state: &AppState, _now_ms: u64) -> Option<CompactPresentation> {
+        let media = state.media.as_ref()?;
+        let lyric_text = if state.config.lyrics_enabled {
+            state
+                .lyrics
+                .lines
+                .get(state.active_lyric_idx as usize)
+                .map(|l| l.text.trim().to_string())
+                .filter(|t| !t.is_empty())
+        } else {
+            None
+        };
+        let primary_text = lyric_text.unwrap_or_else(|| media.title.clone());
+        Some(CompactPresentation {
+            primary_text,
+            secondary_text: media.artist.clone(),
+            width_override_dip: None,
+            show_waveform: media.playing,
+        })
+    }
+
+    fn compute_schedule(
+        &self,
+        state: &AppState,
+        lifecycle: WidgetLifecycle,
+        now_ms: u64,
+        _ctx: ScheduleContext,
+        out: &mut Vec<(usize, u64, TaskPriority)>,
+    ) {
+        if !matches!(
+            lifecycle,
+            WidgetLifecycle::Compact | WidgetLifecycle::Expanded
+        ) {
+            return;
+        }
+        let Some(media) = state
+            .media
+            .as_ref()
+            .filter(|m| m.playing && m.duration_sec > 0)
+        else {
+            return;
+        };
+
+        if lifecycle == WidgetLifecycle::Expanded {
+            out.push((TASK_PLAYBACK, now_ms + 1000, TaskPriority::Background));
+        }
+        if state.config.lyrics_enabled {
+            let pos = project_position_ms(media, now_ms);
+            if let Some(next_line) = state.lyrics.lines.iter().find(|l| l.time_ms as u64 > pos) {
+                out.push((
+                    TASK_LYRIC,
+                    now_ms + next_line.time_ms as u64 - pos + 8,
+                    TaskPriority::Visual,
+                ));
+            }
+        }
+    }
+
+    fn handles_event(&self, event: &AppEvent) -> bool {
+        matches!(
+            event,
+            AppEvent::PlayPauseClicked
+                | AppEvent::PrevTrackClicked
+                | AppEvent::NextTrackClicked
+                | AppEvent::SeekRatio(_)
+                | AppEvent::CycleMediaSession
+                | AppEvent::SessionPrevClicked
+                | AppEvent::SessionNextClicked
+                | AppEvent::ToggleLyricsClicked
+                | AppEvent::SetLyricsOnlineEnabled(_)
+                | AppEvent::ToggleMusicVolumeClicked
+                | AppEvent::LyricsUpdated(_)
+                | AppEvent::LyricTick
+                | AppEvent::PlaybackTick1s
+                | AppEvent::RealMediaUpdated { .. }
+                | AppEvent::ToggleSimulatedMedia
+                | AppEvent::ClearMedia
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::{LyricLine, LyricsState};
+
+    #[test]
+    fn music_lifecycle_distinguishes_compact_expanded_background_and_disabled() {
+        let widget = MusicWidget::new();
+        let mut s = AppState::default();
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Hidden);
+
+        let mut track = s.playlist[0].clone();
+        track.playing = true;
+        track.anchor_mono_ms = 1_000;
+        track.anchor_position_sec = 10;
+        s.media = Some(track);
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Background);
+
+        s.visual_state = VisualState::CompactMusic;
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Compact);
+
+        s.visual_state = VisualState::Expanded;
+        s.active_tab = PanelTab::Music;
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Expanded);
+
+        s.tray_paused = true;
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Disabled);
+    }
+
+    #[test]
+    fn hidden_music_does_not_schedule_ui_ticks() {
+        let widget = MusicWidget::new();
+        let mut s = AppState::default();
+        let mut track = s.playlist[0].clone();
+        track.playing = true;
+        track.duration_sec = 120;
+        track.position_sec = 0;
+        track.anchor_position_sec = 0;
+        track.anchor_mono_ms = 1_000;
+        s.media = Some(track);
+        s.config.lyrics_enabled = true;
+        s.lyrics = LyricsState {
+            lines: vec![LyricLine {
+                time_ms: 5_000,
+                text: "Hello".into(),
+            }],
+            ..LyricsState::default()
+        };
+
+        let mut out = Vec::new();
+        widget.compute_schedule(
+            &s,
+            WidgetLifecycle::Background,
+            1_000,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert!(out.is_empty(), "hidden/background music must not tick UI");
+
+        s.visual_state = VisualState::Expanded;
+        s.active_tab = PanelTab::Music;
+        widget.compute_schedule(
+            &s,
+            WidgetLifecycle::Expanded,
+            1_000,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert!(out.iter().any(|(id, _, _)| *id == TASK_PLAYBACK));
+        assert!(out.iter().any(|(id, _, _)| *id == TASK_LYRIC));
+    }
+
+    #[test]
+    fn position_projection_clamps_to_duration() {
+        let mut track = AppState::default().playlist[0].clone();
+        track.playing = true;
+        track.duration_sec = 20;
+        track.anchor_position_sec = 18;
+        track.anchor_mono_ms = 1_000;
+        assert_eq!(project_position_sec(&track, 6_000), 20);
+        assert_eq!(project_position_ms(&track, 6_000), 20_000);
+    }
+}

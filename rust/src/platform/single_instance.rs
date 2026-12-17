@@ -2,11 +2,11 @@
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, HWND, LPARAM, ERROR_ALREADY_EXISTS, WPARAM,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, WPARAM,
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, HWND_BROADCAST, PostMessageW, RegisterWindowMessageW,
+    FindWindowW, PostMessageW, RegisterWindowMessageW, HWND_BROADCAST,
 };
 
 /// Per-session mutex name.

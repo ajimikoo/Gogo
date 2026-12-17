@@ -260,11 +260,8 @@ impl TrayManager {
         copy_wide_fixed(&mut nid.szTip, &tooltip);
 
         unsafe {
-            let mut ok = Shell_NotifyIconW(
-                if self.added { NIM_MODIFY } else { NIM_ADD },
-                &nid,
-            )
-            .as_bool();
+            let mut ok =
+                Shell_NotifyIconW(if self.added { NIM_MODIFY } else { NIM_ADD }, &nid).as_bool();
             if !ok {
                 // Explorer may have restarted or the first add raced startup.
                 ok = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
@@ -282,10 +279,7 @@ impl TrayManager {
     }
 
     fn show_popup_menu(&self) -> Option<TrayCommand> {
-        let state = *self
-            .menu_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let state = *self.menu_state.lock().unwrap_or_else(|e| e.into_inner());
         let lang = *self.language.lock().unwrap_or_else(|e| e.into_inner());
         let s = ui_strings(lang);
 
@@ -426,15 +420,7 @@ unsafe fn append_item(menu: HMENU, flags: MENU_ITEM_FLAGS, id: u32, label: &str)
     }
 }
 
-fn rounded_rect_coverage(
-    px: f32,
-    py: f32,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    radius: f32,
-) -> f32 {
+fn rounded_rect_coverage(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> f32 {
     let cx = (x0 + x1) * 0.5;
     let cy = (y0 + y1) * 0.5;
     let hx = (x1 - x0) * 0.5;
@@ -485,8 +471,7 @@ fn create_app_icon() -> Option<HICON> {
                     let px = x as f32 + 0.5;
                     let py = y as f32 + 0.5;
                     let a_bg = rounded_rect_coverage(px, py, 1.0, 1.0, 31.0, 31.0, 7.0);
-                    let a_pill =
-                        rounded_rect_coverage(px, py, 7.0, 12.0, 25.0, 20.0, 4.0) * a_bg;
+                    let a_pill = rounded_rect_coverage(px, py, 7.0, 12.0, 25.0, 20.0, 4.0) * a_bg;
                     let r = blue.0 * (1.0 - a_pill) + cyan.0 * a_pill;
                     let g = blue.1 * (1.0 - a_pill) + cyan.1 * a_pill;
                     let b = blue.2 * (1.0 - a_pill) + cyan.2 * a_pill;
@@ -534,16 +519,46 @@ mod tests {
 
     #[test]
     fn menu_ids_map_to_commands() {
-        assert_eq!(command_from_id(CMD_TOGGLE_PANEL), Some(TrayCommand::ShowPanel));
-        assert_eq!(command_from_id(CMD_OPEN_SETTINGS), Some(TrayCommand::Settings));
-        assert_eq!(command_from_id(CMD_TOGGLE_SIM), Some(TrayCommand::ToggleSimulated));
-        assert_eq!(command_from_id(CMD_PLAY_PAUSE), Some(TrayCommand::PlayPause));
-        assert_eq!(command_from_id(CMD_NEXT_TRACK), Some(TrayCommand::NextTrack));
-        assert_eq!(command_from_id(CMD_SHAPE_NOTCH), Some(TrayCommand::ShapeNotch));
-        assert_eq!(command_from_id(CMD_SHAPE_CAPSULE), Some(TrayCommand::ShapeCapsule));
-        assert_eq!(command_from_id(CMD_HIDE_IDLE), Some(TrayCommand::ToggleHideWhenIdle));
-        assert_eq!(command_from_id(CMD_PAUSE_DISPLAY), Some(TrayCommand::TogglePauseDisplay));
-        assert_eq!(command_from_id(CMD_SLOW_MOTION), Some(TrayCommand::ToggleSlowMotion));
+        assert_eq!(
+            command_from_id(CMD_TOGGLE_PANEL),
+            Some(TrayCommand::ShowPanel)
+        );
+        assert_eq!(
+            command_from_id(CMD_OPEN_SETTINGS),
+            Some(TrayCommand::Settings)
+        );
+        assert_eq!(
+            command_from_id(CMD_TOGGLE_SIM),
+            Some(TrayCommand::ToggleSimulated)
+        );
+        assert_eq!(
+            command_from_id(CMD_PLAY_PAUSE),
+            Some(TrayCommand::PlayPause)
+        );
+        assert_eq!(
+            command_from_id(CMD_NEXT_TRACK),
+            Some(TrayCommand::NextTrack)
+        );
+        assert_eq!(
+            command_from_id(CMD_SHAPE_NOTCH),
+            Some(TrayCommand::ShapeNotch)
+        );
+        assert_eq!(
+            command_from_id(CMD_SHAPE_CAPSULE),
+            Some(TrayCommand::ShapeCapsule)
+        );
+        assert_eq!(
+            command_from_id(CMD_HIDE_IDLE),
+            Some(TrayCommand::ToggleHideWhenIdle)
+        );
+        assert_eq!(
+            command_from_id(CMD_PAUSE_DISPLAY),
+            Some(TrayCommand::TogglePauseDisplay)
+        );
+        assert_eq!(
+            command_from_id(CMD_SLOW_MOTION),
+            Some(TrayCommand::ToggleSlowMotion)
+        );
         assert_eq!(command_from_id(CMD_LYRICS), Some(TrayCommand::ToggleLyrics));
         assert_eq!(command_from_id(CMD_QUIT), Some(TrayCommand::Quit));
         assert_eq!(command_from_id(0), None);

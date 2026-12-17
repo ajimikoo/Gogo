@@ -1,34 +1,78 @@
 use super::*;
 use crate::core::lyrics::project_position_sec;
 
+#[cfg(test)]
 pub fn snapshot(s: &AppState, g: &OverlayGeometry, now: u64) -> UiState {
+    snapshot_with_target(s, g, g, now)
+}
+
+pub fn snapshot_with_target(
+    s: &AppState,
+    target: &OverlayGeometry,
+    live: &OverlayGeometry,
+    now: u64,
+) -> UiState {
     let c = &s.config;
     let d = &s.device;
-    let body = g.local_body;
+    let strings = ui_strings(c.language);
+    let body = live.local_body;
+    let target_body = target.local_body;
+    let layout = UiLayout::from_geometry(target, c.scale.factor());
+    let mode_idx = PanelMode::ALL
+        .iter()
+        .position(|&m| m == s.active_mode)
+        .unwrap_or(0);
+    let mode_acc = s.active_mode.accent();
+    let grid_items = s
+        .grid_modes
+        .iter()
+        .enumerate()
+        .take(8)
+        .map(|(idx, &mode)| {
+            let m_idx = PanelMode::ALL.iter().position(|&x| x == mode).unwrap_or(0);
+            let acc = mode.accent();
+            GridModeView {
+                kind: mode as i32,
+                name: strings.mode_names[m_idx].into(),
+                accent: (acc.r, acc.g, acc.b),
+                selected: mode == s.active_mode,
+                focused: s.grid_keyboard_focus && s.grid_focus_idx == idx as i32,
+                rect: UiRect::from_body_rel(target.grid_cells[idx], target_body),
+            }
+        })
+        .collect();
+
     let mut ui = UiState {
+        layout,
+        high_contrast: s.high_contrast,
         pinned: s.panel_pinned,
         multi_session: s.has_multi_sessions(),
-        visible: g.visible,
-        visual_state: if g.visible {
+        mode_grid_open: s.mode_grid_open,
+        active_mode_name: strings.mode_names[mode_idx].into(),
+        active_mode_accent: (mode_acc.r, mode_acc.g, mode_acc.b),
+        grid_items,
+        music_volume_open: s.music_volume_open,
+        visible: live.visible,
+        visual_state: if live.visible {
             (s.visual_state as i32).max(1)
         } else {
             0
         },
         shape: c.shape as i32,
         active_tab: s.active_tab as i32,
-        canvas_w: g.surface_dip.width,
-        canvas_h: g.surface_dip.height,
+        canvas_w: target.surface_dip.width,
+        canvas_h: target.surface_dip.height,
         body_x: body.x,
         body_y: body.y,
         body_w: body.width,
         body_h: body.height,
-        corner_radius: g.metrics.corner_radius,
-        shoulder: g.metrics.shoulder,
-        top_gap: g.metrics.top_gap,
+        corner_radius: live.metrics.corner_radius,
+        shoulder: live.metrics.shoulder,
+        top_gap: live.metrics.top_gap,
         clock_text: s.clock_text.clone(),
         show_mascot: c.show_mascot,
         show_battery: c.show_battery,
-        labels: UiLabels::from_ui_strings(ui_strings(c.language)),
+        labels: UiLabels::from_ui_strings(strings),
         hud: s.hud.as_ref().map(|h| HudView {
             kind: h.kind as i32,
             value_pct: h.value_pct,
@@ -84,6 +128,9 @@ fn music(ui: &mut UiState, s: &AppState, m: &MediaTrack, now: u64) {
     ui.has_media = true;
     ui.title = m.title.clone();
     ui.artist = m.artist.clone();
+    ui.source_app = m.source_app.clone();
+    ui.source_badge_kind = classify_source_badge(&m.source_app);
+    ui.cover_seed = m.cover_seed;
     ui.playing = m.playing;
     ui.duration_sec = m.duration_sec;
     ui.position_sec = if m.simulated {
@@ -100,19 +147,34 @@ fn music(ui: &mut UiState, s: &AppState, m: &MediaTrack, now: u64) {
         ui.cover = Some(CoverImage {
             w: m.cover_w as u32,
             h: m.cover_h as u32,
-            rgba8: m.cover_rgba.clone(),
+            hash: m.cover_hash,
+            rgba8: std::sync::Arc::clone(&m.cover_rgba),
         });
     }
     ui.lyrics_enabled = s.config.lyrics_enabled;
     ui.lyrics_status = s.lyrics.status as i32;
     ui.lyrics_panel_open = s.lyrics_panel_open();
-    let i = if s.lyrics.status == LyricsStatus::Unsynced {
-        0
-    } else {
-        s.active_lyric_idx as usize
-    };
-    if let Some(line) = s.lyrics.lines.get(i) {
-        ui.lyrics_line = line.text.clone();
+    if !s.lyrics.lines.is_empty() {
+        let idx = if s.lyrics.status == LyricsStatus::Unsynced {
+            0
+        } else {
+            (s.active_lyric_idx.max(0) as usize).min(s.lyrics.lines.len() - 1)
+        };
+        if s.active_lyric_idx >= 0 || s.lyrics.status == LyricsStatus::Unsynced {
+            ui.lyrics_line = s.lyrics.lines[idx].text.clone();
+        }
+        if matches!(
+            s.lyrics.status,
+            LyricsStatus::Synced | LyricsStatus::Simulated
+        ) && s.active_lyric_idx >= 0
+        {
+            if idx > 0 {
+                ui.lyrics_prev_line = s.lyrics.lines[idx - 1].text.clone();
+            }
+            if idx + 1 < s.lyrics.lines.len() {
+                ui.lyrics_next_line = s.lyrics.lines[idx + 1].text.clone();
+            }
+        }
     }
 }
 
@@ -170,4 +232,28 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
         },
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn snapshot_shares_immutable_cover_pixels() {
+        let pixels: Arc<[u8]> = vec![0; 16].into();
+        let mut media = MediaTrack::default();
+        media.cover_w = 2;
+        media.cover_h = 2;
+        media.cover_hash = 42;
+        media.cover_rgba = Arc::clone(&pixels);
+
+        let mut state = AppState::default();
+        state.media = Some(media);
+        let view = snapshot(&state, &OverlayGeometry::default(), 0);
+        let cover = view.cover.expect("media cover should be projected");
+
+        assert_eq!(cover.hash, 42);
+        assert!(Arc::ptr_eq(&cover.rgba8, &pixels));
+    }
 }

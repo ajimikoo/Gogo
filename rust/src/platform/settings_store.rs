@@ -27,6 +27,21 @@ use crate::core::model::{AppConfig, Language, OverlayShape, PanelScale};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsLoadWarning {
+    FutureVersion(u64),
+    InvalidVersion,
+    ReadError,
+    CorruptBackupFailed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedSettings {
+    pub config: AppConfig,
+    pub can_write: bool,
+    pub warning: Option<SettingsLoadWarning>,
+}
+
 #[derive(Serialize)]
 struct ConfigDto<'a> {
     version: u32,
@@ -97,7 +112,8 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// `LOCALAPPDATA` and temp-directory fallbacks.
 pub fn default_settings_path() -> PathBuf {
     unsafe {
-        if let Ok(pwstr) = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KNOWN_FOLDER_FLAG(0), None) {
+        if let Ok(pwstr) = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KNOWN_FOLDER_FLAG(0), None)
+        {
             if !pwstr.is_null() {
                 let dir = pwstr.to_string().ok();
                 CoTaskMemFree(Some(pwstr.0 as *const c_void));
@@ -130,12 +146,12 @@ pub fn portable_settings_path() -> Option<PathBuf> {
     }
 }
 
-fn backup_corrupt_file(path: &Path) {
+fn backup_corrupt_file(path: &Path) -> bool {
     let bak = append_suffix(path, ".bak");
-    let _ = fs::remove_file(&bak);
-    if fs::rename(path, &bak).is_err() {
-        let _ = fs::copy(path, &bak);
+    if bak.exists() && fs::remove_file(&bak).is_err() {
+        return false;
     }
+    fs::rename(path, &bak).is_ok() || fs::copy(path, &bak).is_ok()
 }
 
 /// Load a config from `path`, starting from `fallback` and overriding only
@@ -143,24 +159,59 @@ fn backup_corrupt_file(path: &Path) {
 /// fallback silently. Corrupt/unparseable JSON is moved to `<path>.bak` and
 /// the fallback is returned.
 pub fn load_config_from_path(path: &Path, fallback: &AppConfig) -> AppConfig {
+    load_settings_from_path(path, fallback).config
+}
+
+/// Loads known fields, while preventing writes to settings whose schema cannot
+/// safely be replaced by this version of the application.
+pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSettings {
     let raw = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(_) => return fallback.clone(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LoadedSettings {
+                config: fallback.clone(),
+                can_write: true,
+                warning: None,
+            };
+        }
+        Err(_) => {
+            return LoadedSettings {
+                config: fallback.clone(),
+                can_write: false,
+                warning: Some(SettingsLoadWarning::ReadError),
+            };
+        }
     };
 
     let value: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
         Err(_) => {
-            backup_corrupt_file(path);
-            return fallback.clone();
+            let backed_up = backup_corrupt_file(path);
+            return LoadedSettings {
+                config: fallback.clone(),
+                can_write: backed_up,
+                warning: (!backed_up).then_some(SettingsLoadWarning::CorruptBackupFailed),
+            };
         }
     };
     let Some(obj) = value.as_object() else {
-        backup_corrupt_file(path);
-        return fallback.clone();
+        let backed_up = backup_corrupt_file(path);
+        return LoadedSettings {
+            config: fallback.clone(),
+            can_write: backed_up,
+            warning: (!backed_up).then_some(SettingsLoadWarning::CorruptBackupFailed),
+        };
     };
 
     let mut cfg = fallback.clone();
+    let warning = match obj.get("version") {
+        None => None,
+        Some(version) => match version.as_u64() {
+            Some(version) if version <= u64::from(SETTINGS_SCHEMA_VERSION) => None,
+            Some(version) => Some(SettingsLoadWarning::FutureVersion(version)),
+            None => Some(SettingsLoadWarning::InvalidVersion),
+        },
+    };
 
     if let Some(s) = obj.get("shape").and_then(|v| v.as_str()) {
         match s.to_ascii_lowercase().as_str() {
@@ -222,13 +273,20 @@ pub fn load_config_from_path(path: &Path, fallback: &AppConfig) -> AppConfig {
         cfg.lyrics_online_enabled = b;
     }
 
-    cfg
+    LoadedSettings {
+        config: cfg,
+        can_write: warning.is_none(),
+        warning,
+    }
 }
 
 /// Atomically save `cfg` as versioned JSON: write `<path>.tmp`, flush, then
 /// `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
 pub fn save_config_to_path(path: &Path, cfg: &AppConfig) -> bool {
     if path.as_os_str().is_empty() {
+        return false;
+    }
+    if !existing_schema_allows_write(path) {
         return false;
     }
     if let Some(parent) = path.parent() {
@@ -273,6 +331,25 @@ pub fn save_config_to_path(path: &Path, cfg: &AppConfig) -> bool {
     }
 }
 
+fn existing_schema_allows_write(path: &Path) -> bool {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) => return err.kind() == std::io::ErrorKind::NotFound,
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    match obj.get("version") {
+        None => true,
+        Some(version) => version
+            .as_u64()
+            .is_some_and(|version| version <= u64::from(SETTINGS_SCHEMA_VERSION)),
+    }
+}
+
 struct WriterShared {
     pending: Option<AppConfig>,
     flush_at: Option<Instant>,
@@ -286,6 +363,7 @@ struct WriterShared {
 /// synchronously before returning.
 pub struct AsyncSettingsWriter {
     path: PathBuf,
+    can_write: bool,
     debounce: Duration,
     shared: Arc<(Mutex<WriterShared>, Condvar)>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -293,6 +371,10 @@ pub struct AsyncSettingsWriter {
 
 impl AsyncSettingsWriter {
     pub fn new(path: PathBuf, debounce_ms: u64) -> Self {
+        Self::new_with_write_permission(path, debounce_ms, true)
+    }
+
+    pub fn new_with_write_permission(path: PathBuf, debounce_ms: u64, can_write: bool) -> Self {
         let shared = Arc::new((
             Mutex::new(WriterShared {
                 pending: None,
@@ -302,7 +384,7 @@ impl AsyncSettingsWriter {
             }),
             Condvar::new(),
         ));
-        let handle = if !path.as_os_str().is_empty() {
+        let handle = if can_write && !path.as_os_str().is_empty() {
             let worker_path = path.clone();
             let worker_shared = Arc::clone(&shared);
             thread::Builder::new()
@@ -314,25 +396,27 @@ impl AsyncSettingsWriter {
         };
         Self {
             path,
+            can_write,
             debounce: Duration::from_millis(debounce_ms),
             shared,
             worker: Mutex::new(handle),
         }
     }
 
-    pub fn request_save(&self, cfg: &AppConfig) {
-        if self.path.as_os_str().is_empty() {
-            return;
+    pub fn request_save(&self, cfg: &AppConfig) -> bool {
+        if !self.can_write || self.path.as_os_str().is_empty() {
+            return false;
         }
         let (lock, cv) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if guard.stopped || guard.stopping {
-            return;
+            return false;
         }
         guard.pending = Some(cfg.clone());
         guard.flush_at = Some(Instant::now() + self.debounce);
         drop(guard);
         cv.notify_one();
+        true
     }
 
     pub fn flush_and_stop(&self) {
@@ -485,7 +569,9 @@ mod tests {
         ];
         let mut last = 0usize;
         for key in keys {
-            let pos = text.find(key).unwrap_or_else(|| panic!("missing key {key}"));
+            let pos = text
+                .find(key)
+                .unwrap_or_else(|| panic!("missing key {key}"));
             assert!(pos >= last, "key {key} out of order");
             last = pos;
         }
@@ -544,6 +630,42 @@ mod tests {
         let missing = dir.join("does-not-exist.json");
         assert_eq!(load_config_from_path(&missing, &fallback), fallback);
         assert!(!append_suffix(&missing, ".bak").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_schema_is_loaded_read_only_and_never_replaced() {
+        let dir = temp_test_dir("future_schema");
+        let path = dir.join("settings.json");
+        let original = r#"{"version": 2, "shape": "capsule", "future": {"keep": true}}"#;
+        fs::write(&path, original).unwrap();
+
+        let loaded = load_settings_from_path(&path, &AppConfig::default());
+        assert_eq!(loaded.config.shape, OverlayShape::Capsule);
+        assert!(!loaded.can_write);
+        assert_eq!(loaded.warning, Some(SettingsLoadWarning::FutureVersion(2)));
+        assert!(!save_config_to_path(&path, &AppConfig::default()));
+
+        let writer = AsyncSettingsWriter::new_with_write_permission(path.clone(), 0, false);
+        assert!(!writer.request_save(&AppConfig::default()));
+        writer.flush_and_stop();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_schema_version_is_read_only() {
+        let dir = temp_test_dir("invalid_schema_version");
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"version": "next", "shape": "capsule"}"#).unwrap();
+
+        let loaded = load_settings_from_path(&path, &AppConfig::default());
+        assert_eq!(loaded.config.shape, OverlayShape::Capsule);
+        assert!(!loaded.can_write);
+        assert_eq!(loaded.warning, Some(SettingsLoadWarning::InvalidVersion));
+        assert!(!save_config_to_path(&path, &AppConfig::default()));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -622,8 +744,14 @@ mod tests {
     #[test]
     fn default_path_is_in_localappdata_gogoisland() {
         let p = default_settings_path();
-        assert_eq!(p.file_name().and_then(|n| n.to_str()), Some("settings.json"));
-        let parent = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str());
+        assert_eq!(
+            p.file_name().and_then(|n| n.to_str()),
+            Some("settings.json")
+        );
+        let parent = p
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str());
         assert_eq!(parent, Some("GogoIsland"));
         // Portable lookup is opt-in and must never panic.
         let _ = portable_settings_path();

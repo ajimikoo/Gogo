@@ -2,16 +2,52 @@
 
 use super::model::Rgb;
 
-pub const SURFACE_BLACK: Rgb = Rgb { r: 0x00, g: 0x00, b: 0x00 };
-pub const CONTROL_SECONDARY: Rgb = Rgb { r: 0x1A, g: 0x22, b: 0x31 };
-pub const TEXT_PRIMARY: Rgb = Rgb { r: 0xF5, g: 0xF5, b: 0xF7 };
-pub const TEXT_SECONDARY: Rgb = Rgb { r: 0xB3, g: 0xC1, b: 0xD6 };
-pub const TIME_WHITE: Rgb = Rgb { r: 0xFF, g: 0xFF, b: 0xFF };
-pub const LAGUNA_CYAN: Rgb = Rgb { r: 0x05, g: 0xCE, b: 0xEC };
-pub const LAGUNA_BLUE: Rgb = Rgb { r: 0x14, g: 0x6E, b: 0xFF };
+pub const SURFACE_BLACK: Rgb = Rgb {
+    r: 0x00,
+    g: 0x00,
+    b: 0x00,
+};
+pub const CONTROL_SECONDARY: Rgb = Rgb {
+    r: 0x1A,
+    g: 0x22,
+    b: 0x31,
+};
+pub const TEXT_PRIMARY: Rgb = Rgb {
+    r: 0xF5,
+    g: 0xF5,
+    b: 0xF7,
+};
+pub const TEXT_SECONDARY: Rgb = Rgb {
+    r: 0xB3,
+    g: 0xC1,
+    b: 0xD6,
+};
+pub const TIME_WHITE: Rgb = Rgb {
+    r: 0xFF,
+    g: 0xFF,
+    b: 0xFF,
+};
+pub const LAGUNA_CYAN: Rgb = Rgb {
+    r: 0x05,
+    g: 0xCE,
+    b: 0xEC,
+};
+pub const LAGUNA_BLUE: Rgb = Rgb {
+    r: 0x14,
+    g: 0x6E,
+    b: 0xFF,
+};
 pub const FALLBACK_ACCENT: Rgb = LAGUNA_CYAN;
-pub const WARNING_AMBER: Rgb = Rgb { r: 0xFF, g: 0xB4, b: 0x5C };
-pub const DARK_GLYPH: Rgb = Rgb { r: 0x0B, g: 0x0D, b: 0x12 };
+pub const WARNING_AMBER: Rgb = Rgb {
+    r: 0xFF,
+    g: 0xB4,
+    b: 0x5C,
+};
+pub const DARK_GLYPH: Rgb = Rgb {
+    r: 0x0B,
+    g: 0x0D,
+    b: 0x12,
+};
 
 fn linearize_channel(channel: u8) -> f64 {
     let c = channel as f64 / 255.0;
@@ -39,8 +75,7 @@ pub fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
 }
 
 fn accent_acceptable(candidate: Rgb) -> bool {
-    contrast_ratio(candidate, SURFACE_BLACK) >= 4.5
-        && contrast_ratio(candidate, DARK_GLYPH) >= 3.0
+    contrast_ratio(candidate, SURFACE_BLACK) >= 4.5 && contrast_ratio(candidate, DARK_GLYPH) >= 3.0
 }
 
 /// Extract a readable accent color from RGBA8 pixels.

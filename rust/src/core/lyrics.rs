@@ -165,16 +165,40 @@ pub fn parse_lrc_text(raw: &str) -> Vec<LyricLine> {
 pub fn simulated_lyrics_for(title: &str) -> Vec<LyricLine> {
     if title == "Pasang" {
         return vec![
-            LyricLine { time_ms: 0, text: "Ombak tenang menyentuh tepian pagi".into() },
-            LyricLine { time_ms: 68_000, text: "Angin membawa nada dari pelabuhan".into() },
-            LyricLine { time_ms: 75_000, text: "Menyapa langkah di bawah langit biru".into() },
-            LyricLine { time_ms: 84_000, text: "Pasang surut waktu terus berputar".into() },
-            LyricLine { time_ms: 95_000, text: "Tetap tenang dalam irama malam".into() },
+            LyricLine {
+                time_ms: 0,
+                text: "Ombak tenang menyentuh tepian pagi".into(),
+            },
+            LyricLine {
+                time_ms: 68_000,
+                text: "Angin membawa nada dari pelabuhan".into(),
+            },
+            LyricLine {
+                time_ms: 75_000,
+                text: "Menyapa langkah di bawah langit biru".into(),
+            },
+            LyricLine {
+                time_ms: 84_000,
+                text: "Pasang surut waktu terus berputar".into(),
+            },
+            LyricLine {
+                time_ms: 95_000,
+                text: "Tetap tenang dalam irama malam".into(),
+            },
         ];
     }
     vec![
-        LyricLine { time_ms: 0, text: "Senja turun di ujung dermaga".into() },
-        LyricLine { time_ms: 42_000, text: "Lampu kapal menyala satu per satu".into() },
-        LyricLine { time_ms: 52_000, text: "Nada hangat mengalir pelan di udara".into() },
+        LyricLine {
+            time_ms: 0,
+            text: "Senja turun di ujung dermaga".into(),
+        },
+        LyricLine {
+            time_ms: 42_000,
+            text: "Lampu kapal menyala satu per satu".into(),
+        },
+        LyricLine {
+            time_ms: 52_000,
+            text: "Nada hangat mengalir pelan di udara".into(),
+        },
     ]
 }

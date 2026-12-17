@@ -1,6 +1,7 @@
 //! Shared domain types for the GogoIsland core.
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub const MODE_COUNT: usize = 8;
 
@@ -80,19 +81,54 @@ impl PanelMode {
     ];
 
     pub fn implemented(self) -> bool {
-        matches!(self, PanelMode::Music | PanelMode::Device | PanelMode::Focus)
+        matches!(
+            self,
+            PanelMode::Music | PanelMode::Device | PanelMode::Focus
+        )
     }
 
     pub fn accent(self) -> Rgb {
         match self {
-            PanelMode::Music => Rgb { r: 0xFF, g: 0x95, b: 0x85 },
-            PanelMode::Focus => Rgb { r: 0xFF, g: 0xAC, b: 0x42 },
-            PanelMode::Today => Rgb { r: 0xFF, g: 0x64, b: 0x5E },
-            PanelMode::Shelf => Rgb { r: 0x6A, g: 0xC9, b: 0xFF },
-            PanelMode::Messages => Rgb { r: 0x54, g: 0xE4, b: 0x87 },
-            PanelMode::Weather => Rgb { r: 0x73, g: 0xCA, b: 0xFF },
-            PanelMode::Device => Rgb { r: 0x5B, g: 0xEF, b: 0xB1 },
-            PanelMode::System => Rgb { r: 0xBA, g: 0x9D, b: 0xFF },
+            PanelMode::Music => Rgb {
+                r: 0xFF,
+                g: 0x95,
+                b: 0x85,
+            },
+            PanelMode::Focus => Rgb {
+                r: 0xFF,
+                g: 0xAC,
+                b: 0x42,
+            },
+            PanelMode::Today => Rgb {
+                r: 0xFF,
+                g: 0x64,
+                b: 0x5E,
+            },
+            PanelMode::Shelf => Rgb {
+                r: 0x6A,
+                g: 0xC9,
+                b: 0xFF,
+            },
+            PanelMode::Messages => Rgb {
+                r: 0x54,
+                g: 0xE4,
+                b: 0x87,
+            },
+            PanelMode::Weather => Rgb {
+                r: 0x73,
+                g: 0xCA,
+                b: 0xFF,
+            },
+            PanelMode::Device => Rgb {
+                r: 0x5B,
+                g: 0xEF,
+                b: 0xB1,
+            },
+            PanelMode::System => Rgb {
+                r: 0xBA,
+                g: 0x9D,
+                b: 0xFF,
+            },
         }
     }
 
@@ -170,7 +206,7 @@ pub struct MediaTrack {
     pub cover_w: i32,
     pub cover_h: i32,
     /// RGBA8 pixels for Slint image rendering.
-    pub cover_rgba: Vec<u8>,
+    pub cover_rgba: Arc<[u8]>,
     pub cover_hash: u64,
     pub anchor_position_sec: u32,
     pub anchor_mono_ms: u64,
@@ -195,7 +231,7 @@ impl Default for MediaTrack {
             can_seek: true,
             cover_w: 0,
             cover_h: 0,
-            cover_rgba: Vec::new(),
+            cover_rgba: Arc::from([]),
             cover_hash: 0,
             anchor_position_sec: 0,
             anchor_mono_ms: 0,
@@ -210,7 +246,11 @@ pub fn simulated_playlist() -> Vec<MediaTrack> {
             artist: "Ranu".into(),
             duration_sec: 222,
             position_sec: 72,
-            accent: Rgb { r: 0x64, g: 0xD2, b: 0xFF },
+            accent: Rgb {
+                r: 0x64,
+                g: 0xD2,
+                b: 0xFF,
+            },
             cover_seed: 1,
             playing: true,
             simulated: true,
@@ -221,7 +261,11 @@ pub fn simulated_playlist() -> Vec<MediaTrack> {
             artist: "Nusa".into(),
             duration_sec: 255,
             position_sec: 48,
-            accent: Rgb { r: 0xFF, g: 0xB4, b: 0x5C },
+            accent: Rgb {
+                r: 0xFF,
+                g: 0xB4,
+                b: 0x5C,
+            },
             cover_seed: 2,
             playing: true,
             simulated: true,
@@ -529,7 +573,9 @@ pub enum AppEvent {
     SetShowMascot(bool),
     SetHotkeyEnabled(bool),
     SetFirstRunHintShown(bool),
-    ResetDefaults { language: Language },
+    ResetDefaults {
+        language: Language,
+    },
     SetTrayPaused(bool),
     SetHighContrast(bool),
     SetReducedMotion(bool),
@@ -538,7 +584,11 @@ pub enum AppEvent {
     FullscreenChanged(bool),
     SessionLockChanged(bool),
     ScreenOffChanged(bool),
-    ClockUpdated { hour: u8, minute: u8, text: String },
+    ClockUpdated {
+        hour: u8,
+        minute: u8,
+        text: String,
+    },
     PointerHoverChanged(bool),
     SummonFromKeyboard,
     EscapePressed,

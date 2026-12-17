@@ -52,6 +52,13 @@ struct State {
     online_allowed: bool,
 }
 
+/// Wrapper for an opaque WinHTTP `HINTERNET` request handle so it can be aborted
+/// cross-thread on cancellation or shutdown.
+///
+/// # Safety
+/// Access to the inner pointer is serialized exclusively via `Shared::active_handle: Mutex<Option<SendHandle>>`.
+/// Both `abort_active` and `clear_active` take ownership from the `Mutex` before invoking
+/// `WinHttpCloseHandle`, guaranteeing the handle is closed at most once and never aliased across threads.
 struct SendHandle(*mut c_void);
 unsafe impl Send for SendHandle {}
 
@@ -369,7 +376,10 @@ fn handle_request(shared: &Arc<Shared>, req: &Request) {
     let cached_hit = {
         let mut st = shared.state.lock().unwrap();
         let allowed = st.online_allowed;
-        let pos = st.lru_cache.iter().position(|s| s.track_key == req.track_key);
+        let pos = st
+            .lru_cache
+            .iter()
+            .position(|s| s.track_key == req.track_key);
         match pos {
             Some(index) => {
                 let entry = st.lru_cache[index].clone();
@@ -976,7 +986,10 @@ mod tests {
         bridge.request_lyrics(&track, false);
         let synced = wait_for_status(&bridge, LyricsStatus::Synced);
         assert_eq!(synced.status, LyricsStatus::Synced);
-        assert_eq!(synced.track_key, make_track_key("test-session", "Title", "Artist"));
+        assert_eq!(
+            synced.track_key,
+            make_track_key("test-session", "Title", "Artist")
+        );
         assert_eq!(synced.lines.len(), 2);
         assert_eq!(synced.lines[0].text, "Hello");
         assert_eq!(synced.lines[1].text, "World");
@@ -1005,7 +1018,10 @@ mod tests {
         assert_eq!(state.status, LyricsStatus::LocalOnly);
         assert!(state.lines.is_empty());
         assert!(!state.from_online);
-        assert_eq!(state.track_key, make_track_key("test-session", "NoSuchSong", "NoSuchArtist"));
+        assert_eq!(
+            state.track_key,
+            make_track_key("test-session", "NoSuchSong", "NoSuchArtist")
+        );
         bridge.stop();
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1026,7 +1042,10 @@ mod tests {
         bridge.request_lyrics(&track, true);
         let state = bridge.latest_result();
         assert_eq!(state.status, LyricsStatus::Simulated);
-        assert_eq!(state.track_key, make_track_key("test-session", "Pasang", "Ranu"));
+        assert_eq!(
+            state.track_key,
+            make_track_key("test-session", "Pasang", "Ranu")
+        );
         assert_eq!(state.lines, simulated_lyrics_for("Pasang"));
         assert!(!state.from_online);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1045,5 +1064,66 @@ mod tests {
         assert_eq!(bridge.latest_result().status, LyricsStatus::Disabled);
         bridge.stop();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn consent_cancellation_and_track_change_reject_stale_online_lyrics() {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                stopping: false,
+                pending: None,
+                latest: LyricsState::default(),
+                lru_cache: Vec::new(),
+                active_cancel: None,
+                generation: 1,
+                online_allowed: true,
+            }),
+            cv: Condvar::new(),
+            on_update: Box::new(|| {}),
+            local_music_dir: None,
+            active_handle: Mutex::new(None),
+            worker_tid: Mutex::new(None),
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let req = Request {
+            track_key: make_track_key("s", "Song A", "Artist A"),
+            title: "Song A".into(),
+            artist: "Artist A".into(),
+            duration_sec: 180,
+            allow_online: true,
+            gen: 1,
+            cancel: Arc::clone(&cancel),
+        };
+        let online_result = LyricsState {
+            track_key: req.track_key.clone(),
+            status: LyricsStatus::Synced,
+            lines: vec![LyricLine {
+                time_ms: 1000,
+                text: "Online lyric".into(),
+            }],
+            from_online: true,
+        };
+
+        // Revoke online consent before background fetch finishes -> publish must be blocked!
+        shared.state.lock().unwrap().online_allowed = false;
+        assert!(!publish_state(
+            &shared,
+            &req,
+            online_result.clone(),
+            CachePolicy::Insert
+        ));
+
+        // Restore consent, but advance generation (simulating track change) -> stale request rejected!
+        {
+            let mut st = shared.state.lock().unwrap();
+            st.online_allowed = true;
+            st.generation = 2;
+        }
+        assert!(!publish_state(
+            &shared,
+            &req,
+            online_result,
+            CachePolicy::Insert
+        ));
     }
 }

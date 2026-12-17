@@ -1,0 +1,53 @@
+//! Single Source of Truth for Dynamic Island geometry (R01-D).
+//!
+//! All surface bounds, control rects, focus rings, slider track ratios,
+//! pointer hit-testing, and UI layout bindings derive from this module.
+
+pub use crate::core::layout::{
+    compute_geometry, compute_geometry_ext, compute_geometry_for_state,
+    compute_geometry_for_state_with_width, hit_test_local_dip, hit_test_local_dip_with,
+    interactive_controls, point_in_rounded_rect, point_in_surface_contour, HitZone,
+    OverlayGeometry, PanelLayoutVariant, RectDip, RectPx, StateMetricsDip, WorkAreaDip,
+    CAPSULE_TOP_GAP_DIP, COMPACT_HEIGHT_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP,
+    COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_MUSIC_WIDTH_DIP, COVER_COMPACT_DIP, COVER_EXPANDED_DIP,
+    EXPANDED_RADIUS_DIP, EXPANDED_WIDTH_DIP, GENERAL_PANEL_HEIGHT_DIP, HUD_HEIGHT_DIP,
+    HUD_WIDTH_DIP, IDLE_WIDTH_DIP, MIN_BUTTON_TARGET_DIP, MUSIC_LYRICS_HEIGHT_DIP,
+    MUSIC_PANEL_HEIGHT_DIP, NOTCH_EXPANDED_SHOULDER_DIP, NOTCH_SHOULDER_DIP, SHADOW_PADDING_DIP,
+};
+
+use crate::core::model::{AppState, VisualState};
+
+/// Compute the dynamic compact pill width in DIP (matching C++ character-width
+/// measurement heuristic so 1-line compact lyrics cleanly span 156..392 DIP).
+pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
+    if state.visual_state != VisualState::CompactMusic || !state.config.lyrics_enabled {
+        return 0.0;
+    }
+    let Some(m) = &state.media else {
+        return 0.0;
+    };
+    let active_text = state
+        .lyrics
+        .lines
+        .get(state.active_lyric_idx as usize)
+        .map(|l| l.text.trim())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| m.title.trim());
+
+    if active_text.is_empty() {
+        return COMPACT_MUSIC_WIDTH_DIP;
+    }
+
+    // Average ~6.4 DIP per glyph at 12.2sp SemiBold + cover (22) + waveform (20) + chrome padding (~54).
+    let text_dip = active_text.chars().count() as f32 * 6.5;
+    let total = (76.0 + text_dip).clamp(COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP);
+    total * state.config.scale.factor()
+}
+
+/// Convert a surface-local DIP X coordinate along `track` into a `[0.0, 1.0]` ratio.
+pub fn track_ratio(track: RectDip, local_dip_x: f32) -> f32 {
+    if track.width <= 1.0 {
+        return 0.0;
+    }
+    ((local_dip_x - track.x) / track.width).clamp(0.0, 1.0)
+}

@@ -4,9 +4,7 @@
 //! All time inputs are caller-supplied monotonic milliseconds; there is no
 //! hidden clock in the model, which keeps it deterministic for tests.
 
-use super::layout::{
-    dip_to_px_rect, OverlayGeometry, RectDip, StateMetricsDip,
-};
+use super::layout::{dip_to_px_rect, OverlayGeometry, RectDip, StateMetricsDip};
 use super::model::{OverlayShape, VisualState};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,27 +28,75 @@ pub struct ShellMotionConfig {
 impl Default for ShellMotionConfig {
     fn default() -> Self {
         Self {
-            open_width: SpringTuning { damping_ratio: 0.82, period_ms: 47 },
-            open_height: SpringTuning { damping_ratio: 0.85, period_ms: 49 },
-            open_radius: SpringTuning { damping_ratio: 0.84, period_ms: 48 },
-            close_width: SpringTuning { damping_ratio: 0.90, period_ms: 43 },
-            close_height: SpringTuning { damping_ratio: 0.91, period_ms: 40 },
-            close_radius: SpringTuning { damping_ratio: 0.90, period_ms: 42 },
-            tab_resize: SpringTuning { damping_ratio: 0.86, period_ms: 50 },
-            auxiliary: SpringTuning { damping_ratio: 0.88, period_ms: 48 },
+            open_width: SpringTuning {
+                damping_ratio: 0.82,
+                period_ms: 47,
+            },
+            open_height: SpringTuning {
+                damping_ratio: 0.85,
+                period_ms: 49,
+            },
+            open_radius: SpringTuning {
+                damping_ratio: 0.84,
+                period_ms: 48,
+            },
+            close_width: SpringTuning {
+                damping_ratio: 0.90,
+                period_ms: 43,
+            },
+            close_height: SpringTuning {
+                damping_ratio: 0.91,
+                period_ms: 40,
+            },
+            close_radius: SpringTuning {
+                damping_ratio: 0.90,
+                period_ms: 42,
+            },
+            tab_resize: SpringTuning {
+                damping_ratio: 0.86,
+                period_ms: 50,
+            },
+            auxiliary: SpringTuning {
+                damping_ratio: 0.88,
+                period_ms: 48,
+            },
         }
     }
 }
 
 pub const SELAT05_MOTION: ShellMotionConfig = ShellMotionConfig {
-    open_width: SpringTuning { damping_ratio: 0.82, period_ms: 47 },
-    open_height: SpringTuning { damping_ratio: 0.85, period_ms: 49 },
-    open_radius: SpringTuning { damping_ratio: 0.84, period_ms: 48 },
-    close_width: SpringTuning { damping_ratio: 0.90, period_ms: 43 },
-    close_height: SpringTuning { damping_ratio: 0.91, period_ms: 40 },
-    close_radius: SpringTuning { damping_ratio: 0.90, period_ms: 42 },
-    tab_resize: SpringTuning { damping_ratio: 0.86, period_ms: 50 },
-    auxiliary: SpringTuning { damping_ratio: 0.88, period_ms: 48 },
+    open_width: SpringTuning {
+        damping_ratio: 0.82,
+        period_ms: 47,
+    },
+    open_height: SpringTuning {
+        damping_ratio: 0.85,
+        period_ms: 49,
+    },
+    open_radius: SpringTuning {
+        damping_ratio: 0.84,
+        period_ms: 48,
+    },
+    close_width: SpringTuning {
+        damping_ratio: 0.90,
+        period_ms: 43,
+    },
+    close_height: SpringTuning {
+        damping_ratio: 0.91,
+        period_ms: 40,
+    },
+    close_radius: SpringTuning {
+        damping_ratio: 0.90,
+        period_ms: 42,
+    },
+    tab_resize: SpringTuning {
+        damping_ratio: 0.86,
+        period_ms: 50,
+    },
+    auxiliary: SpringTuning {
+        damping_ratio: 0.88,
+        period_ms: 48,
+    },
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -118,8 +164,7 @@ impl SpringScalar {
             let co = (wd * t).cos();
             let si = (wd * t).sin();
             let p = self.target as f64 + env * (c1 * co + c2 * si);
-            let v = env
-                * ((-z * wn * c1 + wd * c2) * co - (wd * c1 + z * wn * c2) * si);
+            let v = env * ((-z * wn * c1 + wd * c2) * co - (wd * c1 + z * wn * c2) * si);
             (p as f32, v as f32)
         } else {
             let c2 = v0 + wn * c1;
