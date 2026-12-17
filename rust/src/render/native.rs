@@ -361,6 +361,7 @@ impl Host {
         g: f32,
     ) {
         if let Some(u) = &mut self.state {
+            let prev_reveal = paint::RevealMask::from_ui(u);
             (
                 u.visible,
                 u.body_x,
@@ -372,6 +373,9 @@ impl Host {
                 u.top_gap,
             ) = (v, x, y, w, h, r, s, g);
             self.geometry_dirty = true;
+            if paint::RevealMask::from_ui(u) != prev_reveal {
+                self.dirty = true;
+            }
         }
     }
 

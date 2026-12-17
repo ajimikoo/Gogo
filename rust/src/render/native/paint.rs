@@ -219,6 +219,40 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect { x, y, w, h }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RevealMask {
+    pub header: bool,
+    pub artist: bool,
+    pub controls: bool,
+    pub lyrics: bool,
+}
+
+impl RevealMask {
+    /// Geometry-aware visibility gates derived from actual live shell dimensions
+    /// vs. target layout bounds so expanded elements never clip or leak during morphs.
+    pub(super) fn from_ui(u: &UiState) -> Self {
+        let l = &u.layout;
+        let f = l.ui_scale.max(0.5);
+        let lw = u.body_w;
+        let lh = u.body_h;
+        let header_right = l.header_settings.x + l.header_settings.w + 6.0 * f;
+        let header = lw >= header_right.max(l.target_body_w * 0.82) && lh >= 68.0 * f;
+        let artist = lw >= l.target_body_w * 0.68 && lh >= 64.0 * f;
+        let controls_bottom = (l.play_btn.y + l.play_btn.h + 4.0 * f)
+            .max(l.time_y + 16.0 * f + 4.0 * f)
+            .max(l.target_body_h * 0.80);
+        let controls = lw >= l.target_body_w * 0.80 && lh >= controls_bottom;
+        let lyrics_fit = (l.seek_track.y - 6.0 * f) - l.lyric_box.y >= 46.0 * f;
+        let lyrics = controls && lyrics_fit && lh >= l.target_body_h * 0.88;
+        Self {
+            header,
+            artist,
+            controls,
+            lyrics,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Scene(Vec<Item>);
 
@@ -332,6 +366,7 @@ impl Scene {
         let f = l.ui_scale;
         let w = l.target_body_w;
         let h = l.target_body_h;
+        let reveal = RevealMask::from_ui(u);
         let label = &u.labels;
         let accent = rgb(u.active_mode_accent);
         let media_accent = rgb(u.accent);
@@ -426,128 +461,130 @@ impl Scene {
             }
             // Expanded
             3 => {
-                // Header: Left mode switcher pill
-                let pill_h = 24.0 * f;
-                let pill_y = l.header_mode.y + (l.header_mode.h - pill_h) * 0.5;
-                if u.mode_grid_open || u.high_contrast {
-                    a.round(
-                        ElementId::HeaderModePill,
-                        rect(l.header_mode.x, pill_y, l.header_mode.w, pill_h),
-                        ctrl_bg,
-                        pill_h * 0.5,
+                // Header: reveal only once live shell geometry fits mode pill + right settings icon.
+                if reveal.header {
+                    let pill_h = 24.0 * f;
+                    let pill_y = l.header_mode.y + (l.header_mode.h - pill_h) * 0.5;
+                    if u.mode_grid_open || u.high_contrast {
+                        a.round(
+                            ElementId::HeaderModePill,
+                            rect(l.header_mode.x, pill_y, l.header_mode.w, pill_h),
+                            ctrl_bg,
+                            pill_h * 0.5,
+                        );
+                    }
+                    if u.mode_grid_open {
+                        a.icon(
+                            ElementId::HeaderModeIcon,
+                            rect(
+                                l.header_mode.x + 5.0 * f,
+                                pill_y + (pill_h - 14.0 * f) * 0.5,
+                                14.0 * f,
+                                14.0 * f,
+                            ),
+                            Icon::ChevronLeft,
+                            accent,
+                        );
+                        a.text(
+                            ElementId::HeaderModeText,
+                            rect(
+                                l.header_mode.x + 19.5 * f,
+                                pill_y,
+                                (l.header_mode.w - 24.0 * f).max(1.0),
+                                pill_h,
+                            ),
+                            &label.all_modes_title,
+                            12.2 * f,
+                            700,
+                            WHITE,
+                            TextAlign::Left,
+                            false,
+                        );
+                    } else {
+                        a.icon(
+                            ElementId::HeaderModeIcon,
+                            rect(
+                                l.header_mode.x + 4.0 * f,
+                                pill_y + (pill_h - 14.0 * f) * 0.5,
+                                14.0 * f,
+                                14.0 * f,
+                            ),
+                            Icon::Grid,
+                            accent,
+                        );
+                        a.text(
+                            ElementId::HeaderModeText,
+                            rect(
+                                l.header_mode.x + 20.0 * f,
+                                pill_y,
+                                (l.header_mode.w - 37.0 * f).max(1.0),
+                                pill_h,
+                            ),
+                            &u.active_mode_name,
+                            12.2 * f,
+                            700,
+                            WHITE,
+                            TextAlign::Left,
+                            false,
+                        );
+                        a.icon(
+                            ElementId::HeaderModeChevron,
+                            rect(
+                                l.header_mode.x + l.header_mode.w - 15.0 * f,
+                                pill_y + (pill_h - 12.0 * f) * 0.5,
+                                12.0 * f,
+                                12.0 * f,
+                            ),
+                            Icon::ChevronDown,
+                            sec_col,
+                        );
+                    }
+
+                    // Header: Center Laguna eyes
+                    a.eyes(
+                        l.header_eyes.x + l.header_eyes.w * 0.5,
+                        l.header_eyes.y + l.header_eyes.h * 0.5,
+                        f,
                     );
-                }
-                if u.mode_grid_open {
-                    a.icon(
-                        ElementId::HeaderModeIcon,
-                        rect(
-                            l.header_mode.x + 5.0 * f,
-                            pill_y + (pill_h - 14.0 * f) * 0.5,
-                            14.0 * f,
-                            14.0 * f,
-                        ),
-                        Icon::ChevronLeft,
-                        accent,
-                    );
+
+                    // Header: Right clock, pin, settings
                     a.text(
-                        ElementId::HeaderModeText,
-                        rect(
-                            l.header_mode.x + 19.5 * f,
-                            pill_y,
-                            (l.header_mode.w - 24.0 * f).max(1.0),
-                            pill_h,
-                        ),
-                        &label.all_modes_title,
-                        12.2 * f,
-                        700,
-                        WHITE,
-                        TextAlign::Left,
+                        ElementId::HeaderClock,
+                        l.header_clock,
+                        &u.clock_text,
+                        11.8 * f,
+                        600,
+                        sec_col,
+                        TextAlign::Right,
                         false,
                     );
-                } else {
+                    if u.pinned {
+                        let pr = 24.0 * f;
+                        a.round(
+                            ElementId::HeaderPinBg,
+                            rect(
+                                l.header_pin.x + (l.header_pin.w - pr) * 0.5,
+                                l.header_pin.y + (l.header_pin.h - pr) * 0.5,
+                                pr,
+                                pr,
+                            ),
+                            ctrl_bg,
+                            pr * 0.5,
+                        );
+                    }
                     a.icon(
-                        ElementId::HeaderModeIcon,
-                        rect(
-                            l.header_mode.x + 4.0 * f,
-                            pill_y + (pill_h - 14.0 * f) * 0.5,
-                            14.0 * f,
-                            14.0 * f,
-                        ),
-                        Icon::Grid,
-                        accent,
-                    );
-                    a.text(
-                        ElementId::HeaderModeText,
-                        rect(
-                            l.header_mode.x + 20.0 * f,
-                            pill_y,
-                            (l.header_mode.w - 37.0 * f).max(1.0),
-                            pill_h,
-                        ),
-                        &u.active_mode_name,
-                        12.2 * f,
-                        700,
-                        WHITE,
-                        TextAlign::Left,
-                        false,
+                        ElementId::HeaderPinIcon,
+                        l.header_pin,
+                        Icon::Pin,
+                        if u.pinned { WHITE } else { sec_col },
                     );
                     a.icon(
-                        ElementId::HeaderModeChevron,
-                        rect(
-                            l.header_mode.x + l.header_mode.w - 15.0 * f,
-                            pill_y + (pill_h - 12.0 * f) * 0.5,
-                            12.0 * f,
-                            12.0 * f,
-                        ),
-                        Icon::ChevronDown,
+                        ElementId::HeaderSettingsIcon,
+                        l.header_settings,
+                        Icon::Settings,
                         sec_col,
                     );
                 }
-
-                // Header: Center Laguna eyes
-                a.eyes(
-                    l.header_eyes.x + l.header_eyes.w * 0.5,
-                    l.header_eyes.y + l.header_eyes.h * 0.5,
-                    f,
-                );
-
-                // Header: Right clock, pin, settings
-                a.text(
-                    ElementId::HeaderClock,
-                    l.header_clock,
-                    &u.clock_text,
-                    11.8 * f,
-                    600,
-                    sec_col,
-                    TextAlign::Right,
-                    false,
-                );
-                if u.pinned {
-                    let pr = 24.0 * f;
-                    a.round(
-                        ElementId::HeaderPinBg,
-                        rect(
-                            l.header_pin.x + (l.header_pin.w - pr) * 0.5,
-                            l.header_pin.y + (l.header_pin.h - pr) * 0.5,
-                            pr,
-                            pr,
-                        ),
-                        ctrl_bg,
-                        pr * 0.5,
-                    );
-                }
-                a.icon(
-                    ElementId::HeaderPinIcon,
-                    l.header_pin,
-                    Icon::Pin,
-                    if u.pinned { WHITE } else { sec_col },
-                );
-                a.icon(
-                    ElementId::HeaderSettingsIcon,
-                    l.header_settings,
-                    Icon::Settings,
-                    sec_col,
-                );
 
                 if u.mode_grid_open {
                     // Mode Grid (parity with shell/mode_grid.slint)
@@ -688,167 +725,183 @@ impl Scene {
                             TextAlign::Left,
                             false,
                         );
-                        a.text(
-                            ElementId::TrackArtist,
-                            rect(l.title.x, l.subtitle_y, l.title.w, 17.0 * f),
-                            &u.artist,
-                            12.5 * f,
-                            500,
-                            sec_col,
-                            TextAlign::Left,
-                            false,
-                        );
-
-                        if u.lyrics_panel_open {
-                            let b = l.lyric_box;
-                            let has_context =
-                                !u.lyrics_prev_line.is_empty() || !u.lyrics_next_line.is_empty();
+                        if reveal.artist {
                             a.text(
-                                ElementId::LyricsPrev,
-                                rect(b.x, b.y, b.w, 16.0 * f),
-                                &u.lyrics_prev_line,
-                                11.5 * f,
-                                500,
-                                dim_col,
-                                TextAlign::Center,
-                                false,
-                            );
-                            let active_text = if u.lyrics_line.is_empty() {
-                                match u.lyrics_status {
-                                    1 => &label.lyrics_loading,
-                                    3 => &label.lyrics_unsynced,
-                                    6 => &label.lyrics_local_only,
-                                    7 => &label.lyrics_offline,
-                                    _ => &label.lyrics_not_found,
-                                }
-                            } else {
-                                &u.lyrics_line
-                            };
-                            a.text(
-                                ElementId::LyricsActive,
-                                rect(
-                                    b.x,
-                                    b.y + if has_context { 16.5 * f } else { 8.0 * f },
-                                    b.w,
-                                    if has_context { 24.0 * f } else { 40.0 * f },
-                                ),
-                                active_text,
-                                14.0 * f,
-                                700,
-                                WHITE,
-                                TextAlign::Center,
-                                true,
-                            );
-                            a.text(
-                                ElementId::LyricsNext,
-                                rect(b.x, b.y + 41.0 * f, b.w, 16.0 * f),
-                                &u.lyrics_next_line,
-                                11.5 * f,
-                                500,
-                                dim_col,
-                                TextAlign::Center,
-                                false,
-                            );
-                        }
-
-                        if u.music_volume_open {
-                            a.icon(
-                                ElementId::MusicVolMute,
-                                l.music_vol_mute,
-                                volume,
-                                if u.muted { FOCUS_AMBER } else { WHITE },
-                            );
-                            let tr = l.music_vol_track;
-                            a.round(ElementId::MusicVolTrack, tr, track_bg, tr.h * 0.5);
-                            let ratio = if u.audio_available && !u.muted {
-                                (u.volume_pct as f32 / 100.0).clamp(0.0, 1.0)
-                            } else {
-                                0.0
-                            };
-                            if ratio > 0.01 {
-                                a.round(
-                                    ElementId::MusicVolFill,
-                                    Rect {
-                                        w: tr.w * ratio,
-                                        ..tr
-                                    },
-                                    media_accent,
-                                    tr.h * 0.5,
-                                );
-                            }
-                        } else {
-                            let ratio = (u.position_sec as f32 / u.duration_sec.max(1) as f32)
-                                .clamp(0.0, 1.0);
-                            let tr = l.seek_track;
-                            a.round(ElementId::SeekTrack, tr, track_bg, tr.h * 0.5);
-                            if ratio > 0.005 {
-                                a.round(
-                                    ElementId::SeekFill,
-                                    Rect {
-                                        w: tr.w * ratio,
-                                        ..tr
-                                    },
-                                    media_accent,
-                                    tr.h * 0.5,
-                                );
-                            }
-                            a.round(
-                                ElementId::SeekThumb,
-                                rect(
-                                    tr.x + tr.w * ratio - 3.5 * f,
-                                    tr.y + tr.h * 0.5 - 3.5 * f,
-                                    7.0 * f,
-                                    7.0 * f,
-                                ),
-                                WHITE,
-                                3.5 * f,
-                            );
-                            a.text(
-                                ElementId::TimeElapsed,
-                                rect(l.time_elapsed_x, l.time_y, l.time_w, 16.0 * f),
-                                &format_media_time(u.position_sec),
-                                10.5 * f,
+                                ElementId::TrackArtist,
+                                rect(l.title.x, l.subtitle_y, l.title.w, 17.0 * f),
+                                &u.artist,
+                                12.5 * f,
                                 500,
                                 sec_col,
                                 TextAlign::Left,
                                 false,
                             );
-                            a.text(
-                                ElementId::TimeDuration,
-                                rect(l.time_duration_x, l.time_y, l.time_w, 16.0 * f),
-                                &format_remaining_time(u.position_sec, u.duration_sec),
-                                10.5 * f,
-                                500,
-                                sec_col,
-                                TextAlign::Right,
-                                false,
-                            );
                         }
 
-                        // Playback transport buttons (with active circular pill on Lyrics & Volume)
-                        let btns = [
-                            (0u8, l.lyric_btn, Icon::Lyrics, u.lyrics_enabled),
-                            (1u8, l.prev_btn, Icon::Skip(false), false),
-                            (2u8, l.play_btn, Icon::Play(u.playing), false),
-                            (3u8, l.next_btn, Icon::Skip(true), false),
-                            (4u8, l.music_vol_btn, volume, u.music_volume_open),
-                        ];
-                        for (idx, r, ic, selected) in btns {
-                            if selected {
-                                let d = 28.0 * f;
+                        if u.lyrics_panel_open && reveal.lyrics {
+                            let b = l.lyric_box;
+                            // Clamp lyrics strictly above the seek track so they never overlap progress/timestamps.
+                            let max_bottom = (l.seek_track.y - 6.0 * f).min(b.y + b.h);
+                            let avail_h = (max_bottom - b.y).max(0.0);
+                            if avail_h >= 20.0 * f {
+                                let has_context = (!u.lyrics_prev_line.is_empty()
+                                    || !u.lyrics_next_line.is_empty())
+                                    && avail_h >= 46.0 * f;
+                                if has_context {
+                                    a.text(
+                                        ElementId::LyricsPrev,
+                                        rect(b.x, b.y, b.w, 14.5 * f),
+                                        &u.lyrics_prev_line,
+                                        11.2 * f,
+                                        500,
+                                        dim_col,
+                                        TextAlign::Center,
+                                        false,
+                                    );
+                                }
+                                let active_text = if u.lyrics_line.is_empty() {
+                                    match u.lyrics_status {
+                                        1 => &label.lyrics_loading,
+                                        3 => &label.lyrics_unsynced,
+                                        6 => &label.lyrics_local_only,
+                                        7 => &label.lyrics_offline,
+                                        _ => &label.lyrics_not_found,
+                                    }
+                                } else {
+                                    &u.lyrics_line
+                                };
+                                let active_y = b.y + if has_context { 15.0 * f } else { 4.0 * f };
+                                let active_h = if has_context {
+                                    (20.5 * f).min((max_bottom - active_y).max(1.0))
+                                } else {
+                                    (34.0 * f).min((max_bottom - active_y).max(1.0))
+                                };
+                                a.text(
+                                    ElementId::LyricsActive,
+                                    rect(b.x, active_y, b.w, active_h),
+                                    active_text,
+                                    13.6 * f,
+                                    700,
+                                    WHITE,
+                                    TextAlign::Center,
+                                    true,
+                                );
+                                let next_y = active_y + active_h + 1.0 * f;
+                                if has_context && next_y + 13.5 * f <= max_bottom {
+                                    a.text(
+                                        ElementId::LyricsNext,
+                                        rect(b.x, next_y, b.w, (max_bottom - next_y).min(14.5 * f)),
+                                        &u.lyrics_next_line,
+                                        11.2 * f,
+                                        500,
+                                        dim_col,
+                                        TextAlign::Center,
+                                        false,
+                                    );
+                                }
+                            }
+                        }
+
+                        if reveal.controls {
+                            if u.music_volume_open {
+                                a.icon(
+                                    ElementId::MusicVolMute,
+                                    l.music_vol_mute,
+                                    volume,
+                                    if u.muted { FOCUS_AMBER } else { WHITE },
+                                );
+                                let tr = l.music_vol_track;
+                                a.round(ElementId::MusicVolTrack, tr, track_bg, tr.h * 0.5);
+                                let ratio = if u.audio_available && !u.muted {
+                                    (u.volume_pct as f32 / 100.0).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                if ratio > 0.01 {
+                                    a.round(
+                                        ElementId::MusicVolFill,
+                                        Rect {
+                                            w: tr.w * ratio,
+                                            ..tr
+                                        },
+                                        media_accent,
+                                        tr.h * 0.5,
+                                    );
+                                }
+                            } else {
+                                let ratio = (u.position_sec as f32 / u.duration_sec.max(1) as f32)
+                                    .clamp(0.0, 1.0);
+                                let tr = l.seek_track;
+                                a.round(ElementId::SeekTrack, tr, track_bg, tr.h * 0.5);
+                                if ratio > 0.005 {
+                                    a.round(
+                                        ElementId::SeekFill,
+                                        Rect {
+                                            w: tr.w * ratio,
+                                            ..tr
+                                        },
+                                        media_accent,
+                                        tr.h * 0.5,
+                                    );
+                                }
                                 a.round(
-                                    ElementId::PlaybackBtnBg(idx),
-                                    rect(r.x + (r.w - d) * 0.5, r.y + (r.h - d) * 0.5, d, d),
-                                    ctrl_bg,
-                                    d * 0.5,
+                                    ElementId::SeekThumb,
+                                    rect(
+                                        tr.x + tr.w * ratio - 3.5 * f,
+                                        tr.y + tr.h * 0.5 - 3.5 * f,
+                                        7.0 * f,
+                                        7.0 * f,
+                                    ),
+                                    WHITE,
+                                    3.5 * f,
+                                );
+                                a.text(
+                                    ElementId::TimeElapsed,
+                                    rect(l.time_elapsed_x, l.time_y, l.time_w, 16.0 * f),
+                                    &format_media_time(u.position_sec),
+                                    10.5 * f,
+                                    500,
+                                    sec_col,
+                                    TextAlign::Left,
+                                    false,
+                                );
+                                a.text(
+                                    ElementId::TimeDuration,
+                                    rect(l.time_duration_x, l.time_y, l.time_w, 16.0 * f),
+                                    &format_remaining_time(u.position_sec, u.duration_sec),
+                                    10.5 * f,
+                                    500,
+                                    sec_col,
+                                    TextAlign::Right,
+                                    false,
                                 );
                             }
-                            a.icon(
-                                ElementId::PlaybackBtnIcon(idx),
-                                r,
-                                ic,
-                                if selected { media_accent } else { WHITE },
-                            );
+
+                            // Playback transport buttons (with active circular pill on Lyrics & Volume)
+                            let btns = [
+                                (0u8, l.lyric_btn, Icon::Lyrics, u.lyrics_enabled),
+                                (1u8, l.prev_btn, Icon::Skip(false), false),
+                                (2u8, l.play_btn, Icon::Play(u.playing), false),
+                                (3u8, l.next_btn, Icon::Skip(true), false),
+                                (4u8, l.music_vol_btn, volume, u.music_volume_open),
+                            ];
+                            for (idx, r, ic, selected) in btns {
+                                if selected {
+                                    let d = 28.0 * f;
+                                    a.round(
+                                        ElementId::PlaybackBtnBg(idx),
+                                        rect(r.x + (r.w - d) * 0.5, r.y + (r.h - d) * 0.5, d, d),
+                                        ctrl_bg,
+                                        d * 0.5,
+                                    );
+                                }
+                                a.icon(
+                                    ElementId::PlaybackBtnIcon(idx),
+                                    r,
+                                    ic,
+                                    if selected { media_accent } else { WHITE },
+                                );
+                            }
                         }
                     } else {
                         a.text(
@@ -2026,4 +2079,101 @@ fn gradient(dc: &ID2D1DeviceContext, b: D2D_RECT_F, ink: &Ink, dpi: f32) -> Resu
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::*;
+    use crate::ui::UiState;
+
+    fn sample_expanded_lyrics_ui(live_w: f32, live_h: f32) -> UiState {
+        let mut u = UiState {
+            visual_state: 3,
+            active_tab: 0,
+            has_media: true,
+            title: "Laguna Night".into(),
+            artist: "Gogo Band".into(),
+            lyrics_enabled: true,
+            lyrics_panel_open: true,
+            lyrics_prev_line: "Previous line".into(),
+            lyrics_line: "Active line of lyrics".into(),
+            lyrics_next_line: "Next line".into(),
+            duration_sec: 200,
+            position_sec: 60,
+            body_w: live_w,
+            body_h: live_h,
+            ..Default::default()
+        };
+        u.layout.ui_scale = 1.0;
+        u.layout.target_body_w = 392.0;
+        u.layout.target_body_h = 224.0;
+        u.layout.header_mode = rect(14.0, 8.0, 108.0, 24.0);
+        u.layout.header_eyes = rect(180.0, 8.0, 32.0, 24.0);
+        u.layout.header_clock = rect(274.0, 8.0, 52.0, 24.0);
+        u.layout.header_pin = rect(330.0, 8.0, 24.0, 24.0);
+        u.layout.header_settings = rect(356.0, 8.0, 24.0, 24.0);
+        u.layout.cover = rect(18.0, 44.0, 56.0, 56.0);
+        u.layout.title = rect(86.0, 48.0, 286.0, 20.0);
+        u.layout.subtitle_y = 70.0;
+        u.layout.lyric_box = rect(18.0, 106.0, 356.0, 56.0);
+        u.layout.seek_track = rect(58.0, 168.0, 276.0, 4.0);
+        u.layout.time_elapsed_x = 18.0;
+        u.layout.time_duration_x = 340.0;
+        u.layout.time_y = 162.0;
+        u.layout.time_w = 34.0;
+        u.layout.play_btn = rect(180.0, 184.0, 32.0, 32.0);
+        u.body_w = live_w;
+        u.body_h = live_h;
+        u
+    }
+
+    #[test]
+    fn compact_mid_morph_suppresses_expanded_header_and_controls_while_retaining_cover_and_title() {
+        let u = sample_expanded_lyrics_ui(220.0, 44.0);
+        let mask = RevealMask::from_ui(&u);
+        assert!(!mask.header);
+        assert!(!mask.artist);
+        assert!(!mask.controls);
+        assert!(!mask.lyrics);
+
+        let scene = Scene::build(&u);
+        assert!(scene.0.iter().any(|it| it.id == ElementId::Cover));
+        assert!(scene.0.iter().any(|it| it.id == ElementId::TrackTitle));
+        assert!(!scene
+            .0
+            .iter()
+            .any(|it| it.id == ElementId::HeaderSettingsIcon));
+        assert!(!scene.0.iter().any(|it| it.id == ElementId::SeekTrack));
+        assert!(!scene.0.iter().any(|it| it.id == ElementId::LyricsActive));
+    }
+
+    #[test]
+    fn settled_expanded_lyrics_never_overlap_seek_track() {
+        let u = sample_expanded_lyrics_ui(392.0, 224.0);
+        let mask = RevealMask::from_ui(&u);
+        assert!(mask.header && mask.artist && mask.controls && mask.lyrics);
+
+        let scene = Scene::build(&u);
+        let seek_y = u.layout.seek_track.y;
+        let lyric_items: Vec<&Item> = scene
+            .0
+            .iter()
+            .filter(|it| {
+                matches!(
+                    it.id,
+                    ElementId::LyricsPrev | ElementId::LyricsActive | ElementId::LyricsNext
+                )
+            })
+            .collect();
+        assert!(!lyric_items.is_empty());
+        for it in lyric_items {
+            assert!(
+                it.rect.y + it.rect.h <= seek_y - 5.5,
+                "lyric {:?} bottom ({}) collided with seek_track.y ({})",
+                it.id,
+                it.rect.y + it.rect.h,
+                seek_y
+            );
+        }
+    }
 }
