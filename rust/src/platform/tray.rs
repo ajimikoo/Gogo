@@ -143,11 +143,13 @@ impl TrayManager {
         if self.hwnd.0.is_null() {
             return;
         }
-        let mut nid = NOTIFYICONDATAW::default();
-        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = self.hwnd;
-        nid.uID = TRAY_ICON_ID;
-        nid.uFlags = NIF_TIP;
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: TRAY_ICON_ID,
+            uFlags: NIF_TIP,
+            ..Default::default()
+        };
         copy_wide_fixed(&mut nid.szTip, text);
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -222,10 +224,12 @@ impl TrayManager {
     /// Remove the icon and release generated icon resources. Idempotent.
     pub fn shutdown(&mut self) {
         if !self.hwnd.0.is_null() && self.added {
-            let mut nid = NOTIFYICONDATAW::default();
-            nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = self.hwnd;
-            nid.uID = TRAY_ICON_ID;
+            let nid = NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: TRAY_ICON_ID,
+                ..Default::default()
+            };
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             }
@@ -250,13 +254,15 @@ impl TrayManager {
             let guard = self.tooltip.lock().unwrap_or_else(|e| e.into_inner());
             guard.clone()
         };
-        let mut nid = NOTIFYICONDATAW::default();
-        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = self.hwnd;
-        nid.uID = TRAY_ICON_ID;
-        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        nid.uCallbackMessage = self.callback_msg;
-        nid.hIcon = self.icon;
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: TRAY_ICON_ID,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: self.callback_msg,
+            hIcon: self.icon,
+            ..Default::default()
+        };
         copy_wide_fixed(&mut nid.szTip, &tooltip);
 
         unsafe {
@@ -268,10 +274,12 @@ impl TrayManager {
             }
             if ok {
                 self.added = true;
-                let mut version = NOTIFYICONDATAW::default();
-                version.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-                version.hWnd = self.hwnd;
-                version.uID = TRAY_ICON_ID;
+                let mut version = NOTIFYICONDATAW {
+                    cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: self.hwnd,
+                    uID: TRAY_ICON_ID,
+                    ..Default::default()
+                };
                 version.Anonymous.uVersion = NOTIFYICON_VERSION_4;
                 let _ = Shell_NotifyIconW(NIM_SETVERSION, &version);
             }
@@ -440,19 +448,21 @@ fn rounded_rect_coverage(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r
 fn create_app_icon() -> Option<HICON> {
     const SIZE: i32 = 32;
     unsafe {
-        let mut bmi = BITMAPINFO::default();
-        bmi.bmiHeader = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: SIZE,
-            biHeight: -SIZE,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            biSizeImage: 0,
-            biXPelsPerMeter: 0,
-            biYPelsPerMeter: 0,
-            biClrUsed: 0,
-            biClrImportant: 0,
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: SIZE,
+                biHeight: -SIZE,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            ..Default::default()
         };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
         let color = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;

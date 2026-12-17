@@ -126,9 +126,11 @@ mod tests {
 
     #[test]
     fn tab_focus_cycles_over_canonical_controls_and_returns_valid_rects() {
-        let mut s = AppState::default();
-        s.visual_state = VisualState::Expanded;
-        s.active_tab = PanelTab::Device;
+        let s = AppState {
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Device,
+            ..Default::default()
+        };
         let g = crate::shell::geometry::compute_geometry_for_state(&s, WorkAreaDip::default(), 1.0);
         let controls = focus_controls(&g, &s);
         assert!(controls.len() >= 5);

@@ -461,10 +461,7 @@ fn writer_loop(path: PathBuf, shared: Arc<(Mutex<WriterShared>, Condvar)>) {
                 guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
             }
             if guard.pending.is_some() && !guard.stopping {
-                loop {
-                    let Some(flush_at) = guard.flush_at else {
-                        break;
-                    };
+                while let Some(flush_at) = guard.flush_at {
                     let now = Instant::now();
                     if now >= flush_at {
                         break;

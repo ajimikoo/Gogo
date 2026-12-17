@@ -40,9 +40,11 @@ mod tests {
 
     #[test]
     fn adding_many_modes_or_widgets_keeps_single_header_mode_pill() {
-        let mut s = AppState::default();
-        s.visual_state = crate::core::model::VisualState::Expanded;
-        s.grid_modes = vec![PanelMode::Music; 20];
+        let s = AppState {
+            visual_state: crate::core::model::VisualState::Expanded,
+            grid_modes: vec![PanelMode::Music; 20],
+            ..Default::default()
+        };
         let items = visible_grid_items(&s);
         assert_eq!(items.len(), 20);
         // Header always remains compact: single Mode pill + Pin + Settings (no 20-button tab strip).

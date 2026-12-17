@@ -36,7 +36,6 @@ impl Drop for ServiceBundle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use windows::Win32::Foundation::HWND;
 
     #[test]
@@ -47,7 +46,7 @@ mod tests {
             device: audio_power::AudioPowerService::new(|| {}),
             lyrics: lyrics::LyricsService::new_with_dir(|| {}, Some(dir.clone())),
             writer: storage::SettingsWriterService::new_with_write_permission(
-                PathBuf::from(dir.join("settings.json")),
+                dir.join("settings.json"),
                 50,
                 false,
             ),

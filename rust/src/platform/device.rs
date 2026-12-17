@@ -577,10 +577,7 @@ fn worker_body(shared: &Arc<Shared>) {
     let mut next_rebind = Instant::now();
     let mut next_power = Instant::now();
 
-    loop {
-        let Some(pending) = wait_for_work(shared, next_rebind, next_power) else {
-            break;
-        };
+    while let Some(pending) = wait_for_work(shared, next_rebind, next_power) {
         metrics::record_worker_wakeup();
 
         let mut candidate = local.clone();
@@ -814,8 +811,10 @@ mod tests {
 
     #[test]
     fn battery_flag_parsing() {
-        let mut sps = SYSTEM_POWER_STATUS::default();
-        sps.BatteryFlag = 0xFF;
+        let mut sps = SYSTEM_POWER_STATUS {
+            BatteryFlag: 0xFF,
+            ..Default::default()
+        };
         assert_eq!(parse_battery_status(&sps), (false, 0, false));
 
         sps.BatteryFlag = 0x80 | 0x08;

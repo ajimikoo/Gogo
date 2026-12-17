@@ -690,12 +690,14 @@ mod tests {
 
     #[test]
     fn wide_lyrics_inference() {
-        let mut s = UiState::default();
-        s.visual_state = visual_state::EXPANDED;
-        s.has_media = true;
-        s.lyrics_enabled = true;
-        s.body_w = 392.0;
-        s.body_h = 182.0;
+        let mut s = UiState {
+            visual_state: visual_state::EXPANDED,
+            has_media: true,
+            lyrics_enabled: true,
+            body_w: 392.0,
+            body_h: 182.0,
+            ..Default::default()
+        };
         assert!(!s.is_music_lyrics_open());
         s.body_h = 244.0;
         assert!(s.is_music_lyrics_open());

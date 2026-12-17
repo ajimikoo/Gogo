@@ -291,14 +291,18 @@ mod tests {
     #[test]
     fn snapshot_shares_immutable_cover_pixels() {
         let pixels: Arc<[u8]> = vec![0; 16].into();
-        let mut media = MediaTrack::default();
-        media.cover_w = 2;
-        media.cover_h = 2;
-        media.cover_hash = 42;
-        media.cover_rgba = Arc::clone(&pixels);
+        let media = MediaTrack {
+            cover_w: 2,
+            cover_h: 2,
+            cover_hash: 42,
+            cover_rgba: Arc::clone(&pixels),
+            ..Default::default()
+        };
 
-        let mut state = AppState::default();
-        state.media = Some(media);
+        let state = AppState {
+            media: Some(media),
+            ..Default::default()
+        };
         let view = snapshot(&state, &OverlayGeometry::default(), 0);
         let cover = view.cover.expect("media cover should be projected");
 
@@ -325,16 +329,20 @@ mod tests {
 
     #[test]
     fn music_header_accent_uses_media_or_cyan_instead_of_coral() {
-        let mut state = AppState::default();
-        state.active_mode = PanelMode::Music;
+        let mut state = AppState {
+            active_mode: PanelMode::Music,
+            ..Default::default()
+        };
         let view_empty = snapshot(&state, &OverlayGeometry::default(), 0);
         assert_eq!(view_empty.active_mode_accent, (0x39, 0xBC, 0xFF));
 
-        let mut media = MediaTrack::default();
-        media.accent = Rgb {
-            r: 0x05,
-            g: 0xCE,
-            b: 0xEC,
+        let media = MediaTrack {
+            accent: Rgb {
+                r: 0x05,
+                g: 0xCE,
+                b: 0xEC,
+            },
+            ..Default::default()
         };
         state.media = Some(media);
         let view_playing = snapshot(&state, &OverlayGeometry::default(), 0);

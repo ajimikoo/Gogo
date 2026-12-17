@@ -131,9 +131,10 @@ pub struct StateMetricsDip {
     pub top_gap: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PanelLayoutVariant {
     /// 392 x 132 DIP (Time / Device / no-media panel).
+    #[default]
     General,
     /// 392 x 182 DIP (Music).
     Music,
@@ -143,12 +144,6 @@ pub enum PanelLayoutVariant {
     Grid,
     /// 392 x 124/204 DIP (mode grid, wide/lyrics layout).
     GridWide,
-}
-
-impl Default for PanelLayoutVariant {
-    fn default() -> Self {
-        PanelLayoutVariant::General
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -316,13 +311,6 @@ pub struct OverlayGeometry {
     pub wide_music_left_col: RectDip,
     pub wide_music_right_col: RectDip,
     pub grid_cells: [RectDip; 8],
-}
-
-// VisualState is kept non-defaulting in model.rs; layout needs a default for OverlayGeometry.
-impl Default for VisualState {
-    fn default() -> Self {
-        VisualState::Idle
-    }
 }
 
 pub fn expanded_metrics_dip(
@@ -710,7 +698,7 @@ pub fn compute_geometry_ext(
         let count = visible_grid_count.clamp(0, 8);
         let rows = if count > 4 { 2 } else { 1 };
         let gap = 8.0 * f;
-        let cols_first = count.min(4).max(1);
+        let cols_first = count.clamp(1, 4);
         let cell_w = (88.0 * f).min((body_w - pad_h * 2.0 + gap) / cols_first as f32 - gap);
         let cell_h = (72.0 * f).min((body_h - 48.0 * f - gap * (rows - 1) as f32) / rows as f32);
         let grid_y0 = (g.header_mode_hit.bottom() + 4.0 * f).max(ly + 40.0 * f);

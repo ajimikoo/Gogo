@@ -665,9 +665,11 @@ fn device_and_time_and_grid_hit_targets() {
 
 #[test]
 fn geometry_from_app_state_matches_flags() {
-    let mut st = AppState::default();
-    st.visual_state = VisualState::Expanded;
-    st.panel_open = true;
+    let mut st = AppState {
+        visual_state: VisualState::Expanded,
+        panel_open: true,
+        ..Default::default()
+    };
     st.config.lyrics_enabled = true;
     st.media = Some(real_track("a", "T", "A"));
     st.active_mode = PanelMode::Music;
@@ -906,9 +908,11 @@ fn pin_escape_outside_and_keyboard_summon() {
 #[test]
 fn fullscreen_lock_screenoff_suppress_overlay_and_clear_hud() {
     let mut sm = StateMachine::default();
-    let mut dev = DeviceStatus::default();
-    dev.audio_available = true;
-    dev.volume_pct = 40;
+    let dev = DeviceStatus {
+        audio_available: true,
+        volume_pct: 40,
+        ..Default::default()
+    };
     let fx = sm.handle_event(
         &AppEvent::RealDeviceUpdated {
             device: dev.clone(),

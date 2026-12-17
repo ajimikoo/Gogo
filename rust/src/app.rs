@@ -158,8 +158,10 @@ pub fn run() -> Result<(), String> {
         None
     };
     let path = default_settings_path();
-    let mut s = AppState::default();
-    s.grid_modes = PRODUCTION_WIDGETS.modes().collect();
+    let mut s = AppState {
+        grid_modes: PRODUCTION_WIDGETS.modes().collect(),
+        ..Default::default()
+    };
     let mut settings_can_write = true;
     if !headless {
         s.config.language = detect_system_language();

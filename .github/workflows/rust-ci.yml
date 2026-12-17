@@ -1,0 +1,62 @@
+name: Rust CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-ci.yml"
+  push:
+    branches: [feat/rust-rewrite]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust-windows-x64:
+    name: Validate Experimental Rust Port (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rust
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check compilation (locked)
+        run: cargo check --locked
+
+      - name: Run Clippy (locked, deny warnings)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run unit and integration tests (locked)
+        run: cargo test --locked
+
+      - name: Build release binary (locked)
+        run: cargo build --release --locked
+
+      - name: Verify native click-test smoke check
+        run: |
+          $exe = Join-Path (Get-Location) "target\release\GogoIsland.exe"
+          if (-not (Test-Path $exe)) { throw "Missing release binary: $exe" }
+          $proc = Start-Process -FilePath $exe -ArgumentList "--click-test" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "GogoIsland.exe --click-test exited with code $($proc.ExitCode)"
+          }

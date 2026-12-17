@@ -14,8 +14,8 @@ use slint::platform::{Platform, PlatformError, WindowAdapter};
 
 thread_local! {
     static PENDING_WINDOWS: RefCell<VecDeque<Rc<MinimalSoftwareWindow>>> =
-        RefCell::new(VecDeque::new());
-    static PLATFORM_INSTALLED: Cell<bool> = Cell::new(false);
+        const { RefCell::new(VecDeque::new()) };
+    static PLATFORM_INSTALLED: Cell<bool> = const { Cell::new(false) };
 }
 
 struct GogoSlintPlatform;

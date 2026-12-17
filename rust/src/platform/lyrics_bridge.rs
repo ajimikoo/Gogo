@@ -274,7 +274,7 @@ impl Drop for LyricsBridge {
 }
 
 fn invoke_callback(cb: &(dyn Fn() + Send + Sync)) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb()));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb));
 }
 
 fn worker_loop(shared: Arc<Shared>) {
@@ -343,9 +343,11 @@ enum CachePolicy {
 fn publish_state(shared: &Shared, req: &Request, state: LyricsState, policy: CachePolicy) -> bool {
     let published = {
         let mut st = shared.state.lock().unwrap();
-        if st.stopping || st.generation != req.gen || req.cancel.load(Ordering::Acquire) {
-            false
-        } else if state.from_online && (!req.allow_online || !st.online_allowed) {
+        if st.stopping
+            || st.generation != req.gen
+            || req.cancel.load(Ordering::Acquire)
+            || (state.from_online && (!req.allow_online || !st.online_allowed))
+        {
             false
         } else {
             if matches!(policy, CachePolicy::Insert)

@@ -92,9 +92,11 @@ mod tests {
     #[test]
     fn device_widget_never_schedules_periodic_polling_tasks() {
         let widget = DeviceWidget::new();
-        let mut s = AppState::default();
-        s.visual_state = VisualState::Expanded;
-        s.active_tab = PanelTab::Device;
+        let s = AppState {
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Device,
+            ..Default::default()
+        };
         let mut out = Vec::new();
         widget.compute_schedule(
             &s,

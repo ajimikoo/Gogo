@@ -292,13 +292,12 @@ impl WidgetRuntime {
                 }
                 let mut best = entry;
                 for other in &self.scratch_entries[idx + 1..] {
-                    if other.local_id == best.local_id {
-                        if other.deadline_ms < best.deadline_ms
+                    if other.local_id == best.local_id
+                        && (other.deadline_ms < best.deadline_ms
                             || (other.deadline_ms == best.deadline_ms
-                                && other.priority < best.priority)
-                        {
-                            best = *other;
-                        }
+                                && other.priority < best.priority))
+                    {
+                        best = *other;
                     }
                 }
                 self.scratch_active_locals.push(best.local_id);

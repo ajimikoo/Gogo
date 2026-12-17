@@ -95,7 +95,7 @@ pub fn parse_lrc_text(raw: &str) -> Vec<LyricLine> {
                 break;
             }
             let sec_part = &tag[colon + 1..];
-            let dot = sec_part.find(|c| c == '.' || c == ':');
+            let dot = sec_part.find(['.', ':']);
             let sec_whole = match dot {
                 Some(d) => &sec_part[..d],
                 None => sec_part,

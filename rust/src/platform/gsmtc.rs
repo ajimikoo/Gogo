@@ -1172,7 +1172,7 @@ fn friendly_app_name(aumid: &str) -> String {
             s = s[bang + 1..].to_string();
         }
     }
-    if let Some(slash) = s.rfind(|c| c == '\\' || c == '/') {
+    if let Some(slash) = s.rfind(['\\', '/']) {
         if slash + 1 < s.len() {
             s = s[slash + 1..].to_string();
         }
@@ -1213,7 +1213,7 @@ fn cover_seed_from_key(cache_key: &str) -> u32 {
 fn fallback_accent_for_key(cache_key: &str) -> Rgb {
     let hash = fnv1a_64(cache_key.as_bytes());
     Rgb {
-        r: 0xA0 + ((hash >> 0) & 0x5F) as u8,
+        r: 0xA0 + (hash & 0x5F) as u8,
         g: 0xA0 + ((hash >> 8) & 0x5F) as u8,
         b: 0xA0 + ((hash >> 16) & 0x5F) as u8,
     }

@@ -426,8 +426,10 @@ pub fn query_process_memory_metrics() -> ProcessMemoryMetrics {
     let mut out = ProcessMemoryMetrics::default();
     unsafe {
         let proc = GetCurrentProcess();
-        let mut pmc = PROCESS_MEMORY_COUNTERS_EX::default();
-        pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
         if K32GetProcessMemoryInfo(
             proc,
             &mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,

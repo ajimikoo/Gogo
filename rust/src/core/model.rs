@@ -5,29 +5,19 @@ use std::sync::Arc;
 
 pub const MODE_COUNT: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OverlayShape {
+    #[default]
     Notch,
     Capsule,
 }
 
-impl Default for OverlayShape {
-    fn default() -> Self {
-        OverlayShape::Notch
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PanelScale {
     Small,
+    #[default]
     Standard,
     Large,
-}
-
-impl Default for PanelScale {
-    fn default() -> Self {
-        PanelScale::Standard
-    }
 }
 
 impl PanelScale {
@@ -40,9 +30,10 @@ impl PanelScale {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VisualState {
     Hidden,
+    #[default]
     Idle,
     CompactMusic,
     Expanded,
@@ -153,16 +144,11 @@ impl PanelMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Language {
+    #[default]
     Id,
     En,
-}
-
-impl Default for Language {
-    fn default() -> Self {
-        Language::Id
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -280,8 +266,9 @@ pub struct LyricLine {
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum LyricsStatus {
+    #[default]
     Disabled,
     Loading,
     Synced,
@@ -290,12 +277,6 @@ pub enum LyricsStatus {
     Simulated,
     LocalOnly,
     Offline,
-}
-
-impl Default for LyricsStatus {
-    fn default() -> Self {
-        LyricsStatus::Disabled
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -639,8 +620,9 @@ pub enum AppEvent {
     TimeSelectStopwatch(bool),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum RemoteCmd {
+    #[default]
     None,
     PlayPause,
     Prev,
@@ -648,12 +630,6 @@ pub enum RemoteCmd {
     SeekSec(u32),
     ToggleMute,
     SetVolumePct(i32),
-}
-
-impl Default for RemoteCmd {
-    fn default() -> Self {
-        RemoteCmd::None
-    }
 }
 
 #[derive(Clone, Debug, Default)]

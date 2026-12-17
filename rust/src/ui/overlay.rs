@@ -1008,18 +1008,20 @@ mod smoke_tests {
     fn overlay_smoke_renders_all_states() {
         let mut host = OverlayHost::new().expect("overlay new");
         assert!(!host.hwnd().0.is_null());
-        let mut state = UiState::default();
-        state.visible = true;
-        state.canvas_w = 480.0;
-        state.canvas_h = 272.0;
-        state.body_x = 44.0;
-        state.body_y = 28.0;
-        state.body_w = 392.0;
-        state.body_h = 30.0;
-        state.corner_radius = 15.0;
-        state.shape = 1;
-        state.show_mascot = true;
-        state.visual_state = visual_state::IDLE;
+        let mut state = UiState {
+            visible: true,
+            canvas_w: 480.0,
+            canvas_h: 272.0,
+            body_x: 44.0,
+            body_y: 28.0,
+            body_w: 392.0,
+            body_h: 30.0,
+            corner_radius: 15.0,
+            shape: 1,
+            show_mascot: true,
+            visual_state: visual_state::IDLE,
+            ..Default::default()
+        };
         host.apply(&state);
         assert!(host.render_now());
         assert!(
@@ -1153,19 +1155,21 @@ mod smoke_tests {
             .into(),
         };
 
-        let mut state = UiState::default();
-        state.visible = true;
-        state.canvas_w = 480.0;
-        state.canvas_h = 272.0;
-        state.body_x = 44.0;
-        state.body_y = 28.0;
-        state.body_w = 392.0;
-        state.body_h = 182.0;
-        state.corner_radius = 28.0;
-        state.visual_state = visual_state::EXPANDED;
-        state.has_media = true;
-        state.title = "Track A".into();
-        state.cover = Some(cover_a.clone());
+        let mut state = UiState {
+            visible: true,
+            canvas_w: 480.0,
+            canvas_h: 272.0,
+            body_x: 44.0,
+            body_y: 28.0,
+            body_w: 392.0,
+            body_h: 182.0,
+            corner_radius: 28.0,
+            visual_state: visual_state::EXPANDED,
+            has_media: true,
+            title: "Track A".into(),
+            cover: Some(cover_a.clone()),
+            ..Default::default()
+        };
 
         host.apply(&state);
         assert!(host.render_now());
