@@ -25,79 +25,90 @@ pub struct ShellMotionConfig {
     pub auxiliary: SpringTuning,
 }
 
-impl Default for ShellMotionConfig {
-    fn default() -> Self {
-        Self {
-            open_width: SpringTuning {
-                damping_ratio: 0.82,
-                period_ms: 47,
-            },
-            open_height: SpringTuning {
-                damping_ratio: 0.85,
-                period_ms: 49,
-            },
-            open_radius: SpringTuning {
-                damping_ratio: 0.84,
-                period_ms: 48,
-            },
-            close_width: SpringTuning {
-                damping_ratio: 0.90,
-                period_ms: 43,
-            },
-            close_height: SpringTuning {
-                damping_ratio: 0.91,
-                period_ms: 40,
-            },
-            close_radius: SpringTuning {
-                damping_ratio: 0.90,
-                period_ms: 42,
-            },
-            tab_resize: SpringTuning {
-                damping_ratio: 0.86,
-                period_ms: 50,
-            },
-            auxiliary: SpringTuning {
-                damping_ratio: 0.88,
-                period_ms: 48,
-            },
-        }
-    }
+/// Centralized motion tokens for shell and content transitions (R02-D).
+///
+/// Tuned for continuous, minimal-overshoot Apple-like settling:
+/// - Expand: ~290-340 ms (target 260-360 ms), overshoot <= 2%
+/// - Collapse: ~230-270 ms (target 200-300 ms), slightly faster than expansion
+/// - Compact width & mode navigation: ~200-250 ms (target 180-260 ms)
+/// - Lyrics: ~200-280 ms (target 180-320 ms)
+/// - Press feedback: ~90-130 ms (target 80-150 ms)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionTokens {
+    pub shell: ShellMotionConfig,
+    pub compact_width: SpringTuning,
+    pub mode_navigation: SpringTuning,
+    pub content_reveal: SpringTuning,
+    pub lyrics_transition: SpringTuning,
+    pub press_feedback: SpringTuning,
+    pub reduced_motion_immediate: bool,
 }
 
 pub const SELAT05_MOTION: ShellMotionConfig = ShellMotionConfig {
     open_width: SpringTuning {
-        damping_ratio: 0.82,
-        period_ms: 47,
+        damping_ratio: 0.87,
+        period_ms: 36,
     },
     open_height: SpringTuning {
-        damping_ratio: 0.85,
-        period_ms: 49,
+        damping_ratio: 0.89,
+        period_ms: 38,
     },
     open_radius: SpringTuning {
-        damping_ratio: 0.84,
-        period_ms: 48,
+        damping_ratio: 0.88,
+        period_ms: 37,
     },
     close_width: SpringTuning {
-        damping_ratio: 0.90,
-        period_ms: 43,
+        damping_ratio: 0.92,
+        period_ms: 30,
     },
     close_height: SpringTuning {
-        damping_ratio: 0.91,
-        period_ms: 40,
+        damping_ratio: 0.93,
+        period_ms: 28,
     },
     close_radius: SpringTuning {
-        damping_ratio: 0.90,
-        period_ms: 42,
+        damping_ratio: 0.92,
+        period_ms: 29,
     },
     tab_resize: SpringTuning {
-        damping_ratio: 0.86,
-        period_ms: 50,
+        damping_ratio: 0.90,
+        period_ms: 30,
     },
     auxiliary: SpringTuning {
-        damping_ratio: 0.88,
-        period_ms: 48,
+        damping_ratio: 0.90,
+        period_ms: 32,
     },
 };
+
+pub const MOTION_TOKENS: MotionTokens = MotionTokens {
+    shell: SELAT05_MOTION,
+    compact_width: SpringTuning {
+        damping_ratio: 0.90,
+        period_ms: 29,
+    },
+    mode_navigation: SpringTuning {
+        damping_ratio: 0.90,
+        period_ms: 30,
+    },
+    content_reveal: SpringTuning {
+        damping_ratio: 0.94,
+        period_ms: 28,
+    },
+    lyrics_transition: SpringTuning {
+        damping_ratio: 0.92,
+        period_ms: 32,
+    },
+    press_feedback: SpringTuning {
+        damping_ratio: 0.95,
+        period_ms: 16,
+    },
+    reduced_motion_immediate: true,
+};
+
+impl Default for ShellMotionConfig {
+    fn default() -> Self {
+        SELAT05_MOTION
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct SpringScalar {
@@ -149,7 +160,13 @@ impl SpringScalar {
             };
             return (pos, vel);
         }
-        let t = (now_ms - self.start_ms) as f64 / 1000.0;
+        let elapsed_ms = now_ms - self.start_ms;
+        // Gracefully handle sleep/resume or arbitrarily long pauses without
+        // subnormal exponential math or floating-point drift.
+        if elapsed_ms >= 10_000 {
+            return (self.target, 0.0);
+        }
+        let t = elapsed_ms as f64 / 1000.0;
         let tau = (self.period_ms as f64 / 1000.0).max(0.001);
         let wn = 1.0 / tau;
         let z = (self.damping_ratio as f64).max(0.01);
@@ -382,12 +399,19 @@ impl ShellMotionModel {
     }
 
     pub fn sample(&self, now_ms: u64) -> StateMetricsDip {
+        let snap_if_settled = |s: &SpringScalar| -> f32 {
+            if s.is_settled(now_ms) {
+                s.target.max(0.0)
+            } else {
+                s.position(now_ms).max(0.0)
+            }
+        };
         StateMetricsDip {
-            width: self.width.position(now_ms).max(0.0),
-            height: self.height.position(now_ms).max(0.0),
-            corner_radius: self.radius.position(now_ms).max(0.0),
-            shoulder: self.shoulder.position(now_ms).max(0.0),
-            top_gap: self.top_gap.position(now_ms).max(0.0),
+            width: snap_if_settled(&self.width),
+            height: snap_if_settled(&self.height),
+            corner_radius: snap_if_settled(&self.radius),
+            shoulder: snap_if_settled(&self.shoulder),
+            top_gap: snap_if_settled(&self.top_gap),
         }
     }
 
@@ -449,7 +473,11 @@ impl ShellMotionModel {
     }
 
     pub fn is_settled(&self, now_ms: u64) -> bool {
-        self.width.is_settled(now_ms) && self.height.is_settled(now_ms)
+        self.width.is_settled(now_ms)
+            && self.height.is_settled(now_ms)
+            && self.radius.is_settled(now_ms)
+            && self.shoulder.is_settled(now_ms)
+            && self.top_gap.is_settled(now_ms)
     }
 
     pub fn target_width(&self) -> f32 {
