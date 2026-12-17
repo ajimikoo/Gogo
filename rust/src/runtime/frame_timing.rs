@@ -8,12 +8,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use crate::platform::display::{query_display_timing, query_dwm_cframe_displayed};
 use serde::Serialize;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
-use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
-
 static TIMING_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_enabled(enabled: bool) {
@@ -51,88 +47,6 @@ impl Default for DisplayTimingInfo {
     }
 }
 
-/// Query real display refresh timing via DWM (`DwmGetCompositionTimingInfo`) first,
-/// falling back to `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)`, then 60 Hz.
-///
-/// Supports fractional refresh rates (e.g., 59.94 Hz = 60000 / 1001).
-pub fn query_display_timing(monitor_device: &str, dpi_scale: f32) -> DisplayTimingInfo {
-    let mut dwm_info = DWM_TIMING_INFO {
-        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
-        ..Default::default()
-    };
-    if unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut dwm_info) }.is_ok() {
-        let num = dwm_info.rateRefresh.uiNumerator as f64;
-        let den = dwm_info.rateRefresh.uiDenominator as f64;
-        if num > 0.0 && den > 0.0 {
-            let hz = num / den;
-            if (20.0..=500.0).contains(&hz) {
-                return DisplayTimingInfo {
-                    refresh_hz: hz,
-                    period_ms: 1000.0 / hz,
-                    source: "dwm_composition_timing",
-                    dwm_composition_timing_available: true,
-                    dwm_cframe_displayed: Some(dwm_info.cFrameDisplayed),
-                    monitor_device: monitor_device.to_string(),
-                    dpi_scale,
-                };
-            }
-        }
-    }
-
-    // Fallback to GDI EnumDisplaySettingsW for the active monitor device.
-    let mut dm = DEVMODEW {
-        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-        ..Default::default()
-    };
-    let wide: Vec<u16> = if monitor_device.is_empty() {
-        Vec::new()
-    } else {
-        monitor_device
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect()
-    };
-    let dev_ptr = if wide.is_empty() {
-        PCWSTR::null()
-    } else {
-        PCWSTR(wide.as_ptr())
-    };
-    if unsafe { EnumDisplaySettingsW(dev_ptr, ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool() {
-        let freq = dm.dmDisplayFrequency as f64;
-        if (20.0..=500.0).contains(&freq) {
-            return DisplayTimingInfo {
-                refresh_hz: freq,
-                period_ms: 1000.0 / freq,
-                source: "gdi_enum_display_settings",
-                dwm_composition_timing_available: false,
-                dwm_cframe_displayed: None,
-                monitor_device: monitor_device.to_string(),
-                dpi_scale,
-            };
-        }
-    }
-
-    DisplayTimingInfo {
-        monitor_device: monitor_device.to_string(),
-        dpi_scale,
-        ..DisplayTimingInfo::default()
-    }
-}
-
-/// Snapshot of DWM's desktop-wide displayed frame counter when available.
-/// Note: `cFrameDisplayed` is compositor-wide, NOT per-window layered FPS.
-pub fn query_dwm_cframe_displayed() -> Option<u64> {
-    let mut dwm_info = DWM_TIMING_INFO {
-        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
-        ..Default::default()
-    };
-    if unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut dwm_info) }.is_ok() {
-        Some(dwm_info.cFrameDisplayed)
-    } else {
-        None
-    }
-}
-
 /// Per-frame timing sample captured inside a motion benchmark run.
 #[derive(Clone, Debug, Serialize)]
 pub struct FrameTimingSample {
@@ -154,17 +68,20 @@ pub struct FrameTimingSample {
 }
 
 /// Per-transition latency & convergence sample.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct TransitionLatencySample {
     pub scenario: String,
     pub run_idx: u32,
     pub input_to_dispatch_us: u64,
     pub input_to_target_us: u64,
     pub input_to_first_geometry_us: u64,
-    pub input_to_first_submit_us: u64,
+    pub valid: bool,
+    pub required: bool,
+    pub interrupted: bool,
+    pub input_to_first_submit_us: Option<u64>,
     pub animation_duration_ms: f64,
     pub frames_submitted: u32,
-    pub missed_opportunities: u32,
+    pub cpu_budget_overruns: u32,
     pub long_frames: u32,
     pub settled: bool,
 }
@@ -233,7 +150,7 @@ pub struct ScenarioSummary {
     pub total_rendered: usize,
     pub total_presented: usize,
     pub fast_path_morph_frames: usize,
-    pub missed_opportunities: u64,
+    pub cpu_budget_overruns: u64,
     pub long_frames: u64,
     pub input_to_dispatch_ms: DistributionStats,
     pub input_to_first_geometry_ms: DistributionStats,
@@ -250,6 +167,11 @@ pub struct ScenarioSummary {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct MotionBenchmarkReport {
+    pub attempted: usize,
+    pub valid: usize,
+    pub invalid: usize,
+    pub required: usize,
+    pub without_submission: usize,
     pub display: DisplayTimingInfo,
     pub runs_per_scenario: u32,
     pub warmup_secs: u64,
@@ -309,14 +231,25 @@ impl FrameTimingRecorder {
             }
         }
 
+        let valid: std::collections::HashSet<_> = self
+            .transitions
+            .iter()
+            .filter(|t| t.valid)
+            .map(|t| (&t.scenario, t.run_idx))
+            .collect();
+        let accepted = |f: &&FrameTimingSample| valid.contains(&(&f.scenario, f.run_idx));
         let mut scenarios = Vec::with_capacity(scenario_names.len());
         for name in scenario_names {
-            let s_frames: Vec<&FrameTimingSample> =
-                self.frames.iter().filter(|f| f.scenario == name).collect();
+            let s_frames: Vec<&FrameTimingSample> = self
+                .frames
+                .iter()
+                .filter(accepted)
+                .filter(|f| f.scenario == name)
+                .collect();
             let s_trans: Vec<&TransitionLatencySample> = self
                 .transitions
                 .iter()
-                .filter(|t| t.scenario == name)
+                .filter(|t| t.valid && t.scenario == name)
                 .collect();
 
             let to_ms = |us: u64| us as f64 / 1000.0;
@@ -342,7 +275,7 @@ impl FrameTimingRecorder {
                 .collect();
             let first_submit: Vec<f64> = s_trans
                 .iter()
-                .map(|t| to_ms(t.input_to_first_submit_us))
+                .filter_map(|t| t.input_to_first_submit_us.map(to_ms))
                 .collect();
             let anim_dur: Vec<f64> = s_trans.iter().map(|t| t.animation_duration_ms).collect();
 
@@ -353,7 +286,7 @@ impl FrameTimingRecorder {
                 total_rendered: s_frames.iter().filter(|f| f.rendered).count(),
                 total_presented: s_frames.iter().filter(|f| f.presented).count(),
                 fast_path_morph_frames: s_frames.iter().filter(|f| f.fast_path_morph).count(),
-                missed_opportunities: s_trans.iter().map(|t| t.missed_opportunities as u64).sum(),
+                cpu_budget_overruns: s_trans.iter().map(|t| t.cpu_budget_overruns as u64).sum(),
                 long_frames: s_trans.iter().map(|t| t.long_frames as u64).sum(),
                 input_to_dispatch_ms: DistributionStats::from_values(&dispatch),
                 input_to_first_geometry_ms: DistributionStats::from_values(&first_geom),
@@ -372,30 +305,33 @@ impl FrameTimingRecorder {
         let all_cpu: Vec<f64> = self
             .frames
             .iter()
+            .filter(accepted)
             .map(|f| f.total_cpu_us as f64 / 1000.0)
             .collect();
         let all_raster: Vec<f64> = self
             .frames
             .iter()
+            .filter(accepted)
             .map(|f| f.raster_us as f64 / 1000.0)
             .collect();
         let all_present: Vec<f64> = self
             .frames
             .iter()
+            .filter(accepted)
             .map(|f| f.present_us as f64 / 1000.0)
             .collect();
         let all_submit: Vec<f64> = self
             .transitions
             .iter()
-            .map(|t| t.input_to_first_submit_us as f64 / 1000.0)
+            .filter(|t| t.valid)
+            .filter_map(|t| t.input_to_first_submit_us.map(|us| us as f64 / 1000.0))
             .collect();
 
-        MotionBenchmarkReport {
-            display,
+        MotionBenchmarkReport {attempted:self.transitions.len(),valid:valid.len(),invalid:self.transitions.len()-valid.len(),required:self.transitions.iter().filter(|t|t.required).count(),without_submission:self.transitions.iter().filter(|t|t.frames_submitted==0).count(),display,
             runs_per_scenario,
             warmup_secs,
             measurement_notes: vec![
-                "CPU frame times measure QPC-timed geometry + snapshot + Slint apply + software raster + UpdateLayeredWindow submission.".into(),
+                "CPU frame times measure QPC-timed geometry + snapshot + backend apply + render + submission on a synthetic timeline.".into(),
                 "UpdateLayeredWindow submission latency is NOT end-to-end display photons-on-screen latency.".into(),
                 "DWM cFrameDisplayed (when available) is compositor-wide and not per-layered-window displayed FPS.".into(),
                 "No user media metadata is logged; synthetic deterministic fixtures are used.".into(),
@@ -444,21 +380,26 @@ impl FrameTimingRecorder {
         fs::write(out_dir.join("frames.csv"), csv).map_err(|e| format!("write frames.csv: {e}"))?;
 
         let mut tcsv = String::with_capacity(self.transitions.len() * 96 + 256);
-        tcsv.push_str("scenario,run_idx,input_to_dispatch_us,input_to_target_us,input_to_first_geometry_us,input_to_first_submit_us,animation_duration_ms,frames_submitted,missed_opportunities,long_frames,settled\n");
+        tcsv.push_str("scenario,run_idx,input_to_dispatch_us,input_to_target_us,input_to_first_geometry_us,input_to_first_submit_us,animation_duration_ms,frames_submitted,cpu_budget_overruns,long_frames,settled,valid,required,interrupted\n");
         for t in &self.transitions {
             tcsv.push_str(&format!(
-                "{},{},{},{},{},{},{:.3},{},{},{},{}\n",
+                "{},{},{},{},{},{},{:.3},{},{},{},{},{},{},{}\n",
                 t.scenario,
                 t.run_idx,
                 t.input_to_dispatch_us,
                 t.input_to_target_us,
                 t.input_to_first_geometry_us,
-                t.input_to_first_submit_us,
+                t.input_to_first_submit_us
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
                 t.animation_duration_ms,
                 t.frames_submitted,
-                t.missed_opportunities,
+                t.cpu_budget_overruns,
                 t.long_frames,
-                t.settled
+                t.settled,
+                t.valid,
+                t.required,
+                t.interrupted
             ));
         }
         fs::write(out_dir.join("transitions.csv"), tcsv)
@@ -511,7 +452,7 @@ impl FrameTimingRecorder {
         ));
         for s in &report.scenarios {
             txt.push_str(&format!(
-                "{}: runs={} frames={} presented={} fast_morph={} cpu_p50={:.3}ms cpu_p95={:.3}ms cpu_p99={:.3}ms raster_p95={:.3}ms present_p95={:.3}ms submit_p95={:.3}ms dur_p50={:.1}ms missed={} long={}\n",
+                "{}: runs={} frames={} presented={} fast_morph={} cpu_p50={:.3}ms cpu_p95={:.3}ms cpu_p99={:.3}ms raster_p95={:.3}ms present_p95={:.3}ms submit_p95={:.3}ms dur_p50={:.1}ms cpu_overruns={} long={}\n",
                 s.scenario,
                 s.runs,
                 s.total_frames,
@@ -524,7 +465,7 @@ impl FrameTimingRecorder {
                 s.present_ms.p95,
                 s.input_to_first_submit_ms.p95,
                 s.animation_duration_ms.p50,
-                s.missed_opportunities,
+                s.cpu_budget_overruns,
                 s.long_frames
             ));
         }
@@ -560,4 +501,30 @@ mod tests {
         assert!(info.refresh_hz >= 20.0 && info.refresh_hz <= 500.0);
         assert!((info.period_ms - 1000.0 / info.refresh_hz).abs() < 1e-6);
     }
+}
+
+#[test]
+fn absent_and_invalid_submissions_are_excluded() {
+    let mut r = FrameTimingRecorder::with_capacity(0, 3);
+    for (run_idx, valid, us) in [
+        (0, true, None),
+        (1, false, Some(50000)),
+        (2, true, Some(1200)),
+    ] {
+        r.push_transition(TransitionLatencySample {
+            scenario: "probe".into(),
+            run_idx,
+            valid,
+            input_to_first_submit_us: us,
+            frames_submitted: us.is_some() as u32,
+            ..Default::default()
+        });
+    }
+    let report = r.build_report(Default::default(), 3, 0);
+    assert_eq!(
+        (report.valid, report.invalid, report.without_submission),
+        (2, 1, 1)
+    );
+    assert_eq!(report.overall_input_to_first_submit_ms.count, 1);
+    assert_eq!(report.scenarios[0].input_to_first_submit_ms.p95, 1.2);
 }

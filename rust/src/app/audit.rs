@@ -14,7 +14,9 @@ use crate::ui::snapshot::save_overlay_png;
 use super::{now, widgets, App};
 
 fn snap_immediate(app: &mut App) {
-    let t = now();
+    snap_at(app, now());
+}
+fn snap_at(app: &mut App, t: u64) {
     let g = app.geometry();
     app.motion.snap_to(&g.metrics, g.shape, g.visible, t);
     let ui = widgets::snapshot_with_target(app.sm.state(), &g, &g, t);
@@ -163,6 +165,24 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     app.sm.tick(t0 + 14_740);
     capture(app, "10_stopwatch")?;
 
+    app.sm = fixture(15, t0);
+    app.sm.handle_event(&SetReducedMotion(true), t0);
+    app.sm.handle_event(
+        &RealDeviceUpdated {
+            device: DeviceStatus {
+                audio_available: true,
+                volume_pct: 72,
+                ..Default::default()
+            },
+            suppress_hud: false,
+        },
+        t0,
+    );
+    capture(app, "11_volume_hud")?;
+    app.sm = fixture(1, t0);
+    app.sm.handle_event(&SetReducedMotion(true), t0);
+    app.sm.handle_event(&PointerHoverChanged(true), t0);
+    capture(app, "12_no_media")?;
     println!("snapshots saved to {}", out_dir.display());
     Ok(())
 }
@@ -454,6 +474,57 @@ pub(super) fn run_idle_timer_test(
     Ok(())
 }
 
+fn fixture(id: u8, t: u64) -> super::StateMachine {
+    let mut sm = super::StateMachine::new(super::AppState {
+        grid_modes: super::PRODUCTION_WIDGETS.modes().collect(),
+        ..Default::default()
+    });
+    for ev in [
+        SetReducedMotion(false),
+        SetLanguage(Language::En),
+        SetScale(PanelScale::Standard),
+        SetShape(if id == 3 {
+            OverlayShape::Capsule
+        } else {
+            OverlayShape::Notch
+        }),
+        SelectMode(PanelMode::Music),
+    ] {
+        sm.handle_event(&ev, t);
+    }
+    if matches!(id, 2 | 4..=13) {
+        sm.handle_event(&ToggleSimulatedMedia, t);
+    }
+    if sm.state().config.lyrics_enabled != (id == 6) {
+        sm.handle_event(&ToggleLyricsClicked, t);
+    }
+    if matches!(id, 2 | 5..=9 | 12 | 13) {
+        sm.handle_event(&PointerHoverChanged(true), t);
+    }
+    if id == 13 {
+        for ev in [
+            SelectMode(PanelMode::Focus),
+            TimeSelectStopwatch(true),
+            StopwatchToggle,
+        ] {
+            sm.handle_event(&ev, t);
+        }
+    }
+    if id == 14 {
+        sm.handle_event(&TimerSetMinutes(1), t);
+        sm.handle_event(&TimerToggle, t);
+    }
+    sm
+}
+#[test]
+fn lyrics_fixture_resets_after_grid() {
+    for id in [13, 5, 6, 5] {
+        let sm = fixture(id, 100);
+        assert_eq!(sm.state().config.lyrics_enabled, id == 6);
+        assert!(!sm.state().mode_grid_open);
+        assert_eq!(sm.state().stopwatch.running, id == 13);
+    }
+}
 /// Repeatable high-resolution QPC motion benchmark suite (`--motion-benchmark`)
 /// covering all 16 required Sprint R02 scenarios (M01-M16).
 pub(super) fn run_motion_benchmark(
@@ -513,6 +584,27 @@ pub(super) fn run_motion_benchmark(
          sim_now: &mut u64,
          trigger: BenchHook<'_>,
          mid_event: Option<(u32, BenchHook<'_>)>| {
+            let id = scenario[1..3].parse::<u8>().unwrap();
+            let t = *sim_now;
+            app.sm = fixture(id, t);
+            snap_at(app, t);
+            let start = app.geometry();
+            let initial = app.sm.state();
+            let ready = app.motion.is_settled(t)
+                && !initial.effective_reduced_motion()
+                && !initial.mode_grid_open
+                && !initial.panel_pinned
+                && initial.config.lyrics_enabled == (id == 6)
+                && initial.panel_open == matches!(id, 2 | 5..=9 | 12 | 13)
+                && initial.media.is_some() == matches!(id, 2 | 4..=13)
+                && initial.active_mode
+                    == if id == 13 {
+                        PanelMode::Focus
+                    } else {
+                        PanelMode::Music
+                    }
+                && initial.timer.running == (id == 14)
+                && initial.stopwatch.running == (id == 13);
             let input_t = Instant::now();
             let prev_state = app.sm.state().visual_state;
             trigger(app, *sim_now);
@@ -533,7 +625,10 @@ pub(super) fn run_motion_benchmark(
             let target_us = input_t.elapsed().as_micros() as u64;
 
             let mut first_geom_us = 0u64;
-            let mut first_submit_us = 0u64;
+            let mut first_submit_us = None;
+            let mut moved = false;
+            let mut intermediate_submit = false;
+            let mut interrupted = false;
             let mut frames_submitted = 0u32;
             let mut missed = 0u32;
             let mut long_frames = 0u32;
@@ -547,6 +642,7 @@ pub(super) fn run_motion_benchmark(
                     if frame_idx == at_frame {
                         let prev_s = app.sm.state().visual_state;
                         cb(app, *sim_now);
+                        interrupted = true;
                         content_dirty = true;
                         let g2 = app.geometry();
                         let exp2 = g2.state == VisualState::Expanded;
@@ -574,6 +670,7 @@ pub(super) fn run_motion_benchmark(
                 let moving = !app.motion.is_settled(*sim_now);
                 let live_buf = moving.then(|| app.motion.live_contour_geometry(&g, *sim_now));
                 let live = live_buf.as_ref().unwrap_or(&g);
+                moved |= moving && live.local_body != start.local_body;
                 let geometry_us = geom_t0.elapsed().as_micros() as u64;
                 if frame_idx == 0 {
                     first_geom_us = input_t.elapsed().as_micros() as u64;
@@ -604,10 +701,9 @@ pub(super) fn run_motion_benchmark(
                 };
 
                 let r = app.overlay.render_now_timed();
-                if frame_idx == 0 {
-                    first_submit_us = input_t.elapsed().as_micros() as u64;
-                }
                 if r.presented {
+                    intermediate_submit |= moving && live.local_body != start.local_body;
+                    first_submit_us.get_or_insert_with(|| input_t.elapsed().as_micros() as u64);
                     frames_submitted += 1;
                 }
 
@@ -638,13 +734,47 @@ pub(super) fn run_motion_benchmark(
                     dwm_cframe_displayed: query_dwm_cframe_displayed(),
                 });
 
-                if !moving && frame_idx > 0 {
+                if !moving && frame_idx > 0 && (mid.is_none() || interrupted) {
                     break;
                 }
                 *sim_now += step_ms;
             }
 
+            let end = app.sm.state();
+            let required = id < 14 || id == 15;
+            let outcome = match id {
+                1 | 3 | 11 => end.panel_open && end.media.is_some(),
+                2 => !end.panel_open,
+                4 | 5 => end.config.lyrics_enabled,
+                6 => !end.config.lyrics_enabled,
+                7 => end.active_mode == PanelMode::Device,
+                8 => end.active_mode == PanelMode::Focus,
+                9 => interrupted && !end.mode_grid_open,
+                10 => interrupted && !end.panel_open,
+                12 => end
+                    .media
+                    .as_ref()
+                    .is_some_and(|m| m.cover_hash == 0x1000_0000 + run_idx as u64),
+                13 => end.mode_grid_open && end.stopwatch.running,
+                14 => end.timer.finished && !end.timer.running,
+                15 => end.hud.is_some(),
+                16 => end.visual_state == VisualState::Idle && frames_submitted == 0,
+                _ => false,
+            };
+            let valid = ready
+                && outcome
+                && app.motion.is_settled(*sim_now)
+                && (!required || frames_submitted > 0)
+                && (g_target.local_body == start.local_body || (moved && intermediate_submit))
+                && (app.motion.target_width() - app.geometry().metrics.width).abs() < 0.01
+                && (app.motion.target_height() - app.geometry().metrics.height).abs() < 0.01;
+            if !valid {
+                eprintln!("{scenario} ready={ready} outcome={outcome} moved={moved} submissions={frames_submitted}");
+            }
             recorder.push_transition(TransitionLatencySample {
+                valid,
+                required,
+                interrupted,
                 scenario: scenario.to_string(),
                 run_idx,
                 input_to_dispatch_us: dispatch_us,
@@ -653,7 +783,7 @@ pub(super) fn run_motion_benchmark(
                 input_to_first_submit_us: first_submit_us,
                 animation_duration_ms: (*sim_now - start_sim) as f64,
                 frames_submitted,
-                missed_opportunities: missed,
+                cpu_budget_overruns: missed,
                 long_frames,
                 settled: app.motion.is_settled(*sim_now),
             });
@@ -662,12 +792,6 @@ pub(super) fn run_motion_benchmark(
     // Execute all 16 scenarios (M01-M16) for `runs` iterations each.
     for run_idx in 0..runs {
         // M01: Idle notch -> Expanded Music
-        app.sm.handle_event(&SetShape(OverlayShape::Notch), sim_now);
-        app.sm.handle_event(&ClearMedia, sim_now);
-        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-        app.sm.tick(sim_now + 200);
-        sim_now += 250;
-        snap_immediate(app);
         run_transition(
             app,
             "M01_idle_notch_to_expanded_music",
@@ -694,13 +818,6 @@ pub(super) fn run_motion_benchmark(
         );
 
         // M03: Idle capsule -> Expanded Music
-        app.sm
-            .handle_event(&SetShape(OverlayShape::Capsule), sim_now);
-        app.sm.handle_event(&ClearMedia, sim_now);
-        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-        app.sm.tick(sim_now + 200);
-        sim_now += 250;
-        snap_immediate(app);
         run_transition(
             app,
             "M03_idle_capsule_to_expanded_music",
@@ -714,11 +831,6 @@ pub(super) fn run_motion_benchmark(
         );
 
         // M04: Compact width adjustment (toggle lyrics in compact mode)
-        app.sm.handle_event(&SetShape(OverlayShape::Notch), sim_now);
-        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-        app.sm.tick(sim_now + 200);
-        sim_now += 250;
-        snap_immediate(app);
         run_transition(
             app,
             "M04_compact_width_adjustment",
@@ -731,11 +843,6 @@ pub(super) fn run_motion_benchmark(
         );
 
         // M05: Music -> Lyrics (expanded)
-        if app.sm.state().config.lyrics_enabled {
-            app.sm.handle_event(&ToggleLyricsClicked, sim_now);
-        }
-        app.sm.handle_event(&PointerHoverChanged(true), sim_now);
-        snap_immediate(app);
         run_transition(
             app,
             "M05_music_to_lyrics",
@@ -772,8 +879,6 @@ pub(super) fn run_motion_benchmark(
         );
 
         // M08: Music -> Focus
-        app.sm.handle_event(&SelectMode(PanelMode::Music), sim_now);
-        snap_immediate(app);
         run_transition(
             app,
             "M08_music_to_focus",
@@ -800,11 +905,6 @@ pub(super) fn run_motion_benchmark(
         );
 
         // M10: Rapid hover reversals
-        app.sm.handle_event(&SelectMode(PanelMode::Music), sim_now);
-        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-        app.sm.tick(sim_now + 200);
-        sim_now += 250;
-        snap_immediate(app);
         run_transition(
             app,
             "M10_rapid_hover_reversals",
@@ -860,12 +960,6 @@ pub(super) fn run_motion_benchmark(
         );
 
         // M13: Stopwatch running behind Mode Grid (verify 0 visual redraws once settled)
-        app.sm.handle_event(&SelectMode(PanelMode::Focus), sim_now);
-        app.sm.handle_event(&TimeSelectStopwatch(true), sim_now);
-        if !app.sm.state().stopwatch.running {
-            app.sm.handle_event(&StopwatchToggle, sim_now);
-        }
-        snap_immediate(app);
         run_transition(
             app,
             "M13_stopwatch_behind_mode_grid",
@@ -876,16 +970,8 @@ pub(super) fn run_motion_benchmark(
             },
             None,
         );
-        app.sm.handle_event(&ToggleModeGrid, sim_now);
-        app.sm.handle_event(&StopwatchReset, sim_now);
 
         // M14: Background timer completion
-        app.sm.handle_event(&TimerSetMinutes(1), sim_now);
-        app.sm.handle_event(&TimerToggle, sim_now);
-        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-        app.sm.tick(sim_now + 200);
-        sim_now += 250;
-        snap_immediate(app);
         run_transition(
             app,
             "M14_background_timer_completion",
@@ -896,14 +982,8 @@ pub(super) fn run_motion_benchmark(
             },
             None,
         );
-        app.sm.handle_event(&TimerReset, sim_now);
 
         // M15: Volume HUD interruption
-        app.sm.handle_event(&ClearMedia, sim_now);
-        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-        app.sm.tick(sim_now + 200);
-        sim_now += 250;
-        snap_immediate(app);
         run_transition(
             app,
             "M15_volume_hud_interruption",
@@ -928,9 +1008,6 @@ pub(super) fn run_motion_benchmark(
         );
 
         // M16: Idle after repeated animation cycles
-        app.sm.tick(sim_now + 2_500);
-        sim_now += 2_600;
-        snap_immediate(app);
         run_transition(
             app,
             "M16_idle_after_repeated_cycles",
@@ -941,6 +1018,7 @@ pub(super) fn run_motion_benchmark(
         );
     }
 
+    fs::write(out_dir.join("renderer.txt"), app.overlay.name()).map_err(|e| e.to_string())?;
     let report = recorder.build_report(display, runs, warmup_secs);
     recorder.write_reports(&report, out_dir)?;
 
@@ -948,6 +1026,9 @@ pub(super) fn run_motion_benchmark(
     capture_intermediate_morph_frames(app, &out_dir.join("intermediate"), sim_now)?;
 
     set_enabled(false);
+    if report.invalid > 0 {
+        return Err(format!("{} invalid transitions", report.invalid));
+    }
     Ok(())
 }
 
@@ -990,9 +1071,9 @@ fn capture_intermediate_morph_frames(
         false,
         sim_now,
     );
-    render_at(app, sim_now + 55, "expand_25")?;
-    render_at(app, sim_now + 115, "expand_50")?;
-    render_at(app, sim_now + 190, "expand_75")?;
+    render_at(app, sim_now + 80, "expand_25")?;
+    render_at(app, sim_now + 160, "expand_50")?;
+    render_at(app, sim_now + 240, "expand_75")?;
     sim_now += 500;
     snap_immediate(app);
 
@@ -1011,9 +1092,9 @@ fn capture_intermediate_morph_frames(
         false,
         sim_now,
     );
-    render_at(app, sim_now + 45, "collapse_25")?;
-    render_at(app, sim_now + 95, "collapse_50")?;
-    render_at(app, sim_now + 155, "collapse_75")?;
+    render_at(app, sim_now + 60, "collapse_25")?;
+    render_at(app, sim_now + 120, "collapse_50")?;
+    render_at(app, sim_now + 180, "collapse_75")?;
     sim_now += 500;
     snap_immediate(app);
 
@@ -1045,6 +1126,96 @@ fn capture_intermediate_morph_frames(
         sim_now,
     );
     render_at(app, sim_now + 45, "reversal_mid")?;
+    for (id, event, name) in [
+        (5, ToggleLyricsClicked, "music_lyrics"),
+        (7, SelectMode(PanelMode::Device), "music_device"),
+        (8, SelectMode(PanelMode::Focus), "music_focus"),
+        (4, ToggleLyricsClicked, "compact_width"),
+    ] {
+        sim_now += 1000;
+        app.sm = fixture(id, sim_now);
+        snap_at(app, sim_now);
+        app.sm.handle_event(&event, sim_now);
+        let g = app.geometry();
+        app.motion.retarget(
+            &g.metrics, g.shape, g.visible, false, false, false, false, sim_now,
+        );
+        render_at(app, sim_now + 60, name)?;
+    }
 
+    Ok(())
+}
+
+/// Real-time fixture with normal deadlines, no production services or settings writes.
+pub(super) fn observe(mut app: App, name: &str) -> Result<(), String> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let id = match name {
+        "idle" => 1,
+        "compact" => 4,
+        "expanded" => 5,
+        "lyrics" => 6,
+        "grid" => 13,
+        "stopwatch" => 13,
+        _ => return Err("Unknown dwell scenario".into()),
+    };
+    let t = now();
+    app.sm = fixture(id, t);
+    if name == "grid" {
+        app.sm.handle_event(&ToggleModeGrid, t);
+    }
+    if name == "stopwatch" {
+        app.sm.handle_event(&PointerHoverChanged(false), t);
+        app.sm.tick(t + 100);
+    }
+    if app.sm.state().panel_open {
+        app.sm.handle_event(&TogglePinClicked, t);
+    }
+    app.disarm_native_timer();
+    app.precise_wait = true;
+    snap_at(&mut app, t);
+    app.overlay.show_overlay();
+    app.schedule();
+    let timer =
+        crate::platform::display::WakeTimer::new().ok_or("High-resolution timer unavailable")?;
+    let hwnd = app.hwnd;
+    super::APP.with(|a| a.replace(Some(app)));
+    metrics::set_enabled(true);
+    metrics::reset();
+    let mut msg = MSG::default();
+    let end = now() + 60000;
+    println!("ready_ms={}", now() - t);
+    while now() < end {
+        // SAFETY: drain thread messages with no active App borrow.
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    return Err("observation interrupted".into());
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let next = super::APP
+            .with(|a| a.borrow().as_ref().unwrap().scheduler.next_deadline_ms())
+            .unwrap_or(end)
+            .min(end);
+        if next <= now() {
+            if next < end {
+                super::message(
+                    hwnd,
+                    WM_TIMER,
+                    super::WPARAM(super::SCHEDULER_TIMER),
+                    super::LPARAM(0),
+                );
+            }
+        } else {
+            timer
+                .wait(Some(next.saturating_sub(now()).max(1)))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let m = metrics::snapshot();
+    let mem = crate::platform::win_util::query_process_memory_metrics();
+    println!("scenario={name} renders={} submissions={} wakes={} workers={} working={} private_ws={} commit={}",m.actual_renders,m.present_calls,m.scheduler_wakeups,m.worker_wakeups,mem.working_set_bytes,mem.private_working_set_bytes,mem.private_commit_bytes);
     Ok(())
 }
