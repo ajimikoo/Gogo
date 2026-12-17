@@ -1,67 +1,71 @@
-# Widget Development Guide
+# GogoIsland Widget Development Guide (Sprint R01.1)
 
-This guide explains how to add a new built-in widget to GogoIsland without adding per-widget threads or breaking geometry/input consistency.
+This guide defines how to add a new student productivity widget (e.g., Pomodoro, Assignment Reminder, Schedule, Tasks, Quick Notes, Weather) without modifying the Win32 window host, `app/input.rs`, or the central scheduler task enums.
 
-## 1. Core Principles
+## 1. Widget Contract (`IslandWidget`)
 
-- **No thread per widget**: Widgets are pure state/logic modules driven by `AppEvent`, `ServiceBundle`, and `DeadlineScheduler`.
-- **Single Source of Truth (SSoT)**: Interactive control rectangles are computed once in `core::layout` (`OverlayGeometry`) and consumed by both `app/input.rs` (hit-testing, focus, sliders) and `ui/*.slint` (rendering).
-- **Zero idle wakeups**: Only request a `DeadlineScheduler` task when the widget actively needs timed updates (e.g., a running countdown or live playback).
-
-## 2. Implementing `IslandWidget`
-
-Create a module under `rust/src/widgets/<name>/mod.rs` implementing `crate::widgets::IslandWidget`:
+Every widget implements `crate::widgets::IslandWidget` in `rust/src/widgets/<name>/mod.rs`:
 
 ```rust
-use crate::core::model::{AppState, PanelTab};
-use crate::runtime::lifecycle::WidgetLifecycle;
-use crate::runtime::registry::WidgetDescriptor;
-use crate::runtime::scheduler::DeadlineScheduler;
-use std::time::Instant;
-
-pub struct MyWidget;
-
-impl IslandWidget for MyWidget {
-    fn descriptor(&self) -> WidgetDescriptor { /* id, tab, title */ }
-    fn lifecycle(&self, state: &AppState) -> WidgetLifecycle { /* Active / Background / Dormant */ }
-    fn schedule(&self, state: &AppState, now: Instant, scheduler: &mut DeadlineScheduler) {
-        // Arm a deadline only if active/running.
+pub trait IslandWidget {
+    fn id(&self) -> WidgetId;
+    fn metadata(&self) -> WidgetDescriptor;
+    fn mode(&self) -> PanelMode { self.metadata().mode }
+    fn lifecycle(&self, state: &AppState) -> WidgetLifecycle;
+    fn layout_spec(&self, state: &AppState) -> WidgetLayoutSpec;
+    fn compact_presentation(&self, state: &AppState, now_ms: u64) -> Option<CompactPresentation>;
+    fn compute_schedule(
+        &self,
+        state: &AppState,
+        lifecycle: WidgetLifecycle,
+        now_ms: u64,
+        ctx: ScheduleContext,
+        out: &mut Vec<WidgetScheduleEntry>,
+    );
+    fn on_scheduled_task(
+        &mut self,
+        _local_id: u16,
+        _state: &AppState,
+        _now_ms: u64,
+    ) -> Option<WidgetTaskAction> {
+        None
     }
+    fn handles_event(&self, _event: &AppEvent) -> bool { false }
 }
 ```
 
-## 3. Registering the Widget
+### Mandatory Lifecycle Rules
+- **`WidgetLifecycle::Disabled`**: Must schedule **zero** tasks (`WidgetRuntime::sync_schedules` automatically cancels all pending `TaskKey::Widget` entries for disabled widgets).
+- **`WidgetLifecycle::Hidden`**: Must schedule **zero** visual/UI redraw ticks.
+- **`WidgetLifecycle::Background`**: May schedule only coarse completion/reminder deadlines (`TaskPriority::Background`), never per-second UI redraw loops.
+- **`WidgetLifecycle::Compact` / `Expanded`**: May emit visual update entries (`TaskPriority::Visual`) only while actively animating or changing visible readouts.
 
-1. Add the tab/mode enum variant in `rust/src/core/model.rs` (`PanelTab`) and i18n strings in `rust/src/core/i18n.rs`.
-2. Export the widget module in `rust/src/widgets/mod.rs` and include it in `BuiltInWidgets` and `runtime::registry::PRODUCTION_WIDGETS`.
-3. Handle widget-specific `AppEvent` actions in `rust/src/core/state_machine.rs`.
+## 2. Widget-Owned Scheduled Tasks (`TaskKey`)
 
-## 4. Geometry, Interaction & View Projection
+Widgets define their own `local_id: u16` constants (e.g., `pub const LOCAL_DUE: u16 = 1;`). `WidgetRuntime` namespaces every entry as:
 
-1. **Layout (`rust/src/core/layout.rs`)**:
-   - Add hit-rect fields to `OverlayGeometry` for any interactive controls.
-   - Update `interactive_controls()` so keyboard `Tab` focus visits the new controls in logical order.
-   - Update `hit_test_local_dip_with()` so pointer clicks map to the appropriate `HitZone`.
-2. **Interaction (`rust/src/shell/interaction.rs`)**:
-   - Map `HitZone` activations to `AppEvent` in `zone_activation_event()`.
-3. **ViewModel (`rust/src/ui/view_model.rs` & `rust/src/app/widgets.rs`)**:
-   - Project state fields and `UiRect` bounds into `UiState` / `UiLayout`.
-4. **Slint UI (`rust/ui/widgets/<name>/expanded.slint`)**:
-   - Import `Tokens` and `UiRect` from `../../foundations/tokens.slint`.
-   - Bind interactive controls directly to the `UiRect` properties passed from `island.slint`.
-   - Wire the panel into `rust/ui/island.slint` and `rust/ui/shell/mode_grid.slint`.
+```rust
+TaskKey::Widget {
+    widget_id: widget.id(),
+    local_id: entry.local_id,
+}
+```
 
-## 5. Verification Checklist
+- **Zero task ID collisions**: Two widgets can both use `local_id = 1` without colliding.
+- **Zero shell coupling**: `app.rs` and `app/input.rs` never inspect widget-specific task IDs; due tasks route directly to `WidgetRuntime::dispatch_due_task(widget_id, local_id, state, now_ms)` -> `WidgetTaskAction::{Dispatch(AppEvent), Redraw, Handled}`.
+- **Zero threads per widget**: All widgets share the single `DeadlineScheduler<TaskKey>` and OS services in `ServiceBundle`.
 
-- Add unit tests in `rust/src/widgets/<name>/mod.rs` covering lifecycle transitions and `DeadlineScheduler` registration (including zero wakeups when idle).
-- Add geometry, hit-test, and state transition tests in `rust/tests/core_tests.rs`.
-- Add a deterministic scenario in `rust/src/app/audit.rs` (`--snapshot-dir`) and visually inspect the rendered PNG.
-- Run:
-  ```powershell
-  cd rust
-  cargo fmt --all -- --check
-  cargo check --locked
-  cargo clippy --all-targets --locked
-  cargo test --locked
-  cargo build --release --locked
-  ```
+## 3. Registration Checklist
+
+1. Create `rust/src/widgets/<name>/mod.rs` implementing `IslandWidget`.
+2. Add a `WidgetDescriptor` entry to `PRODUCTION_WIDGETS` in `rust/src/runtime/registry.rs` when promoting to production.
+3. Register the widget in `WidgetRuntime::production()` in `rust/src/widgets/mod.rs`.
+4. Add presentational Slint components under `rust/ui/widgets/<name>/` consuming `OverlayGeometry` bounds.
+5. Add unit tests covering:
+   - `Disabled` / `Hidden` / `Background` / `Compact` / `Expanded` lifecycle transitions.
+   - `compute_schedule` + `on_scheduled_task` end-to-end execution through `WidgetRuntime` and `DeadlineScheduler<TaskKey>`.
+   - Cancellation when disabled or unregistered.
+
+## 4. Verified Extensibility Reference
+
+See `rust/src/widgets/mod.rs` tests (`production_runtime_schedules_and_dispatches_new_widget_end_to_end` and `widget_runtime_scales_to_3_10_20_and_50_widgets_with_disabled_zero_work`) for complete examples (`AssignmentReminderWidget`, `StudyBreak`, `FlashcardReview`) verified across 3, 10, 20, and 50 registered widgets.

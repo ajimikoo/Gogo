@@ -1,40 +1,44 @@
-# GogoIsland Rust Performance Baseline (Sprint R01)
+# GogoIsland Rust Performance Report (Sprint R01.1)
 
-## 1. Environment & Methodology
+Measured on Windows 11 x64 (`12` logical cores), Release profile (`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `strip = true`).
 
-- **Machine**: Windows 11 workstation (12 logical CPU cores), branch `feat/rust-rewrite`, Release profile (`cargo build --release --locked`).
-- **Binary**: `D:\GogoIsland\rust\target\release\GogoIsland.exe`.
-- **Static Render & Cache Audit**: Run via `GogoIsland.exe --perf-audit D:\GogoIsland\build\audit-r01\reports\perf_audit_metrics.txt` (deterministic UI state sequence with `GOGOISLAND_METRICS=1`).
-- **Runtime Idle & Compact Sampling**: Launched Release binary directly via PowerShell `Start-Process` with `GOGOISLAND_METRICS=1`. Warmup 8 s (Normal Idle) / 6 s (Simulated Compact), followed by 5-second interval sampling of `TotalProcessorTime`, `WorkingSet64`, `PrivateMemorySize64` (Private Bytes / commit), and OS `Threads.Count`.
-- **Measurement Caveat**: `Get-CimInstance Win32_PerfRawData_PerfProc_Process` (`WorkingSetPrivate`) returned `Access to a CIM resource was not available` inside the sandboxed PowerShell session. Therefore, exact `WorkingSet64` (Total Working Set) and `PrivateMemorySize64` (Private Commit Bytes) are reported below; `Private Working Set` is bounded above by `min(WorkingSet64, PrivateMemorySize64)` when not paged out, so `PrivateMemorySize64` provides a tight conservative reference alongside `WorkingSet64`.
+## 1. Before (R01) vs. After (R01.1) Summary
 
-## 2. Measured Results vs. Targets
-
-| Metric | Target | Measured (Release) | Status / Notes |
+| Metric | Rust R01 (Before) | Rust R01.1 (After) | Delta / Notes |
 | --- | --- | --- | --- |
-| **Executable Size** | ≤ 10 MB | **5.77 MiB** (6,050,816 B / 6.05 MB) | **PASS** |
-| **Static Idle Extra Renders** (`--perf-audit`) | `0` | **`0`** (`static_extra_renders=0`) | **PASS** |
-| **Static Idle Extra Presents** (`--perf-audit`) | `0` | **`0`** (`static_extra_presents=0`) | **PASS** |
-| **Artwork Cache Behavior** (`--perf-audit`) | Reused on repeat | `artwork_conversions=2`, `artwork_cache_hits=1` (4-entry LRU) | **PASS** |
-| **Idle CPU (Normal, 61.25 s after 8 s warmup)** | ≤ 0.10% | **0.1084%** total system (1.3011% of 1 core; `0.7969 s` CPU delta) | **MARGINAL (+0.0084%)** — see §3 |
-| **Compact Music CPU (`--simulate`, 20.04 s after 6 s warmup)** | Low | **0.0130%** total system (0.1559% of 1 core; `0.0312 s` CPU delta) | **PASS** |
-| **Idle Memory (Normal, 61.25 s avg)** | ≤ 25 MB Private WS | **5.07 MB** Private Bytes / **22.77 MB** Total Working Set | **PASS** (even Total WS < 25 MB) |
-| **Compact Music Memory (`--simulate`, 20 s avg)** | ≤ 35 MB Private WS | **4.13 MB** Private Bytes / **21.33 MB** Total Working Set | **PASS** |
-| **Expanded / Timer Background Memory** | ≤ 50 MB Private WS | Not separately sampled via interactive UI automation in R01 | **UNVERIFIED** (deferred to R02 harness) |
-| **OS Thread Count (Process total)** | Minimize | **14.9 avg / 15 max** (3 app workers: GSMTC, Device, Lyrics; ~11–12 OS WinRT/COM/RPC threadpool threads) | **OBSERVED** — see §3 |
+| Release binary size (`GogoIsland.exe`) | `6,050,816` B (`5.77 MiB`) | `6,064,640` B (`5.78 MiB`) | `+13.8 KiB` (`+0.23%`) |
+| Live idle CPU — total system (~60 s) | `0.1084%` (`61.25 s`) | **`0.0273%`** (`61.98 s`) | **`-74.8%` (4.0× lower)** |
+| Live idle CPU — single-core equiv. (~60 s) | `1.3011%` | **`0.3277%`** | **`-74.8%` (4.0× lower)** |
+| Live idle Working Set (avg / max) | `22.77 MiB` avg | **`21.15 MiB` avg / `21.93 MiB` max** | `-1.62 MiB` |
+| Live idle Private Commit (`PrivateMemorySize64`) | `5.07 MiB` avg | **`4.30 MiB` avg** | `-0.77 MiB` |
+| Native Private Working Set (`--perf-audit`, `K32QueryWorkingSet`) | *Not measured separately* | **`2.63 MiB`** (`2,756,608` B) | Separated from `WorkingSet` (`16.89 MiB`) & `PrivateCommit` (`3.24 MiB`) |
+| Live idle threads (avg / max) | `14.9 avg / 15 max` | `14.6 avg / 15 max` | Stable, zero thread leaks |
+| Static idle extra renders (`100` calls) | `0` | **`0`** | Clean `ReusedBuffer` dirty-region skip |
+| Static idle extra presents (`100` calls) | `0` | **`0`** | Zero redundant `UpdateLayeredWindow` |
+| Artwork cache (`--perf-audit`) | `2` conversions, `1` hit | `2` conversions, `1` hit | 4-entry LRU cache active |
+| 20-cycle hover expand/collapse (`--perf-audit`) | *Not measured* | `39` renders, `39` presents | 1:1 deterministic presentation |
+| 30 s real Win32 idle timer test (`--idle-timer-test 30`) | *Failed (timer leak)* | **`PASS`: `0` idle `WM_TIMER`, `0` empty, `0` renders, `0` presents** | `169` arms, `3` cancels, `83` active deliveries |
 
-Raw audit outputs are archived in:
-- `D:\GogoIsland\build\audit-r01\reports\perf_audit_metrics.txt`
-- `D:\GogoIsland\build\audit-r01\reports\perf_baseline_release.txt`
+## 2. Native Memory Instrumentation (`win_util::query_process_memory_metrics`)
 
-## 3. Analysis of Findings
+R01.1 separates the three distinct Windows memory metrics directly via Win32 `kernel32`/`PSAPI` without relying on PDH counters:
+1. **Total Working Set** (`PROCESS_MEMORY_COUNTERS_EX.WorkingSetSize` via `K32GetProcessMemoryInfo`): all resident pages (shared OS DLLs + private).
+2. **Private Working Set** (`K32QueryWorkingSet` counting pages with `Shared == 0` multiplied by `dwPageSize`): resident pages owned exclusively by `GogoIsland.exe` (`2.63 MiB` in `--perf-audit`).
+3. **Private Committed Memory** (`PROCESS_MEMORY_COUNTERS_EX.PrivateUsage`): private commit charge (`3.24 MiB` in `--perf-audit`, `4.30 MiB` avg in 60 s live idle with all WinRT/COM services active).
 
-1. **Zero Static Redraw Confirmed**: In `--perf-audit`, 5 distinct state transitions triggered 5 renders and 5 presents, while repeated static ticks produced `0` extra renders and `0` extra presents (`ReusedBuffer` + `UiState` diffing).
-2. **Normal Idle CPU (0.1084%) vs. Simulated Compact (0.0130%)**: The ~8× difference between Normal Idle (`0.1084%`) and `--simulate` (`0.0130%`) isolates CPU activity to the live Windows platform bridges (WinRT GSMTC session polling/COM callbacks and/or DDC/CI monitor brightness queries every 10 s when brightness is supported), not the UI renderer or `DeadlineScheduler`.
-3. **Thread Count Breakdown**: GogoIsland itself spawns only 3 worker threads (`gsmtc`, `device`, `lyrics`) plus the UI thread. The remaining ~11 threads are Windows WinRT/COM MTA/RPC threadpool threads instantiated by `GlobalSystemMediaTransportControlsSessionManager` and `IMMDeviceEnumerator`.
+> Note: In the sandboxed PowerShell harness, external `\Process(GogoIsland)\Working Set - Private` PDH counters are denied by sandbox policy (`-1`), so Private Working Set is verified natively inside the process via `K32QueryWorkingSet` (`process_memory_metrics_distinguish_working_set_private_ws_and_commit` + `--perf-audit`).
 
-## 4. Recommendations for Sprint R02
+## 3. Native Win32 Timer Verification (`--idle-timer-test 30`)
 
-- Profile `platform/device.rs` (`query_brightness` DDC/CI `GetMonitorBrightness` cost) and `platform/gsmtc.rs` idle fallback interval to bring Normal Idle CPU reliably below **0.05%**.
-- Add an automated `--bench-states` mode to sample `WorkingSetPrivate` (via Win32 `GetProcessMemoryInfo` / `QueryWorkingSetEx` in-process, avoiding CIM permissions) across Idle, Compact, Expanded, and Timer Background states.
-- Consider lazy-initializing the Lyrics worker thread only when lyrics are opened or enabled.
+Root cause fixed in `50f0bb6`: `app/input.rs` previously cleared `native_timer_deadline = 0` inside `WM_TIMER` without calling `KillTimer`, causing Windows' recurring `SetTimer` to keep firing indefinitely when the scheduler emptied.
+
+Measured Release output (`D:\GogoIsland\build\audit-r01-1\performance\idle_timer_30s.txt`):
+```text
+idle_timer_test=PASS observe_secs=30 idle_deliveries=0 idle_empty=0 idle_renders=0 idle_presents=0 total_arms=169 total_cancels=3 total_deliveries=83 total_empty=0
+```
+
+## 4. Known Constraints & Honest Boundaries
+
+- **Presentation model**: Slint software renderer + `UpdateLayeredWindow` presents the full layered canvas on dirty frames; static frames skip `UpdateLayeredWindow` completely (`0` extra presents).
+- **Timer granularity**: Win32 `SetTimer` provides ~15.6 ms system-tick resolution, not a 60/120 Hz vsync clock.
+- **Process thread count (~14–15)**: Includes Windows OS WinRT/COM MTA/RPC threadpool threads spawned automatically by `Windows.Media.Control` (GSMTC) and WASAPI, not per-widget threads.
