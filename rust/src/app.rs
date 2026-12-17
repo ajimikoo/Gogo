@@ -22,8 +22,8 @@ use crate::{
     shell::interaction::{focus_rect, slider_event, step_focus, zone_activation_event},
     ui::*,
     widgets::{
-        shell_task_priority, ScheduleContext, ShellTaskId, TaskKey, WidgetRuntime,
-        WidgetTaskAction, SCHEDULER_TIMER_ID,
+        is_widget_panel_visible, shell_task_priority, ScheduleContext, ShellTaskId, TaskKey,
+        WidgetRuntime, WidgetTaskAction, SCHEDULER_TIMER_ID,
     },
 };
 use std::{
@@ -388,11 +388,13 @@ impl App {
     }
     fn disarm_native_timer(&mut self) {
         if self.native_timer.is_armed() {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), SCHEDULER_TIMER);
+            let killed = unsafe { KillTimer(Some(self.hwnd), SCHEDULER_TIMER) }.is_ok();
+            if killed {
+                self.native_timer.on_disarm_succeeded();
+                metrics::record_native_timer_cancel();
+            } else {
+                self.native_timer.on_disarm_failed();
             }
-            self.native_timer.on_disarmed();
-            metrics::record_native_timer_cancel();
         }
     }
     fn rearm_scheduler(&mut self, fired_now: bool) {
@@ -423,6 +425,10 @@ impl App {
         }
         let t = now();
         let s = self.sm.state();
+        if let Some(sys) = &self.services {
+            sys.device
+                .set_device_panel_visible(is_widget_panel_visible(s, PanelTab::Device));
+        }
         let expanded = s.visual_state == VisualState::Expanded;
         let guard = expanded && !s.panel_pinned;
         let clock = expanded || (s.visual_state == VisualState::Idle && !s.config.show_mascot);

@@ -112,12 +112,24 @@ fn compute_rebind_fallback_delay(health: NotificationHealth) -> Duration {
     }
 }
 
-fn compute_power_fallback_delay(brightness_supported: bool) -> Duration {
-    if brightness_supported {
+fn compute_power_fallback_delay(brightness_supported: bool, panel_visible: bool) -> Duration {
+    if brightness_supported && panel_visible {
         POWER_FALLBACK_WITH_BRIGHTNESS
     } else {
         POWER_FALLBACK_POWER_ONLY
     }
+}
+
+/// Pure helper demonstrating register-before-read ordering for WASAPI volume
+/// initialization so concurrent notifications arriving during startup are never lost.
+fn register_then_read_volume<Reg, Read>(register: Reg, read: Read) -> (bool, Option<(i32, bool)>)
+where
+    Reg: FnOnce() -> bool,
+    Read: FnOnce() -> Option<(i32, bool)>,
+{
+    let notify_ok = register();
+    let state = read();
+    (notify_ok, state)
 }
 
 struct Commands {
@@ -132,6 +144,7 @@ struct Shared {
     dirty_rebind: AtomicBool,
     dirty_volume: AtomicBool,
     dirty_power: AtomicBool,
+    device_panel_visible: AtomicBool,
     wake_event: WakeEvent,
     on_update: Box<dyn Fn() + Send + Sync>,
     worker_tid: Mutex<Option<ThreadId>>,
@@ -188,6 +201,7 @@ impl DeviceBridge {
             dirty_rebind: AtomicBool::new(true),
             dirty_volume: AtomicBool::new(false),
             dirty_power: AtomicBool::new(true),
+            device_panel_visible: AtomicBool::new(false),
             wake_event: WakeEvent::new(),
             on_update: Box::new(on_update),
             worker_tid: Mutex::new(None),
@@ -205,6 +219,21 @@ impl DeviceBridge {
 
     pub fn snapshot(&self) -> DeviceStatus {
         self.shared.status.lock().unwrap().clone()
+    }
+
+    /// Notify the worker whether the expanded Device panel is currently visible.
+    ///
+    /// DDC/CI brightness polling is suspended while hidden and refreshed on demand
+    /// whenever the Device panel becomes visible.
+    pub fn set_device_panel_visible(&self, visible: bool) {
+        let prev = self
+            .shared
+            .device_panel_visible
+            .swap(visible, Ordering::AcqRel);
+        if visible && !prev && !self.shared.stopping.load(Ordering::Acquire) {
+            self.shared.dirty_power.store(true, Ordering::Release);
+            self.shared.signal();
+        }
     }
 
     pub fn refresh_power_and_brightness(&self) {
@@ -299,6 +328,7 @@ struct Pending {
     do_rebind: bool,
     do_volume_refresh: bool,
     do_power: bool,
+    explicit_power_refresh: bool,
     volume_pct: Option<i32>,
     mute_toggles: u32,
 }
@@ -480,20 +510,28 @@ impl EndpointHandles {
             };
         };
 
-        let level = unsafe { vol.GetMasterVolumeLevelScalar() };
-        let muted = unsafe { vol.GetMute() };
-        let (ok, volume_pct, muted) = match (level, muted) {
-            (Ok(level), Ok(muted)) => (true, volume_scalar_to_pct(level), muted.as_bool()),
-            _ => (false, 0, false),
-        };
-
+        // Register notification callback BEFORE reading initial volume/mute so
+        // any change arriving concurrently with initialization sets dirty_volume
+        // and is never lost in a register-after-read race.
         let vol_cb: IAudioEndpointVolumeCallback = VolumeCallback {
             shared: self.shared.clone(),
         }
         .into();
-        if unsafe { vol.RegisterControlChangeNotify(&vol_cb) }.is_ok() {
+        let (notify_ok, initial_vol) = register_then_read_volume(
+            || unsafe { vol.RegisterControlChangeNotify(&vol_cb) }.is_ok(),
+            || {
+                let level = unsafe { vol.GetMasterVolumeLevelScalar() }.ok()?;
+                let muted = unsafe { vol.GetMute() }.ok()?;
+                Some((volume_scalar_to_pct(level), muted.as_bool()))
+            },
+        );
+        if notify_ok {
             self.volume_notify = Some(vol_cb);
         }
+        let (ok, volume_pct, muted) = match initial_vol {
+            Some((pct, m)) => (true, pct, m),
+            None => (false, 0, false),
+        };
 
         self.endpoint = Some(endpoint);
         self.volume = Some(vol.clone());
@@ -576,6 +614,7 @@ fn worker_body(shared: &Arc<Shared>) {
     let mut handles = EndpointHandles::new(Arc::downgrade(shared));
     let mut next_rebind = Instant::now();
     let mut next_power = Instant::now();
+    let mut brightness_probed = false;
 
     while let Some(pending) = wait_for_work(shared, next_rebind, next_power) {
         metrics::record_worker_wakeup();
@@ -600,15 +639,21 @@ fn worker_body(shared: &Arc<Shared>) {
         }
 
         if pending.do_power {
-            let power = query_power_and_brightness();
-            candidate.has_battery = power.has_battery;
-            candidate.battery_pct = power.battery_pct;
-            candidate.charging = power.charging;
-            candidate.brightness_supported = power.brightness_supported;
-            candidate.brightness_pct = power.brightness_pct;
-            // Compute next power fallback deadline AFTER brightness capability is known.
-            next_power =
-                Instant::now() + compute_power_fallback_delay(candidate.brightness_supported);
+            let panel_visible = shared.device_panel_visible.load(Ordering::Acquire);
+            let query_ddc = !brightness_probed || panel_visible || pending.explicit_power_refresh;
+            let (has_battery, battery_pct, charging) = query_battery();
+            candidate.has_battery = has_battery;
+            candidate.battery_pct = battery_pct;
+            candidate.charging = charging;
+            if query_ddc {
+                let (brightness_supported, brightness_pct) = query_brightness();
+                candidate.brightness_supported = brightness_supported;
+                candidate.brightness_pct = brightness_pct;
+                brightness_probed = true;
+            }
+            // Compute next power fallback deadline AFTER brightness capability & visibility are known.
+            next_power = Instant::now()
+                + compute_power_fallback_delay(candidate.brightness_supported, panel_visible);
         }
 
         let mut commands_applied = false;
@@ -670,6 +715,7 @@ fn take_pending_work(
             do_rebind,
             do_volume_refresh,
             do_power,
+            explicit_power_refresh: req_power,
             volume_pct,
             mute_toggles,
         })
@@ -690,26 +736,6 @@ fn wait_for_work(shared: &Shared, next_rebind: Instant, next_power: Instant) -> 
         let sleep_until = next_rebind.min(next_power);
         let timeout = sleep_until.saturating_duration_since(Instant::now());
         shared.wake_event.wait_timeout(timeout);
-    }
-}
-
-struct PowerAndBrightness {
-    has_battery: bool,
-    battery_pct: i32,
-    charging: bool,
-    brightness_supported: bool,
-    brightness_pct: i32,
-}
-
-fn query_power_and_brightness() -> PowerAndBrightness {
-    let (has_battery, battery_pct, charging) = query_battery();
-    let (brightness_supported, brightness_pct) = query_brightness();
-    PowerAndBrightness {
-        has_battery,
-        battery_pct,
-        charging,
-        brightness_supported,
-        brightness_pct,
     }
 }
 
@@ -905,15 +931,43 @@ mod tests {
             REBIND_FALLBACK_WITH_NOTIFY
         );
 
-        // Power fallback adjusts after brightness capability is known.
+        // Power fallback polls brightness every 10s ONLY when supported AND Device panel is visible.
         assert_eq!(
-            compute_power_fallback_delay(true),
+            compute_power_fallback_delay(true, true),
             POWER_FALLBACK_WITH_BRIGHTNESS
         );
         assert_eq!(
-            compute_power_fallback_delay(false),
+            compute_power_fallback_delay(true, false),
             POWER_FALLBACK_POWER_ONLY
         );
+        assert_eq!(
+            compute_power_fallback_delay(false, true),
+            POWER_FALLBACK_POWER_ONLY
+        );
+    }
+
+    #[test]
+    fn audio_callback_registers_before_initial_volume_read_preventing_race() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let dirty = AtomicBool::new(false);
+        let (notify_ok, state) = register_then_read_volume(
+            || {
+                events.borrow_mut().push("register_callback");
+                dirty.store(true, Ordering::Release);
+                true
+            },
+            || {
+                events.borrow_mut().push("read_initial_volume");
+                Some((64, false))
+            },
+        );
+        assert!(notify_ok);
+        assert_eq!(state, Some((64, false)));
+        assert_eq!(
+            *events.borrow(),
+            vec!["register_callback", "read_initial_volume"]
+        );
+        assert!(dirty.load(Ordering::Acquire));
     }
 
     #[test]
@@ -928,6 +982,7 @@ mod tests {
             dirty_rebind: AtomicBool::new(false),
             dirty_volume: AtomicBool::new(false),
             dirty_power: AtomicBool::new(false),
+            device_panel_visible: AtomicBool::new(false),
             wake_event: WakeEvent::new(),
             on_update: Box::new(|| {}),
             worker_tid: Mutex::new(None),

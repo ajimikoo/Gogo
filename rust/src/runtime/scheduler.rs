@@ -28,15 +28,21 @@ pub enum NativeTimerAction {
 /// Win32 `SetTimer` is periodic: receiving `WM_TIMER` does NOT disarm it.
 /// Keeping armed state explicit prevents the R01 bug where clearing a deadline
 /// to `0` caused `next == 0` to skip `KillTimer`.
+/// Maximum consecutive `KillTimer` failures before suppressing further retries
+/// until a new deadline is armed, preventing runaway busy-retry loops.
+pub const MAX_NATIVE_TIMER_DISARM_RETRIES: u8 = 3;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeTimerState {
     armed_deadline_ms: Option<u64>,
+    disarm_failures: u8,
 }
 
 impl NativeTimerState {
     pub const fn new() -> Self {
         Self {
             armed_deadline_ms: None,
+            disarm_failures: 0,
         }
     }
 
@@ -50,6 +56,11 @@ impl NativeTimerState {
         self.armed_deadline_ms
     }
 
+    #[inline]
+    pub fn disarm_failures(&self) -> u8 {
+        self.disarm_failures
+    }
+
     /// Decide the OS timer operation needed to match `next_deadline`.
     ///
     /// Pass `fired_now = true` when called from a `WM_TIMER` handler so an
@@ -60,13 +71,17 @@ impl NativeTimerState {
                 NativeTimerAction::Noop
             }
             (_, Some(target)) => NativeTimerAction::Arm(target),
-            (Some(_), None) => NativeTimerAction::Disarm,
+            (Some(_), None) if self.disarm_failures < MAX_NATIVE_TIMER_DISARM_RETRIES => {
+                NativeTimerAction::Disarm
+            }
+            (Some(_), None) => NativeTimerAction::Noop,
             (None, None) => NativeTimerAction::Noop,
         }
     }
 
     pub fn on_arm_succeeded(&mut self, deadline_ms: u64) {
         self.armed_deadline_ms = Some(deadline_ms);
+        self.disarm_failures = 0;
     }
 
     pub fn on_arm_failed(&mut self) {
@@ -74,8 +89,19 @@ impl NativeTimerState {
         // still fire; if it was None it remains None rather than falsely armed.
     }
 
-    pub fn on_disarmed(&mut self) {
+    pub fn on_disarm_succeeded(&mut self) {
         self.armed_deadline_ms = None;
+        self.disarm_failures = 0;
+    }
+
+    pub fn on_disarm_failed(&mut self) {
+        // Keep `armed_deadline_ms` as `Some(...)` because the OS timer was NOT
+        // confirmed cancelled; cap retries to avoid runaway loops.
+        self.disarm_failures = self.disarm_failures.saturating_add(1);
+    }
+
+    pub fn on_disarmed(&mut self) {
+        self.on_disarm_succeeded();
     }
 }
 
@@ -248,5 +274,33 @@ mod tests {
             timer.plan_sync(Some(5_000), true),
             NativeTimerAction::Arm(5_000)
         );
+    }
+
+    #[test]
+    fn native_timer_state_preserves_armed_state_on_killtimer_failure_and_caps_retries() {
+        let mut timer = NativeTimerState::new();
+        timer.on_arm_succeeded(2_000);
+        assert!(timer.is_armed());
+
+        for attempt in 1..=MAX_NATIVE_TIMER_DISARM_RETRIES {
+            assert_eq!(timer.plan_sync(None, true), NativeTimerAction::Disarm);
+            timer.on_disarm_failed();
+            assert!(timer.is_armed());
+            assert_eq!(timer.disarm_failures(), attempt);
+        }
+
+        assert_eq!(timer.plan_sync(None, true), NativeTimerAction::Noop);
+        assert_eq!(timer.plan_sync(None, false), NativeTimerAction::Noop);
+
+        assert_eq!(
+            timer.plan_sync(Some(4_000), false),
+            NativeTimerAction::Arm(4_000)
+        );
+        timer.on_arm_succeeded(4_000);
+        assert_eq!(timer.disarm_failures(), 0);
+        assert_eq!(timer.plan_sync(None, true), NativeTimerAction::Disarm);
+        timer.on_disarm_succeeded();
+        assert!(!timer.is_armed());
+        assert_eq!(timer.disarm_failures(), 0);
     }
 }
