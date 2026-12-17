@@ -11,3 +11,6 @@
 CMakeUserPresets.json
 target/
 *.patch
+
+# Rust build outputs
+/rust/target*
