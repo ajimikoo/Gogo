@@ -17,6 +17,7 @@ use windows::{
     },
     UI::Composition::{Desktop::DesktopWindowTarget, *},
 };
+mod animation;
 mod capture;
 mod paint;
 use paint::Layer;
@@ -75,7 +76,9 @@ pub struct Host {
     layers: Vec<Layer>,
     covers: Vec<(u64, CompositionSurfaceBrush)>,
     content: ContainerVisual,
-    shell: SpriteVisual,
+    _shell: SpriteVisual,
+    bounds: CompositionPropertySet,
+    animating: bool,
     device: Device,
     target: DesktopWindowTarget,
     c: Compositor,
@@ -124,6 +127,7 @@ impl Host {
             G: 3,
             B: 5,
         })?)?;
+        let bounds = animation::bind_shell(&c, &shell)?;
         let content = c.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&shell)?;
         root.Children()?.InsertAtTop(&content)?;
@@ -132,7 +136,9 @@ impl Host {
             layers: vec![],
             covers: vec![],
             content,
-            shell,
+            _shell: shell,
+            bounds,
+            animating: false,
             device,
             target,
             c,
@@ -156,10 +162,11 @@ impl Host {
         self.region = None;
         self.dirty = true;
         self.geometry_dirty = true;
-        let mut size = self.shell.Size().map_err(|e| e.to_string())?;
-        size.x = (w * dpi).round();
-        size.y = (h * dpi).round();
-        self.shell.SetSize(size).map_err(|e| e.to_string())?;
+        let size = Vector2 {
+            x: (w * dpi).round(),
+            y: (h * dpi).round(),
+        };
+        self.finish_motion();
         // SAFETY: preserve activation and position of the owned popup.
         unsafe {
             SetWindowPos(
@@ -237,22 +244,20 @@ impl Host {
             if u.shape == 0 { u.shoulder } else { -1. },
         ]
         .map(|n| (n * self.dpi).round() as i32);
-        let changed = self.region != Some(key);
+        let mut changed = self.region != Some(key);
         if changed {
             set_region(self.hwnd(), key)?;
             // Keep shell and content at the shared live origin. Use a one-pixel
             // overlap around the region to absorb separate edge rounding.
-            let [x, y, w, h, _, shoulder] = key;
-            let pad = shoulder.max(0) + 1;
-            self.shell.SetSize(Vector2 {
-                x: (w + 2 * pad) as f32,
-                y: (h + 2) as f32,
-            })?;
-            self.shell.SetOffset(Vector3 {
-                x: (x - pad) as f32,
-                y: (y - 1) as f32,
-                z: 0.,
-            })?;
+            let y = key[1];
+            if !self.animating {
+                self.bounds.InsertVector4(
+                    &HSTRING::from("Body"),
+                    animation::body(
+                        u.canvas_w, u.body_w, u.body_h, u.top_gap, u.shoulder, self.dpi,
+                    ),
+                )?;
+            }
             if self.region.is_none_or(|previous| previous[1] != y) {
                 self.content.SetOffset(Vector3 {
                     x: 0.,
@@ -270,6 +275,7 @@ impl Host {
                 u.lyrics_panel_open,
             );
             if self.mode != Some(mode) {
+                changed = true;
                 let opacity = HSTRING::from("Opacity");
                 self.content.StopAnimation(&opacity)?;
                 self.content.StopAnimation(&HSTRING::from("Offset"))?;
@@ -305,16 +311,19 @@ impl Host {
                 }
                 self.mode = Some(mode);
             }
-            self.sync_layers(u.clone())?;
-        }
-        if changed || self.dirty {
-            let available = self.state.as_ref().unwrap().body_w;
-            for layer in &self.layers {
-                layer.fit(available, self.dpi)?;
-            }
+            changed |= self.sync_layers(u.clone())?;
         }
         self.geometry_dirty = false;
-        Ok(changed || std::mem::take(&mut self.dirty))
+        Ok(changed)
+    }
+    fn rebuild(&mut self) -> Result<bool> {
+        self.device = Device::new(&self.c)?;
+        self.content.Children()?.RemoveAll()?;
+        self.layers.clear();
+        self.covers.clear();
+        self.dirty = true;
+        self.region = None;
+        self.update()
     }
     pub fn render_now_timed(&mut self) -> RenderStepTiming {
         if !self.dirty && !self.geometry_dirty {
@@ -326,13 +335,7 @@ impl Host {
             .update()
             .or_else(|e| {
                 eprintln!("Native update failed: {e}. Rebuilding device resources once.");
-                self.device = Device::new(&self.c)?;
-                self.content.Children()?.RemoveAll()?;
-                self.layers.clear();
-                self.covers.clear();
-                self.dirty = true;
-                self.region = None;
-                self.update()
+                self.rebuild()
             })
             .unwrap_or_else(|e| {
                 eprintln!("Native recovery failed: {e}");
@@ -426,3 +429,6 @@ fn set_region(hwnd: HWND, [x, y, w, h, r, s]: [i32; 6]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

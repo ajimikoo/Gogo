@@ -468,6 +468,9 @@ impl App {
         let live_buf = moving.then(|| self.motion.live_contour_geometry(&g, t));
         let live = live_buf.as_ref().unwrap_or(&g);
         self.collapsing &= moving;
+        if !moving {
+            self.overlay.settle();
+        }
         if !self.ui_content_dirty && self.overlay.can_fast_morph() {
             self.overlay.apply_morph_geometry(
                 live.visible,
@@ -747,6 +750,7 @@ impl App {
                     fx.immediate || s.effective_reduced_motion(),
                     t,
                 );
+                self.overlay.retarget(&self.motion, t, g.surface_dip.width);
             }
             self.ui_content_dirty = true;
             self.draw();

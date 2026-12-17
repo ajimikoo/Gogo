@@ -21,7 +21,8 @@ enum Ink {
 struct Item(Rect, Ink);
 pub(super) struct Layer {
     sprite: SpriteVisual,
-    edge: f32,
+    offset: Option<Vector3>,
+    reveal: Option<(f32, f32)>,
     ink: Ink,
     size: (i32, i32),
     dpi: f32,
@@ -232,7 +233,13 @@ impl Scene {
                             a.text(
                                 line,
                                 if u.lyrics_line.is_empty() {
-                                    &label.lyrics_not_found
+                                    match u.lyrics_status {
+                                        1 => &label.lyrics_loading,
+                                        3 => &label.lyrics_unsynced,
+                                        6 => &label.lyrics_local_only,
+                                        7 => &label.lyrics_offline,
+                                        _ => &label.lyrics_not_found,
+                                    }
                                 } else {
                                     &u.lyrics_line
                                 },
@@ -337,7 +344,11 @@ impl Scene {
                 } else {
                     a.text(
                         rect(24. * f, 47. * f, 155. * f, 24. * f),
-                        &u.output_name,
+                        if !u.audio_available {
+                            &label.device_unavailable
+                        } else {
+                            &u.output_name
+                        },
                         13. * f,
                         WHITE,
                         false,
@@ -353,7 +364,12 @@ impl Scene {
                     );
                     let mut info = vec![];
                     if u.has_battery {
-                        info.push(format!("{} {}%", label.device_battery, u.battery_pct));
+                        info.push(format!(
+                            "{} {}%{}",
+                            label.device_battery,
+                            u.battery_pct,
+                            if u.charging { " ↑" } else { "" }
+                        ));
                     }
                     if u.brightness_supported {
                         info.push(format!("{} {}%", label.device_brightness, u.brightness_pct));
@@ -402,7 +418,8 @@ impl Scene {
     }
 }
 impl Host {
-    pub(super) fn sync_layers(&mut self, u: UiState) -> Result<()> {
+    pub(super) fn sync_layers(&mut self, u: UiState) -> Result<bool> {
+        let mut changed = false;
         let scene = Scene::build(&u);
         let origin = (u.canvas_w - u.layout.target_body_w) * 0.5;
         let mut n = 0;
@@ -419,7 +436,8 @@ impl Host {
                 self.content.Children()?.InsertAtTop(&sprite)?;
                 self.layers.push(Layer {
                     sprite,
-                    edge: 0.,
+                    reveal: None,
+                    offset: None,
                     ink: ink.clone(),
                     size: (0, 0),
                     dpi: 0.,
@@ -428,6 +446,7 @@ impl Host {
             let layer = &mut self.layers[n];
             n += 1;
             if layer.ink != ink || layer.size != size || layer.dpi != self.dpi {
+                changed = true;
                 let image_key = match &ink {
                     Ink::Image(img) if img.hash != 0 => Some(img.hash),
                     _ => None,
@@ -479,22 +498,29 @@ impl Host {
                 layer.size = size;
                 layer.dpi = self.dpi;
             }
-            let mut pos = layer.sprite.Offset()?;
-            pos.x = ((origin + r.x) * self.dpi).round();
-            pos.y = (r.y * self.dpi).round();
-            layer.edge = (r.x + r.w / 2. - u.layout.target_body_w / 2.).abs() + r.w / 2.;
-            layer.sprite.SetOffset(pos)?;
+            let pos = Vector3 {
+                x: ((origin + r.x) * self.dpi).round(),
+                y: (r.y * self.dpi).round(),
+                z: 0.,
+            };
+            let edge = (r.x + r.w / 2. - u.layout.target_body_w / 2.).abs() + r.w / 2.;
+            let reveal = (edge * self.dpi, (r.y + r.h) * self.dpi);
+            if layer.reveal != Some(reveal) {
+                animation::bind_reveal(&self.c, &self.bounds, &layer.sprite, reveal)?;
+                changed = true;
+                layer.reveal = Some(reveal);
+            }
+            if layer.offset != Some(pos) {
+                layer.sprite.SetOffset(pos)?;
+                layer.offset = Some(pos);
+                changed = true;
+            }
         }
         for layer in self.layers.drain(n..) {
+            changed = true;
             self.content.Children()?.Remove(&layer.sprite)?;
         }
-        Ok(())
-    }
-}
-impl Layer {
-    pub(super) fn fit(&self, width: f32, _dpi: f32) -> Result<()> {
-        let room = width * 0.5 - self.edge;
-        self.sprite.SetOpacity(((room + 16.) / 16.).clamp(0., 1.))
+        Ok(changed)
     }
 }
 fn paint(
@@ -597,12 +623,21 @@ fn paint(
                         ..Default::default()
                     },
                 )?;
+                let side = img.w.min(img.h) as f32;
+                let left = (img.w as f32 - side) * 0.5;
+                let top = (img.h as f32 - side) * 0.5;
+                let crop = D2D_RECT_F {
+                    left,
+                    top,
+                    right: left + side,
+                    bottom: top + side,
+                };
                 dc.DrawBitmap(
                     &bitmap,
                     Some(&bounds),
                     1.,
                     D2D1_INTERPOLATION_MODE_LINEAR,
-                    None,
+                    Some(&crop),
                     None,
                 );
             }

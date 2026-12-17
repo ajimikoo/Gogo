@@ -72,6 +72,24 @@ impl Backend {
             Self::Native(_) => "native",
         }
     }
+    pub fn retarget(
+        &mut self,
+        motion: &crate::core::motion::ShellMotionModel,
+        t: u64,
+        canvas: f32,
+    ) {
+        if let Self::Native(host) = self {
+            if let Err(e) = host.animate(motion, t, canvas) {
+                eprintln!("Native shell keyframes unavailable: {e}");
+                host.finish_motion();
+            }
+        }
+    }
+    pub fn settle(&mut self) {
+        if let Self::Native(host) = self {
+            host.finish_motion();
+        }
+    }
     pub fn render_now(&mut self) -> bool {
         self.render_now_timed().presented
     }
