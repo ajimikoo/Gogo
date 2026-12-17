@@ -35,3 +35,10 @@ Deterministic unit and integration tests verify:
 - `>= 10_000 ms` sleep/resume clamp behavior.
 - Volume HUD interruption and recovery without position discontinuities.
 - Reduced-motion immediate snap behavior.
+
+## Sprint R04 Motion Continuity & Reveal Update
+
+- Restored mid-flight reversal continuity in 
+ative/animation.rs and 
+ative/paint.rs via eval_ease_out, Track2/Track3 cubic-bezier sampling, and motion_gen ownership (mid_flight_reversal_samples_intermediate_position_not_old_target).
+- Added geometry-aware RevealMask::from_ui gating header, artist, controls, and lyrics, with lyrics clamped strictly above seek_track.y - 6.0 * f.

@@ -78,3 +78,10 @@ All `unsafe` code is isolated to `platform/` and `ui/overlay.rs`:
 - `platform/win_util.rs`: `query_process_memory_metrics()` calls `K32GetProcessMemoryInfo` and `K32QueryWorkingSet` on `GetCurrentProcess()` with bounded retry buffers.
 - `runtime/frame_timing.rs`: `query_display_timing()` calls `DwmGetCompositionTimingInfo` and `EnumDisplaySettingsW` with zero-initialized structs and explicit size headers, falling back safely to 60 Hz on failure.
 - `ui/overlay.rs`: DIBSection pointer lifetime is bound to `OverlaySurface` (`HBITMAP` + `HDC`) and only accessed on the Win32 UI thread.
+
+## Sprint R04 Architecture Evaluation Update
+
+- Added autonomous graphics recovery (ShellTaskId::Recovery in DeadlineScheduler) and independent RenderedOutcome reporting across both OverlayHost (Slint) and 
+ative::Host.
+- Completed three-way comparative benchmarking across C++ (9818f1), Rust Slint, and Rust Native.
+- Published ADR-001-RENDERER-SELECTION.md (Status: Proposed — pending project owner approval) recommending Rust Slint (8.99 / 10) while preserving all three implementations until project owner sign-off.

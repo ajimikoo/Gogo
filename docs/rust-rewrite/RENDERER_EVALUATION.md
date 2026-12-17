@@ -53,3 +53,9 @@ Historical assessment superseded by R03.
 ### Current decision
 
 Retain Slint as default. R03 uses drawing surfaces without an application swap chain.
+
+## Sprint R04 Comparative Evaluation Update
+
+- Executed 3 counterbalanced batches (30 runs × 16 scenarios = 480 transitions / 10,440 frames per batch) comparing Rust Slint, Rust Native R04, and Rust Native R03.1, plus three-way idle/startup and 512-transition stress tests.
+- Rust Slint led on synthetic CPU P95 (1.795 ms vs 2.940 ms), first-submit P95 (1.943 ms vs 5.028 ms), idle Private Commit (4.26 MiB vs 12.86 MiB Native / 19.16 MiB C++), and stress-peak memory/handles.
+- Full methodology, weighted scoring matrix, sensitivity analysis, and proposed decision are recorded in RENDERER_BENCHMARK_METHOD.md, RENDERER_DECISION_MATRIX.md, and ADR-001-RENDERER-SELECTION.md (Proposed).

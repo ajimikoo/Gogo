@@ -76,3 +76,9 @@ Both builds were measured on the same machine and active `99.998 Hz` (`10.0002 m
 - R02 frame-zero latency estimates are withdrawn.
 - **Display refresh rate**: Physical measurements were taken on a `99.998 Hz` panel (`10.0002 ms` period). Projections for `144 Hz` (`6.94 ms` period, where `1.175 ms` P95 is `16.9%` of budget) are arithmetic budget ratios, not physical 144 Hz panel captures.
 - **Win32 `SetTimer` pacing**: `FrameClock` aligns logical frame deadlines to the queried display refresh period, while Win32 `SetTimer` wakeups remain subject to OS timer coalescing (~1–15.6 ms depending on system timer resolution). GogoIsland intentionally avoids permanent `timeBeginPeriod(1)`, busy-waiting, `Sleep(1)`, and UI-thread `DwmFlush` to protect student laptop battery life.
+
+## Sprint R04 Three-Way Performance & Memory Update
+
+- **Idle & Startup**: C++ (587.6 ms startup, 45.80 MiB WS, 19.16 MiB Private Commit), Rust Slint (152.3 ms startup, 21.19 MiB WS, 4.26 MiB Private Commit), Rust Native R04 (158.9 ms startup, 32.08 MiB WS, 12.86 MiB Private Commit). All three measured  .00 ms CPU over 10s idle; both Rust renderers passed --idle-timer-test 30 with   idle deliveries.
+- **Native R04 vs R03.1 Delta**: First-submit P95 improved -19.1% (6.212 ms -> 5.028 ms) and P99 improved -24.5% (8.000 ms -> 6.044 ms); egion_apply (43.4%) and shell_paint (39.2%) remain structural Windows costs.
+- **512-Transition Stress**: Slint 7.83 MiB peak commit / 173 handles vs Native 136.79 MiB peak commit / 3,597 peak handles. GPU % and battery mW are N/A.
