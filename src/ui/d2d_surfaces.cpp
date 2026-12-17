@@ -798,6 +798,10 @@ void D2DSurfaceFactory::update_lyric_surface(const core::AppState& state, float 
     if (state.config.lyrics_enabled && state.media.has_value()) {
         if (state.lyrics.status == core::LyricsStatus::Loading) {
             line = str.lyrics_loading;
+        } else if (state.lyrics.status == core::LyricsStatus::LocalOnly) {
+            line = str.lyrics_local_only;
+        } else if (state.lyrics.status == core::LyricsStatus::Offline) {
+            line = str.lyrics_offline;
         } else if (state.lyrics.status == core::LyricsStatus::NotFound) {
             line = str.lyrics_not_found;
         } else if (!state.lyrics.lines.empty()) {

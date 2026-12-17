@@ -123,10 +123,12 @@ endif()
 
 add_executable(gogoisland_core_tests
     tests/core_tests.cpp
+    src/platform/lyrics_bridge.hpp
+    src/platform/lyrics_bridge.cpp
     src/platform/settings_store.hpp
     src/platform/settings_store.cpp
 )
-target_link_libraries(gogoisland_core_tests PRIVATE gogoisland_core shell32 ole32)
+target_link_libraries(gogoisland_core_tests PRIVATE gogoisland_core shell32 ole32 winhttp)
 if(MSVC)
     target_compile_options(gogoisland_core_tests PRIVATE /W4 /WX /utf-8 /EHsc)
 endif()

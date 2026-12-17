@@ -63,16 +63,23 @@ std::wstring sanitize_filename(const std::wstring& s) {
     return out;
 }
 
-bool try_load_local_lrc(const std::wstring& artist, const std::wstring& title, std::vector<core::LyricLine>& out_lines) {
+bool try_load_local_lrc(
+    const std::filesystem::path& explicit_dir,
+    const std::wstring& artist,
+    const std::wstring& title,
+    std::vector<core::LyricLine>& out_lines) {
     out_lines.clear();
     if (title.empty()) return false;
 
-    PWSTR music_dir = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_Music, 0, nullptr, &music_dir)) || !music_dir) {
-        return false;
+    std::filesystem::path base = explicit_dir;
+    if (base.empty()) {
+        PWSTR music_dir = nullptr;
+        if (FAILED(SHGetKnownFolderPath(FOLDERID_Music, 0, nullptr, &music_dir)) || !music_dir) {
+            return false;
+        }
+        base = std::filesystem::path(music_dir);
+        CoTaskMemFree(music_dir);
     }
-    std::filesystem::path base(music_dir);
-    CoTaskMemFree(music_dir);
 
     const std::wstring safe_title = sanitize_filename(title);
     const std::wstring safe_artist = sanitize_filename(artist);
@@ -177,75 +184,177 @@ std::optional<std::string> extract_json_string_field(const std::string& json, co
     }
 }
 
-bool winhttp_get_utf8(const std::wstring& path_and_query, std::string& out_body) {
-    out_body.clear();
-    HINTERNET session = WinHttpOpen(
-        L"GogoIsland/0.0.2",
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0);
-    if (!session) return false;
-    WinHttpSetTimeouts(session, 4000, 4000, 4000, 4000);
-
-    HINTERNET conn = WinHttpConnect(session, L"lrclib.net", INTERNET_DEFAULT_HTTPS_PORT, 0);
-    if (!conn) {
-        WinHttpCloseHandle(session);
-        return false;
+bool parse_lrclib_json(const std::string& body, core::LyricsState& res) {
+    if (auto synced = extract_json_string_field(body, "syncedLyrics")) {
+        res.lines = core::parse_lrc_text(utf8_to_wide(*synced));
+        if (!res.lines.empty()) {
+            res.status = core::LyricsStatus::Synced;
+            return true;
+        }
     }
+    if (auto plain = extract_json_string_field(body, "plainLyrics")) {
+        std::wstring wp = utf8_to_wide(*plain);
+        size_t eol = wp.find(L'\n');
+        std::wstring first = (eol == std::wstring::npos) ? wp : wp.substr(0, eol);
+        if (!first.empty()) {
+            res.status = core::LyricsStatus::Unsynced;
+            res.lines.push_back(core::LyricLine{0, std::move(first)});
+            return true;
+        }
+    }
+    return false;
+}
 
-    HINTERNET req = WinHttpOpenRequest(
-        conn, L"GET", path_and_query.c_str(), nullptr,
-        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
-    if (!req) {
+class WinHttpLyricsTransport final : public ILyricsTransport {
+public:
+    LyricsHttpResponse get(
+        const std::wstring& path_and_query,
+        const std::atomic<bool>& cancel_flag) override {
+        LyricsHttpResponse resp{};
+        if (cancel_flag.load()) {
+            resp.cancelled = true;
+            return resp;
+        }
+
+        HINTERNET session = WinHttpOpen(
+            L"GogoIsland/0.2",
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS,
+            0);
+        if (!session) {
+            resp.network_error = true;
+            return resp;
+        }
+        WinHttpSetTimeouts(session, 4000, 4000, 4000, 4000);
+
+        HINTERNET conn = WinHttpConnect(session, L"lrclib.net", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if (!conn) {
+            WinHttpCloseHandle(session);
+            resp.network_error = true;
+            return resp;
+        }
+
+        HINTERNET req = WinHttpOpenRequest(
+            conn, L"GET", path_and_query.c_str(), nullptr,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        if (!req) {
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(session);
+            resp.network_error = true;
+            return resp;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(handle_mu_);
+            active_req_ = req;
+        }
+        if (cancel_flag.load()) {
+            clear_active_handle(req);
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(session);
+            resp.cancelled = true;
+            return resp;
+        }
+
+        const bool sent = WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) != FALSE;
+        const bool recvd = sent && !cancel_flag.load() && (WinHttpReceiveResponse(req, nullptr) != FALSE);
+        if (cancel_flag.load()) {
+            clear_active_handle(req);
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(session);
+            resp.cancelled = true;
+            return resp;
+        }
+
+        if (!sent || !recvd) {
+            resp.network_error = true;
+        } else {
+            DWORD status = 0;
+            DWORD status_sz = sizeof(status);
+            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
+            if (status >= 200 && status < 300) {
+                constexpr size_t kMaxBytes = 512 * 1024;
+                DWORD avail = 0;
+                while (!cancel_flag.load() && WinHttpQueryDataAvailable(req, &avail) && avail > 0 && resp.body.size() < kMaxBytes) {
+                    const size_t chunk = std::min<size_t>(avail, kMaxBytes - resp.body.size());
+                    const size_t prev = resp.body.size();
+                    resp.body.resize(prev + chunk);
+                    DWORD read_bytes = 0;
+                    if (!WinHttpReadData(req, resp.body.data() + prev, static_cast<DWORD>(chunk), &read_bytes) || read_bytes == 0) {
+                        resp.body.resize(prev);
+                        break;
+                    }
+                    resp.body.resize(prev + read_bytes);
+                }
+                resp.cancelled = cancel_flag.load();
+                resp.ok = !resp.cancelled && !resp.body.empty();
+            }
+        }
+
+        clear_active_handle(req);
         WinHttpCloseHandle(conn);
         WinHttpCloseHandle(session);
-        return false;
+        return resp;
     }
 
-    bool ok = false;
-    if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(req, nullptr)) {
-        DWORD status = 0;
-        DWORD status_sz = sizeof(status);
-        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
-        if (status >= 200 && status < 300) {
-            constexpr size_t kMaxBytes = 512 * 1024;
-            DWORD avail = 0;
-            while (WinHttpQueryDataAvailable(req, &avail) && avail > 0 && out_body.size() < kMaxBytes) {
-                const size_t chunk = std::min<size_t>(avail, kMaxBytes - out_body.size());
-                const size_t prev = out_body.size();
-                out_body.resize(prev + chunk);
-                DWORD read_bytes = 0;
-                if (!WinHttpReadData(req, out_body.data() + prev, static_cast<DWORD>(chunk), &read_bytes) || read_bytes == 0) {
-                    out_body.resize(prev);
-                    break;
-                }
-                out_body.resize(prev + read_bytes);
-            }
-            ok = !out_body.empty();
+    void abort() override {
+        std::lock_guard<std::mutex> lk(handle_mu_);
+        if (active_req_) {
+            WinHttpCloseHandle(active_req_);
+            active_req_ = nullptr;
         }
     }
 
-    WinHttpCloseHandle(req);
-    WinHttpCloseHandle(conn);
-    WinHttpCloseHandle(session);
-    return ok;
-}
+private:
+    void clear_active_handle(HINTERNET expected) {
+        HINTERNET to_close = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(handle_mu_);
+            if (active_req_ == expected) {
+                to_close = active_req_;
+                active_req_ = nullptr;
+            }
+        }
+        if (to_close) {
+            WinHttpCloseHandle(to_close);
+        }
+    }
+
+    std::mutex handle_mu_;
+    HINTERNET active_req_ = nullptr;
+};
 
 } // namespace
 
-LyricsBridge::LyricsBridge(HWND hwnd, UINT notify_msg)
-    : hwnd_(hwnd), notify_msg_(notify_msg) {
+LyricsBridge::LyricsBridge(
+    HWND hwnd,
+    UINT notify_msg,
+    std::shared_ptr<ILyricsTransport> transport,
+    std::filesystem::path local_music_dir)
+    : hwnd_(hwnd),
+      notify_msg_(notify_msg),
+      transport_(transport ? std::move(transport) : std::make_shared<WinHttpLyricsTransport>()),
+      local_music_dir_(std::move(local_music_dir)) {
     worker_ = std::thread([this]() { worker_loop(); });
 }
 
 LyricsBridge::~LyricsBridge() {
+    std::shared_ptr<std::atomic<bool>> active_flag;
     {
         std::lock_guard<std::mutex> lk(mu_);
         stopping_ = true;
         pending_.reset();
+        active_flag = active_cancel_flag_;
+    }
+    ++generation_;
+    online_allowed_.store(false);
+    if (active_flag) {
+        active_flag->store(true);
+    }
+    if (transport_) {
+        transport_->abort();
     }
     cv_.notify_all();
     if (worker_.joinable()) {
@@ -253,16 +362,56 @@ LyricsBridge::~LyricsBridge() {
     }
 }
 
-void LyricsBridge::request_lyrics(const core::MediaTrack& track) {
+void LyricsBridge::request_lyrics(const core::MediaTrack& track, bool allow_online) {
     if (track.simulated || track.title.empty()) {
         return;
     }
-    const std::wstring key = track.session_id + L"|" + track.title + L"|" + track.artist;
+    const std::wstring key = core::make_track_key(track.session_id, track.title, track.artist);
     const uint64_t g = ++generation_;
+    online_allowed_.store(allow_online);
+    std::shared_ptr<std::atomic<bool>> prev_flag;
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (stopping_) return;
-        pending_ = Request{key, track.title, track.artist, track.duration_sec, g};
+        prev_flag = active_cancel_flag_;
+        auto next_flag = std::make_shared<std::atomic<bool>>(false);
+        pending_ = Request{key, track.title, track.artist, track.duration_sec, allow_online, g, std::move(next_flag)};
+    }
+    if (prev_flag) {
+        prev_flag->store(true);
+    }
+    if (transport_) {
+        transport_->abort();
+    }
+    cv_.notify_one();
+}
+
+void LyricsBridge::cancel_all(bool clear_online_cache) {
+    const uint64_t g = ++generation_;
+    (void)g;
+    if (clear_online_cache) {
+        online_allowed_.store(false);
+    }
+    std::shared_ptr<std::atomic<bool>> active_flag;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        pending_.reset();
+        active_flag = active_cancel_flag_;
+        if (clear_online_cache) {
+            lru_cache_.erase(
+                std::remove_if(lru_cache_.begin(), lru_cache_.end(),
+                    [](const core::LyricsState& s) { return s.from_online; }),
+                lru_cache_.end());
+            if (latest_.from_online) {
+                latest_ = core::LyricsState{};
+            }
+        }
+    }
+    if (active_flag) {
+        active_flag->store(true);
+    }
+    if (transport_) {
+        transport_->abort();
     }
     cv_.notify_one();
 }
@@ -283,18 +432,26 @@ void LyricsBridge::worker_loop() {
             if (stopping_) break;
             req = std::move(*pending_);
             pending_.reset();
+            active_cancel_flag_ = req.cancel_flag;
         }
 
-        if (req.gen != generation_.load()) {
+        auto is_cancelled = [&]() {
+            return stopping_ || req.gen != generation_.load() || (req.cancel_flag && req.cancel_flag->load());
+        };
+
+        if (is_cancelled()) {
             continue;
         }
 
-        // 1. Bounded RAM LRU cache check
+        // 1. Bounded RAM LRU cache check (skip online-only entries if online consent is off)
         std::optional<core::LyricsState> cached_hit;
         {
             std::lock_guard<std::mutex> lk(mu_);
             for (size_t i = 0; i < lru_cache_.size(); ++i) {
                 if (lru_cache_[i].track_key == req.track_key) {
+                    if (lru_cache_[i].from_online && (!req.allow_online || !online_allowed_.load())) {
+                        continue;
+                    }
                     cached_hit = lru_cache_[i];
                     lru_cache_.erase(lru_cache_.begin() + static_cast<ptrdiff_t>(i));
                     lru_cache_.push_back(*cached_hit);
@@ -303,11 +460,14 @@ void LyricsBridge::worker_loop() {
             }
         }
         if (cached_hit.has_value()) {
+            if (is_cancelled()) {
+                continue;
+            }
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 latest_ = *cached_hit;
             }
-            if (req.gen == generation_.load() && hwnd_ && IsWindow(hwnd_)) {
+            if (hwnd_ && IsWindow(hwnd_)) {
                 PostMessageW(hwnd_, notify_msg_, 0, 0);
             }
             continue;
@@ -317,11 +477,15 @@ void LyricsBridge::worker_loop() {
         res.track_key = req.track_key;
         res.status = core::LyricsStatus::NotFound;
 
-        // 2. Local offline .lrc check in user's Music directory
-        if (try_load_local_lrc(req.artist, req.title, res.lines)) {
+        // 2. Local offline .lrc check in user's Music directory (always prioritized)
+        if (try_load_local_lrc(local_music_dir_, req.artist, req.title, res.lines)) {
             res.status = core::LyricsStatus::Synced;
-        } else {
-            // 3. Opt-in online lookup via lrclib.net (only runs when Lyrics toggle is ON)
+            res.from_online = false;
+        } else if (!req.allow_online || !online_allowed_.load()) {
+            res.status = core::LyricsStatus::LocalOnly;
+            res.from_online = false;
+        } else if (!is_cancelled()) {
+            // 3. Opt-in online lookup via lrclib.net (only runs when both Lyrics AND explicit online consent are ON)
             std::wstring query = L"/api/get?track_name=" + url_encode_wide(req.title);
             if (!req.artist.empty()) {
                 query += L"&artist_name=" + url_encode_wide(req.artist);
@@ -330,45 +494,56 @@ void LyricsBridge::worker_loop() {
                 query += L"&duration=" + std::to_wstring(req.duration_sec);
             }
 
-            std::string body;
-            bool fetched = winhttp_get_utf8(query, body);
-            if (!fetched && req.gen == generation_.load()) {
-                const std::wstring sq = L"/api/search?q=" +
-                    url_encode_wide(req.artist.empty() ? req.title : (req.artist + L" " + req.title));
-                fetched = winhttp_get_utf8(sq, body);
+            LyricsHttpResponse r1 = transport_->get(query, *req.cancel_flag);
+            if (is_cancelled() || r1.cancelled) {
+                continue;
             }
 
-            if (fetched) {
-                if (auto synced = extract_json_string_field(body, "syncedLyrics")) {
-                    res.lines = core::parse_lrc_text(utf8_to_wide(*synced));
-                    if (!res.lines.empty()) {
-                        res.status = core::LyricsStatus::Synced;
-                    }
+            bool parsed = false;
+            bool had_network_error = r1.network_error;
+            if (r1.ok) {
+                parsed = parse_lrclib_json(r1.body, res);
+            }
+
+            if (!parsed && !r1.network_error && !is_cancelled() && req.allow_online && online_allowed_.load()) {
+                const std::wstring sq = L"/api/search?q=" +
+                    url_encode_wide(req.artist.empty() ? req.title : (req.artist + L" " + req.title));
+                LyricsHttpResponse r2 = transport_->get(sq, *req.cancel_flag);
+                if (is_cancelled() || r2.cancelled) {
+                    continue;
                 }
-                if (res.status == core::LyricsStatus::NotFound) {
-                    if (auto plain = extract_json_string_field(body, "plainLyrics")) {
-                        std::wstring wp = utf8_to_wide(*plain);
-                        size_t eol = wp.find(L'\n');
-                        std::wstring first = (eol == std::wstring::npos) ? wp : wp.substr(0, eol);
-                        if (!first.empty()) {
-                            res.status = core::LyricsStatus::Unsynced;
-                            res.lines.push_back(core::LyricLine{0, std::move(first)});
-                        }
-                    }
+                had_network_error = r2.network_error;
+                if (r2.ok) {
+                    parsed = parse_lrclib_json(r2.body, res);
                 }
+            }
+
+            if (parsed) {
+                res.from_online = true;
+            } else if (had_network_error) {
+                res.status = core::LyricsStatus::Offline;
+                res.from_online = false;
+            } else {
+                res.status = core::LyricsStatus::NotFound;
+                res.from_online = true;
             }
         }
 
-        if (req.gen != generation_.load()) {
+        if (is_cancelled()) {
+            continue;
+        }
+        if (res.from_online && !online_allowed_.load()) {
             continue;
         }
 
         {
             std::lock_guard<std::mutex> lk(mu_);
-            if (lru_cache_.size() >= 8) {
-                lru_cache_.erase(lru_cache_.begin());
+            if (res.status == core::LyricsStatus::Synced || res.status == core::LyricsStatus::Unsynced) {
+                if (lru_cache_.size() >= 8) {
+                    lru_cache_.erase(lru_cache_.begin());
+                }
+                lru_cache_.push_back(res);
             }
-            lru_cache_.push_back(res);
             latest_ = std::move(res);
         }
         if (hwnd_ && IsWindow(hwnd_)) {

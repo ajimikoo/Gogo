@@ -4,16 +4,21 @@
 #include "core/model.hpp"
 #include "core/motion.hpp"
 #include "core/state_machine.hpp"
+#include "platform/lyrics_bridge.hpp"
 #include "platform/settings_store.hpp"
 
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <vector>
 
 using namespace gogo::core;
@@ -601,7 +606,7 @@ void test_selat05_sprint01_audit_state_machine_regressions() {
     sm.handle_event(AppEvent{.type = EventType::SummonFromKeyboard}, 1000);
     LyricsState lyr{};
     lyr.status = LyricsStatus::Synced;
-    lyr.track_key = L"spotify.exe|Track A|Artist A";
+    lyr.track_key = make_track_key(L"spotify.exe", L"Track A", L"Artist A");
     lyr.lines = {{0, L"Line 0"}, {20000, L"Line 1"}, {60000, L"Line 2"}};
     sm.handle_event(AppEvent{.type = EventType::LyricsUpdated, .lyrics = lyr}, 1100);
     assert(sm.state().active_lyric_idx == 0);
@@ -787,6 +792,177 @@ void test_monitor_centering_across_taskbar_edges() {
     assert(clamped.surface_dip.right() <= narrow_right.x + narrow_right.width + 0.01f);
 }
 
+void test_lrclib_consent_cancellation_and_structured_key() {
+    // 1. Structured TrackKey avoids delimiter collision when metadata contains '|'
+    assert(make_track_key(L"app", L"a|b", L"c") != make_track_key(L"app", L"a", L"b|c"));
+
+    // 2. Legacy settings with lyrics_enabled=true must NOT enable lyrics_online_enabled
+    const auto tmp_cfg = std::filesystem::temp_directory_path() / L"gogoisland_lrclib_consent_cfg.json";
+    std::error_code ec;
+    std::filesystem::remove(tmp_cfg, ec);
+    {
+        std::ofstream f(tmp_cfg, std::ios::binary | std::ios::trunc);
+        f << "{\n  \"version\": 1,\n  \"lyrics_enabled\": true\n}\n";
+    }
+    const AppConfig migrated = gogo::platform::load_config_from_path(tmp_cfg, AppConfig{});
+    assert(migrated.lyrics_enabled);
+    assert(!migrated.lyrics_online_enabled);
+    std::filesystem::remove(tmp_cfg, ec);
+
+    // 3. StateMachine consent gating & post-opt-out rejection
+    AppState init{};
+    MediaTrack real_t{};
+    real_t.simulated = false;
+    real_t.playing = true;
+    real_t.session_id = L"app.exe";
+    real_t.title = L"Song|A";
+    real_t.artist = L"Artist";
+    real_t.duration_sec = 180;
+    init.media = real_t;
+    StateMachine sm(init);
+
+    auto fx = sm.handle_event(AppEvent{.type = EventType::ToggleLyricsClicked}, 100);
+    assert(sm.state().config.lyrics_enabled);
+    assert(!sm.state().config.lyrics_online_enabled);
+    assert(fx.request_lyrics_fetch && !fx.lyrics_allow_online);
+
+    // Online result arriving without online consent is rejected
+    LyricsState unconsented{};
+    unconsented.status = LyricsStatus::Synced;
+    unconsented.track_key = make_track_key(real_t.session_id, real_t.title, real_t.artist);
+    unconsented.lines = {{0, L"Unauthorized online line"}};
+    unconsented.from_online = true;
+    fx = sm.handle_event(AppEvent{.type = EventType::LyricsUpdated, .lyrics = unconsented}, 120);
+    assert(!fx.lyrics_changed);
+    assert(sm.state().lyrics.lines.empty());
+
+    // Opting out of lyrics_enabled emits cancel_lyrics_fetch
+    fx = sm.handle_event(AppEvent{.type = EventType::ToggleLyricsClicked}, 140);
+    assert(!sm.state().config.lyrics_enabled);
+    assert(fx.cancel_lyrics_fetch);
+
+    // 4. FakeLyricsTransport tests (local .lrc priority, local-only mode, mid-flight cancel, offline)
+    class FakeLyricsTransport final : public gogo::platform::ILyricsTransport {
+    public:
+        std::mutex mu;
+        std::condition_variable cv;
+        int call_count = 0;
+        bool block_first = false;
+        bool first_entered = false;
+        bool release_first = false;
+        bool simulate_offline = false;
+        gogo::platform::LyricsHttpResponse next_resp{};
+
+        gogo::platform::LyricsHttpResponse get(
+            const std::wstring&,
+            const std::atomic<bool>& cancel_flag) override {
+            std::unique_lock<std::mutex> lk(mu);
+            ++call_count;
+            if (block_first && call_count == 1) {
+                first_entered = true;
+                cv.notify_all();
+                cv.wait(lk, [&]() { return release_first || cancel_flag.load(); });
+                if (cancel_flag.load()) {
+                    gogo::platform::LyricsHttpResponse c{};
+                    c.cancelled = true;
+                    return c;
+                }
+            }
+            if (simulate_offline) {
+                gogo::platform::LyricsHttpResponse off{};
+                off.network_error = true;
+                return off;
+            }
+            return next_resp;
+        }
+
+        void abort() override {
+            cv.notify_all();
+        }
+    };
+
+    const auto tmp_music = std::filesystem::temp_directory_path() / L"gogoisland_test_music_lrc";
+    std::filesystem::remove_all(tmp_music, ec);
+    std::filesystem::create_directories(tmp_music, ec);
+
+    // 4a. Local .lrc takes priority even if online allowed (0 network calls)
+    {
+        std::ofstream lrc(tmp_music / L"Artist - LocalSong.lrc", std::ios::binary | std::ios::trunc);
+        lrc << "[00:01.00]Local lyric line\n";
+    }
+    {
+        auto tr = std::make_shared<FakeLyricsTransport>();
+        gogo::platform::LyricsBridge bridge(nullptr, 0, tr, tmp_music);
+        MediaTrack lt = real_t;
+        lt.title = L"LocalSong";
+        bridge.request_lyrics(lt, true);
+        for (int i = 0; i < 60 && bridge.latest_result().status != LyricsStatus::Synced; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(bridge.latest_result().status == LyricsStatus::Synced);
+        assert(!bridge.latest_result().from_online);
+        assert(tr->call_count == 0);
+    }
+
+    // 4b. Without online consent and no local .lrc -> LocalOnly with 0 network calls
+    {
+        auto tr = std::make_shared<FakeLyricsTransport>();
+        gogo::platform::LyricsBridge bridge(nullptr, 0, tr, tmp_music);
+        MediaTrack nt = real_t;
+        nt.title = L"RemoteSong";
+        bridge.request_lyrics(nt, false);
+        for (int i = 0; i < 60 && bridge.latest_result().status != LyricsStatus::LocalOnly; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(bridge.latest_result().status == LyricsStatus::LocalOnly);
+        assert(tr->call_count == 0);
+    }
+
+    // 4c. Hold first request mid-flight, revoke/cancel, release -> 0 second /api/search call, 0 online result applied
+    {
+        auto tr = std::make_shared<FakeLyricsTransport>();
+        tr->block_first = true;
+        tr->next_resp.ok = true;
+        tr->next_resp.body = R"({"syncedLyrics":"[00:02.00]Online Line"})";
+        gogo::platform::LyricsBridge bridge(nullptr, 0, tr, tmp_music);
+        MediaTrack nt = real_t;
+        nt.title = L"BlockedSong";
+        bridge.request_lyrics(nt, true);
+
+        {
+            std::unique_lock<std::mutex> lk(tr->mu);
+            tr->cv.wait(lk, [&]() { return tr->first_entered; });
+        }
+        bridge.cancel_all(true);
+        {
+            std::lock_guard<std::mutex> lk(tr->mu);
+            tr->release_first = true;
+        }
+        tr->cv.notify_all();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        assert(tr->call_count == 1);
+        assert(bridge.latest_result().status == LyricsStatus::Disabled);
+        assert(bridge.latest_result().lines.empty());
+    }
+
+    // 4d. Offline network failure returns LyricsStatus::Offline
+    {
+        auto tr = std::make_shared<FakeLyricsTransport>();
+        tr->simulate_offline = true;
+        gogo::platform::LyricsBridge bridge(nullptr, 0, tr, tmp_music);
+        MediaTrack nt = real_t;
+        nt.title = L"OfflineSong";
+        bridge.request_lyrics(nt, true);
+        for (int i = 0; i < 60 && bridge.latest_result().status != LyricsStatus::Offline; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(bridge.latest_result().status == LyricsStatus::Offline);
+        assert(!bridge.latest_result().from_online);
+    }
+
+    std::filesystem::remove_all(tmp_music, ec);
+}
+
 } // namespace
 
 int main() {
@@ -803,6 +979,7 @@ int main() {
     test_selat05_sprint01_audit_state_machine_regressions();
     test_selat05_sprint01_spring_reversals_and_visible_hit_testing();
     test_monitor_centering_across_taskbar_edges();
-    std::cout << "All gogoisland_core_tests passed (13/13).\n";
+    test_lrclib_consent_cancellation_and_structured_key();
+    std::cout << "All gogoisland_core_tests passed (14/14).\n";
     return 0;
 }

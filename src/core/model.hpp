@@ -99,13 +99,25 @@ enum class LyricsStatus {
     Unsynced = 3,
     NotFound = 4,
     Simulated = 5,
+    LocalOnly = 6,
+    Offline = 7,
 };
 
 struct LyricsState {
     LyricsStatus status = LyricsStatus::Disabled;
     std::wstring track_key;
     std::vector<LyricLine> lines;
+    bool from_online = false;
 };
+
+inline std::wstring make_track_key(
+    const std::wstring& session_id,
+    const std::wstring& title,
+    const std::wstring& artist) {
+    return std::to_wstring(session_id.size()) + L":" + session_id + L"|" +
+           std::to_wstring(title.size()) + L":" + title + L"|" +
+           std::to_wstring(artist.size()) + L":" + artist;
+}
 
 inline uint64_t project_position_ms(const MediaTrack& track, uint64_t now_mono_ms) {
     if (!track.playing || track.duration_sec == 0) {
@@ -295,7 +307,8 @@ struct AppConfig {
     bool show_mascot = true;
     bool hotkey_enabled = false;
     bool first_run_hint_shown = false;
-    bool lyrics_enabled = false; // Strict opt-in: off by default
+    bool lyrics_enabled = false;        // Strict opt-in: off by default (local .lrc)
+    bool lyrics_online_enabled = false; // Separate network consent for lrclib.net; never migrated from lyrics_enabled
 };
 
 struct AppState {
@@ -364,6 +377,7 @@ enum class EventType {
     SessionPrevClicked,
     SessionNextClicked,
     ToggleLyricsClicked,
+    SetLyricsOnlineEnabled,
     ToggleMusicVolumeClicked,
     LyricsUpdated,
     LyricTick,
@@ -408,6 +422,8 @@ struct AppEffects {
     bool playback_ticked = false;
     bool lyrics_changed = false;
     bool request_lyrics_fetch = false;
+    bool cancel_lyrics_fetch = false;
+    bool lyrics_allow_online = false;
     bool clock_changed = false;
     bool tab_changed = false;
     bool theme_changed = false;
