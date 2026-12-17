@@ -61,7 +61,10 @@ thread_local! {
     static ACTIONS:RefCell<Vec<SettingsAction>>=const { RefCell::new(Vec::new()) };
 }
 fn now() -> u64 {
-    unsafe { GetTickCount64() }
+    static EPOCH: std::sync::OnceLock<(u64, std::time::Instant)> = std::sync::OnceLock::new();
+    let (base, start) =
+        EPOCH.get_or_init(|| (unsafe { GetTickCount64() }, std::time::Instant::now()));
+    base + start.elapsed().as_millis() as u64
 }
 fn post(id: u32) {
     let raw = TARGET.load(Ordering::Acquire);
@@ -91,7 +94,7 @@ struct App {
     widgets: WidgetRuntime,
     services: Option<ServiceBundle>,
     settings: Option<SettingsHost>,
-    overlay: OverlayHost,
+    overlay: crate::render::Backend,
     previous: HWND,
     pressed: HitZone,
     focus: HitZone,
@@ -103,6 +106,9 @@ struct App {
     ui_content_dirty: bool,
     frame_clock: FrameClock,
     scheduler: DeadlineScheduler<TaskKey>,
+    batching: bool,
+    redraw: bool,
+    precise_wait: bool,
     native_timer: NativeTimerState,
     native_timer_enabled: bool,
 }
@@ -117,6 +123,7 @@ pub fn run() -> Result<(), String> {
     set_dpi_awareness();
     metrics::init_from_env();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let selection = crate::render::Selection::parse(&args)?;
     let click_test = args.iter().any(|a| a == "--click-test");
     let mut snapshot_dir: Option<std::path::PathBuf> = None;
     let mut perf_audit: Option<std::path::PathBuf> = None;
@@ -179,13 +186,33 @@ pub fn run() -> Result<(), String> {
         }
         idx += 1;
     }
-    let headless = click_test
+    let observe = args
+        .windows(2)
+        .find(|a| a[0] == "--observe")
+        .map(|a| a[1].to_string_lossy().into_owned());
+    let headless = observe.is_some()
+        || click_test
         || snapshot_dir.is_some()
         || perf_audit.is_some()
         || idle_timer_test_secs.is_some()
         || motion_benchmark;
     let _guard = if !headless {
-        let Some(lock) = SingleInstance::acquire() else {
+        let comparing = selection != crate::render::Selection::Slint
+            || args.iter().any(|a| a == "--renderer")
+            || crate::render::comparison_file().is_some();
+        let Some(lock) = SingleInstance::acquire_with_notification(!comparing) else {
+            if comparing {
+                // SAFETY: constant strings and no parent.
+                unsafe {
+                    MessageBoxW(
+                        None,
+                        w!("Exit the running GogoIsland instance before comparing renderers."),
+                        w!("GogoIsland"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                }
+                return Err("Another instance is running".into());
+            }
             return Ok(());
         };
         Some(lock)
@@ -236,7 +263,16 @@ pub fn run() -> Result<(), String> {
     s.config.reduced_motion |= click_test || snapshot_dir.is_some() || perf_audit.is_some();
     (s.clock_hour, s.clock_minute, s.clock_text) = current_clock();
     let monitor = resolve_monitor(&s.config.monitor_device);
-    let overlay = OverlayHost::new()?;
+    let overlay = crate::render::Backend::new(selection).inspect_err(|message| {
+        if !headless {
+            let text = windows::core::HSTRING::from(message.as_str());
+            // SAFETY: text lives through this synchronous call.
+            unsafe {
+                MessageBoxW(None, &text, w!("GogoIsland renderer"), MB_OK | MB_ICONERROR);
+            }
+        }
+    })?;
+    eprintln!("renderer={}", overlay.name());
     let hwnd = overlay.hwnd();
     TARGET.store(hwnd.0 as isize, Ordering::Release);
     let services = (!headless).then(|| ServiceBundle {
@@ -267,8 +303,11 @@ pub fn run() -> Result<(), String> {
         ui_content_dirty: true,
         frame_clock,
         scheduler: DeadlineScheduler::default(),
+        batching: false,
+        redraw: false,
+        precise_wait: false,
         native_timer: NativeTimerState::new(),
-        native_timer_enabled: !headless || idle_timer_test_secs.is_some(),
+        native_timer_enabled: observe.is_some() || !headless || idle_timer_test_secs.is_some(),
     };
     if simulate {
         app.sm.handle_event(&ToggleSimulatedMedia, now());
@@ -277,7 +316,9 @@ pub fn run() -> Result<(), String> {
     app.sync_tray();
     app.hotkey();
     app.schedule();
-    let result = if let Some(dir) = snapshot_dir {
+    let result = if let Some(scenario) = observe {
+        audit::observe(app, &scenario)
+    } else if let Some(dir) = snapshot_dir {
         audit::run_snapshot_suite(&mut app, &dir)
     } else if let Some(out) = perf_audit {
         audit::run_perf_audit(&mut app, &out)
@@ -328,11 +369,37 @@ unsafe fn pump(hwnd: HWND) -> Result<(), String> {
     .collect();
     post(FOREGROUND);
     let mut msg = MSG::default();
+    let timer = crate::platform::display::WakeTimer::new();
+    APP.with(|a| {
+        let mut slot = a.borrow_mut();
+        let app = slot.as_mut().unwrap();
+        app.precise_wait = timer.is_some();
+        if app.precise_wait {
+            app.disarm_native_timer();
+        }
+    });
     let result = loop {
-        match GetMessageW(&mut msg, None, 0, 0).0 {
-            -1 => break Err(windows::core::Error::from_thread().to_string()),
-            0 => break Ok(()),
-            _ => {}
+        if let Some(timer) = &timer {
+            let next = APP.with(|a| a.borrow().as_ref().unwrap().scheduler.next_deadline_ms());
+            if next.is_some_and(|t| t <= now()) {
+                message(hwnd, WM_TIMER, WPARAM(SCHEDULER_TIMER), LPARAM(0));
+                continue;
+            }
+            if let Err(err) = timer.wait(next.map(|t| t.saturating_sub(now()).max(1))) {
+                break Err(err.to_string());
+            }
+            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                continue;
+            }
+            if msg.message == WM_QUIT {
+                break Ok(());
+            }
+        } else {
+            match GetMessageW(&mut msg, None, 0, 0).0 {
+                -1 => break Err(windows::core::Error::from_thread().to_string()),
+                0 => break Ok(()),
+                _ => {}
+            }
         }
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
@@ -391,6 +458,10 @@ impl App {
         Ok(())
     }
     fn draw(&mut self) -> bool {
+        if self.batching {
+            self.redraw |= self.frame_clock.request_render();
+            return true;
+        }
         let t = now();
         let g = self.geometry();
         let moving = !self.motion.is_settled(t);
@@ -454,10 +525,22 @@ impl App {
                 metrics::record_native_timer_cancel();
             } else {
                 self.native_timer.on_disarm_failed();
+                if self.native_timer.disarm_failures()
+                    == crate::runtime::scheduler::MAX_NATIVE_TIMER_DISARM_RETRIES
+                {
+                    eprintln!("KillTimer failed three times, backing off stale timer");
+                    // Replace the same HWND timer with the longest supported period.
+                    unsafe {
+                        SetTimer(Some(self.hwnd), SCHEDULER_TIMER, 0x7fff_ffff, None);
+                    }
+                }
             }
         }
     }
     fn rearm_scheduler(&mut self, fired_now: bool) {
+        if self.precise_wait {
+            return;
+        }
         if !self.native_timer_enabled {
             return;
         }

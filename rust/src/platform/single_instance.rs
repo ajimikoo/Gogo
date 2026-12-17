@@ -108,12 +108,17 @@ impl SingleInstance {
     /// it with the summon message). Returns `Some` when this process owns the
     /// per-session mutex.
     pub fn acquire() -> Option<Self> {
+        Self::acquire_with_notification(true)
+    }
+    pub fn acquire_with_notification(notify: bool) -> Option<Self> {
         unsafe {
             match CreateMutexW(None, true, w!("Local\\GogoIsland.SingleInstance")) {
                 Ok(handle) => {
                     if GetLastError() == ERROR_ALREADY_EXISTS {
                         let _ = CloseHandle(handle);
-                        let _ = notify_existing_instance();
+                        if notify {
+                            let _ = notify_existing_instance();
+                        }
                         None
                     } else {
                         Some(Self { mutex: handle })

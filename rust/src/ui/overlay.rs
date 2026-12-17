@@ -253,6 +253,40 @@ unsafe extern "system" fn overlay_wndproc(
     }
 }
 
+pub(crate) fn create_overlay_window(native: bool) -> Result<HWND, String> {
+    register_overlay_class()?;
+    // SAFETY: registered class and module live for the entire process.
+    let hmodule: HMODULE = unsafe { GetModuleHandleW(None) }
+        .map_err(|err| format!("GetModuleHandleW failed: {err}"))?;
+    let hinstance = HINSTANCE(hmodule.0);
+
+    let ex_style = (if native {
+        windows::Win32::UI::WindowsAndMessaging::WS_EX_NOREDIRECTIONBITMAP
+    } else {
+        WS_EX_LAYERED
+    }) | WS_EX_TOOLWINDOW
+        | WS_EX_TOPMOST
+        | WS_EX_NOACTIVATE;
+    let hwnd = unsafe {
+        CreateWindowExW(
+            ex_style,
+            OVERLAY_CLASS,
+            OVERLAY_TITLE,
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )
+    }
+    .map_err(|err| format!("CreateWindowExW(GogoIslandOverlay) failed: {err}"))?;
+
+    Ok(hwnd)
+}
 /// QPC-measured software rasterization and Win32 presentation durations for a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderStepTiming {
@@ -302,29 +336,7 @@ impl OverlayHost {
             }
         };
 
-        let hmodule: HMODULE = unsafe { GetModuleHandleW(None) }
-            .map_err(|err| format!("GetModuleHandleW failed: {err}"))?;
-        let hinstance = HINSTANCE(hmodule.0);
-
-        let ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-        let hwnd = unsafe {
-            CreateWindowExW(
-                ex_style,
-                OVERLAY_CLASS,
-                OVERLAY_TITLE,
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                None,
-                None,
-                Some(hinstance),
-                None,
-            )
-        }
-        .map_err(|err| format!("CreateWindowExW(GogoIslandOverlay) failed: {err}"))?;
-
+        let hwnd = create_overlay_window(false)?;
         let mut host = Self {
             hwnd,
             component,

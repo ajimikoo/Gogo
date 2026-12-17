@@ -54,6 +54,7 @@ pub fn snapshot_with_target(
         .collect();
 
     let mut ui = UiState {
+        reduced_motion: s.effective_reduced_motion(),
         layout,
         high_contrast: s.high_contrast,
         pinned: s.panel_pinned,

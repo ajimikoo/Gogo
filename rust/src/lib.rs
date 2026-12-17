@@ -6,3 +6,5 @@ pub mod services;
 pub mod shell;
 pub mod ui;
 pub mod widgets;
+
+mod render;

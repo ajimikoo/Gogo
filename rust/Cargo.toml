@@ -15,8 +15,20 @@ name = "gogoisland"
 path = "src/lib.rs"
 
 [dependencies]
+windows-numerics = "0.101"
 slint = { version = "1.19", default-features = false, features = ["std", "renderer-software", "compat-1-2"] }
 windows = { version = "0.101", features = [
+    "System",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Graphics_DirectX_Direct3D11", "Graphics_Capture","Win32_System_WinRT_Graphics_Capture","Win32_System_WinRT_Direct3D11",
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",

@@ -1241,6 +1241,7 @@ dependencies = [
  "slint",
  "slint-build",
  "windows 0.101.0",
+ "windows-numerics 0.101.0",
 ]
 
 [[package]]

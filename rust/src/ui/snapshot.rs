@@ -3,17 +3,13 @@
 use std::fs;
 use std::path::Path;
 
+use crate::render::Backend;
 use crate::shell::geometry::OverlayGeometry;
-use crate::ui::overlay::OverlayHost;
 
 /// Write the currently rendered `OverlayHost` DIBSection buffer to `path` as an
 /// RGB PNG composited over `#FFFFFF` and cropped tightly around `geom.local_body`
 /// with symmetric margin matching the C++ `save_screen_rect_png` light-backdrop shots.
-pub fn save_overlay_png(
-    host: &OverlayHost,
-    geom: &OverlayGeometry,
-    path: &Path,
-) -> Result<(), String> {
+pub fn save_overlay_png(host: &Backend, geom: &OverlayGeometry, path: &Path) -> Result<(), String> {
     let (buf_w, buf_h, bgra) = host.copy_bgra_pixels();
     if buf_w <= 0 || buf_h <= 0 || bgra.len() < (buf_w as usize) * (buf_h as usize) * 4 {
         return Err("overlay DIBSection surface is empty".into());

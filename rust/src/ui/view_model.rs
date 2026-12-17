@@ -382,6 +382,7 @@ pub mod visual_state {
 /// canvas (`canvas_w` x `canvas_h`), matching `core::layout::OverlayGeometry`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
+    pub reduced_motion: bool,
     pub layout: UiLayout,
     pub focus: crate::core::layout::RectDip,
     pub high_contrast: bool,
@@ -469,6 +470,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            reduced_motion: false,
             layout: UiLayout::default(),
             visible: false,
             focus: Default::default(),

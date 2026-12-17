@@ -181,6 +181,7 @@ impl App {
             return;
         }
         metrics::record_scheduler_wakeup();
+        self.batching = true;
         for task in due {
             metrics::record_scheduler_task_executed();
             match task.key {
@@ -220,6 +221,10 @@ impl App {
                     }
                 }
             }
+        }
+        self.batching = false;
+        if std::mem::take(&mut self.redraw) {
+            self.draw();
         }
         self.schedule();
         self.rearm_scheduler(true);
