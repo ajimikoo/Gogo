@@ -76,7 +76,7 @@ pub struct Host {
     layers: Vec<Layer>,
     covers: Vec<(u64, CompositionSurfaceBrush)>,
     content: ContainerVisual,
-    _shell: SpriteVisual,
+    shell: SpriteVisual,
     bounds: CompositionPropertySet,
     animating: bool,
     device: Device,
@@ -127,7 +127,8 @@ impl Host {
             G: 3,
             B: 5,
         })?)?;
-        let bounds = animation::bind_shell(&c, &shell)?;
+        let bounds = c.CreatePropertySet()?;
+        bounds.InsertVector4(&HSTRING::from("Body"), windows_numerics::Vector4::default())?;
         let content = c.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&shell)?;
         root.Children()?.InsertAtTop(&content)?;
@@ -136,7 +137,7 @@ impl Host {
             layers: vec![],
             covers: vec![],
             content,
-            _shell: shell,
+            shell,
             bounds,
             animating: false,
             device,
@@ -166,6 +167,8 @@ impl Host {
             x: (w * dpi).round(),
             y: (h * dpi).round(),
         };
+        // Keep the fill under the entire HWND clip even when DWM trails a reversal.
+        self.shell.SetSize(size).map_err(|e| e.to_string())?;
         self.finish_motion();
         // SAFETY: preserve activation and position of the owned popup.
         unsafe {

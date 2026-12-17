@@ -12,19 +12,6 @@ pub(super) fn body(canvas: f32, w: f32, h: f32, gap: f32, shoulder: f32, dpi: f3
         w: h * dpi + 2.,
     }
 }
-pub(super) fn bind_shell(c: &Compositor, shell: &SpriteVisual) -> Result<CompositionPropertySet> {
-    let bounds = c.CreatePropertySet()?;
-    bounds.InsertVector4(&HSTRING::from("Body"), Vector4::default())?;
-    for (property, formula) in [
-        ("Size", "Vector2(m.Body.Z, m.Body.W)"),
-        ("Offset", "Vector3(m.Body.X, m.Body.Y, 0.0)"),
-    ] {
-        let expression = c.CreateExpressionAnimationWithExpression(&HSTRING::from(formula))?;
-        expression.SetReferenceParameter(&HSTRING::from("m"), &bounds)?;
-        shell.StartAnimation(&HSTRING::from(property), &expression)?;
-    }
-    Ok(bounds)
-}
 pub(super) fn bind_reveal(
     c: &Compositor,
     bounds: &CompositionPropertySet,
