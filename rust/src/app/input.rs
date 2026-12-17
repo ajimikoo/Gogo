@@ -258,12 +258,18 @@ impl App {
             WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
                 match (id, w.0 as u32) {
                     (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => {
-                        self.dispatch(SessionLockChanged(true))
+                        self.frame_clock.suspend();
+                        self.dispatch(SessionLockChanged(true));
                     }
-                    (WM_POWERBROADCAST, PBT_APMSUSPEND) => self.dispatch(ScreenOffChanged(true)),
+                    (WM_POWERBROADCAST, PBT_APMSUSPEND) => {
+                        self.frame_clock.suspend();
+                        self.dispatch(ScreenOffChanged(true));
+                    }
                     (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND)
                     | (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => {
                         self.suppress_until = now() + 1200;
+                        self.frame_clock
+                            .on_resume(&self.monitor.device_name, self.monitor.dpi_scale);
                         self.dispatch(if id == WM_POWERBROADCAST {
                             ScreenOffChanged(false)
                         } else {

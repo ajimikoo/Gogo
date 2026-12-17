@@ -10,6 +10,7 @@ use crate::{
         single_instance::*, tray::*, win_util::*,
     },
     runtime::{
+        frame_clock::FrameClock,
         metrics,
         registry::PRODUCTION_WIDGETS,
         scheduler::{DeadlineScheduler, NativeTimerAction, NativeTimerState},
@@ -99,6 +100,7 @@ struct App {
     suppress_until: u64,
     summon: u32,
     collapsing: bool,
+    frame_clock: FrameClock,
     scheduler: DeadlineScheduler<TaskKey>,
     native_timer: NativeTimerState,
     native_timer_enabled: bool,
@@ -243,6 +245,7 @@ pub fn run() -> Result<(), String> {
         media: GsmtcBridge::new(|| post(MEDIA)),
         lyrics: LyricsBridge::new(|| post(LYRICS)),
     });
+    let frame_clock = FrameClock::from_monitor(&monitor.device_name, monitor.dpi_scale);
     let mut app = App {
         hwnd,
         sm: StateMachine::new(s),
@@ -260,6 +263,7 @@ pub fn run() -> Result<(), String> {
         suppress_until: now() + 1500,
         summon: registered_summon_message(),
         collapsing: false,
+        frame_clock,
         scheduler: DeadlineScheduler::default(),
         native_timer: NativeTimerState::new(),
         native_timer_enabled: !headless || idle_timer_test_secs.is_some(),
@@ -371,6 +375,8 @@ impl App {
     }
     fn position(&mut self) -> Result<(), String> {
         self.monitor = resolve_monitor(&self.sm.state().config.monitor_device);
+        self.frame_clock
+            .refresh_from_display(&self.monitor.device_name, self.monitor.dpi_scale);
         let g = self.geometry();
         self.overlay
             .set_canvas(g.surface_dip.width, g.surface_dip.height, g.dpi_scale)?;
@@ -404,7 +410,8 @@ impl App {
         } else if self.services.is_some() && !self.overlay.is_shown() {
             self.overlay.show_overlay();
         }
-        self.arm_shell(ShellTaskId::Frame, moving.then_some(t + 10));
+        let next_frame = self.frame_clock.on_frame_rendered(t, moving);
+        self.arm_shell(ShellTaskId::Frame, next_frame);
         ok
     }
     fn arm_shell(&mut self, id: ShellTaskId, at: Option<u64>) {
@@ -441,7 +448,7 @@ impl App {
         match self.native_timer.plan_sync(deadline, fired_now) {
             NativeTimerAction::Noop => {}
             NativeTimerAction::Arm(at) => {
-                let delay_ms = at.saturating_sub(now()).clamp(10, 0x7fff_ffff) as u32;
+                let delay_ms = at.saturating_sub(now()).clamp(1, 0x7fff_ffff) as u32;
                 let ok = unsafe { SetTimer(Some(self.hwnd), SCHEDULER_TIMER, delay_ms, None) != 0 };
                 if ok {
                     self.native_timer.on_arm_succeeded(at);
