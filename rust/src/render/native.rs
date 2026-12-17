@@ -9,9 +9,7 @@ use windows::{
     System::DispatcherQueueController,
     Win32::{
         Foundation::*,
-        Graphics::{
-            Direct2D::*, Direct3D::*, Direct3D11::*, DirectWrite::*, Dxgi::IDXGIDevice, Gdi::*,
-        },
+        Graphics::{Direct2D::*, Direct3D::*, Direct3D11::*, DirectWrite::*, Dxgi::IDXGIDevice},
         System::WinRT::{Composition::*, *},
         UI::WindowsAndMessaging::*,
     },
@@ -20,7 +18,9 @@ use windows::{
 mod animation;
 pub(crate) mod capture;
 mod paint;
+mod shell_geom;
 use paint::Layer;
+use shell_geom::ShellContourPx;
 use windows_numerics::{Vector2, Vector3};
 struct Apartment;
 impl Drop for Apartment {
@@ -41,6 +41,7 @@ impl Drop for Window {
 struct Device {
     graphics: CompositionGraphicsDevice,
     d3d: ID3D11Device,
+    d2d_factory: ID2D1Factory1,
     write: IDWriteFactory,
 }
 impl Device {
@@ -62,11 +63,13 @@ impl Device {
             let d3d = d.ok_or_else(windows::core::Error::from_thread)?;
             let dx: IDXGIDevice = d3d.cast()?;
             let d2 = D2D1CreateDevice(&dx, None)?;
+            let d2d_factory: ID2D1Factory1 = d2.GetFactory()?.cast()?;
             let graphics = c.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&d2)?;
             let write = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             Ok(Self {
                 graphics,
                 d3d,
+                d2d_factory,
                 write,
             })
         }
@@ -76,7 +79,11 @@ pub struct Host {
     layers: Vec<Layer>,
     covers: Vec<(u64, CompositionSurfaceBrush)>,
     content: ContainerVisual,
+    content_clip: InsetClip,
     shell: SpriteVisual,
+    shell_surface: Option<CompositionDrawingSurface>,
+    shell_surface_size: (i32, i32),
+    last_shell_contour: Option<ShellContourPx>,
     bounds: CompositionPropertySet,
     animating: bool,
     device: Device,
@@ -86,12 +93,14 @@ pub struct Host {
     queue: DispatcherQueueController,
     _apt: Apartment,
     dpi: f32,
+    canvas_px: (i32, i32),
     shown: bool,
     state: Option<UiState>,
     dirty: bool,
     geometry_dirty: bool,
     mode: Option<(i32, i32, bool, bool)>,
     region: Option<[i32; 6]>,
+    region_points: Vec<POINT>,
 }
 impl Host {
     pub fn new() -> std::result::Result<Self, String> {
@@ -121,15 +130,11 @@ impl Host {
         let device = Device::new(&c)?;
         let root = c.CreateContainerVisual()?;
         let shell = c.CreateSpriteVisual()?;
-        shell.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color {
-            A: 255,
-            R: 3,
-            G: 3,
-            B: 5,
-        })?)?;
         let bounds = c.CreatePropertySet()?;
         bounds.InsertVector4(&HSTRING::from("Body"), windows_numerics::Vector4::default())?;
         let content = c.CreateContainerVisual()?;
+        let content_clip = c.CreateInsetClip()?;
+        content.SetClip(&content_clip)?;
         root.Children()?.InsertAtTop(&shell)?;
         root.Children()?.InsertAtTop(&content)?;
         target.SetRoot(&root)?;
@@ -137,7 +142,11 @@ impl Host {
             layers: vec![],
             covers: vec![],
             content,
+            content_clip,
             shell,
+            shell_surface: None,
+            shell_surface_size: (0, 0),
+            last_shell_contour: None,
             bounds,
             animating: false,
             device,
@@ -147,12 +156,14 @@ impl Host {
             queue,
             _apt: apt,
             dpi: 1.,
+            canvas_px: (0, 0),
             shown: false,
             state: None,
             dirty: true,
             geometry_dirty: true,
             mode: None,
             region: None,
+            region_points: Vec::new(),
         })
     }
     pub fn hwnd(&self) -> HWND {
@@ -161,14 +172,22 @@ impl Host {
     pub fn set_canvas(&mut self, w: f32, h: f32, dpi: f32) -> std::result::Result<(), String> {
         self.dpi = dpi;
         self.region = None;
+        self.last_shell_contour = None;
         self.dirty = true;
         self.geometry_dirty = true;
+        let px_w = (w * dpi).round().max(1.0) as i32;
+        let px_h = (h * dpi).round().max(1.0) as i32;
+        self.canvas_px = (px_w, px_h);
         let size = Vector2 {
-            x: (w * dpi).round(),
-            y: (h * dpi).round(),
+            x: px_w as f32,
+            y: px_h as f32,
         };
-        // Keep the fill under the entire HWND clip even when DWM trails a reversal.
         self.shell.SetSize(size).map_err(|e| e.to_string())?;
+        self.content.SetSize(size).map_err(|e| e.to_string())?;
+        if self.shell_surface_size != self.canvas_px {
+            self.shell_surface = None;
+            self.shell_surface_size = (0, 0);
+        }
         self.finish_motion();
         // SAFETY: preserve activation and position of the owned popup.
         unsafe {
@@ -177,8 +196,8 @@ impl Host {
                 Some(HWND_TOPMOST),
                 0,
                 0,
-                size.x as _,
-                size.y as _,
+                px_w,
+                px_h,
                 SWP_NOMOVE | SWP_NOACTIVATE,
             )
         }
@@ -234,32 +253,104 @@ impl Host {
             self.geometry_dirty = true;
         }
     }
-    fn update(&mut self) -> Result<bool> {
-        let Some(u) = self.state.as_ref() else {
-            return Ok(false);
+    fn ensure_shell_surface(&mut self) -> Result<()> {
+        let (cw, ch) = self.canvas_px;
+        if cw <= 0 || ch <= 0 {
+            return Ok(());
+        }
+        if self.shell_surface.is_some() && self.shell_surface_size == (cw, ch) {
+            return Ok(());
+        }
+        let surface = self.device.graphics.CreateDrawingSurface(
+            windows::Foundation::Size {
+                Width: cw as f32,
+                Height: ch as f32,
+            },
+            windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            windows::Graphics::DirectX::DirectXAlphaMode::Premultiplied,
+        )?;
+        let brush = self.c.CreateSurfaceBrushWithSurface(&surface)?;
+        self.shell.SetBrush(&brush)?;
+        self.shell_surface = Some(surface);
+        self.shell_surface_size = (cw, ch);
+        Ok(())
+    }
+    fn paint_shell_contour(&mut self, contour: ShellContourPx) -> Result<()> {
+        self.ensure_shell_surface()?;
+        let Some(surface) = self.shell_surface.as_ref() else {
+            return Ok(());
         };
-        let key = [
-            u.body_x,
-            u.body_y,
-            u.body_w,
-            u.body_h,
-            u.corner_radius,
-            if u.shape == 0 { u.shoulder } else { -1. },
-        ]
-        .map(|n| (n * self.dpi).round() as i32);
-        let mut changed = self.region != Some(key);
-        if changed {
-            set_region(self.hwnd(), key)?;
-            // Keep shell and content at the shared live origin. Use a one-pixel
-            // overlap around the region to absorb separate edge rounding.
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        let mut p = POINT::default();
+        // SAFETY: one outstanding draw per device, always ended even on paint errors.
+        let dc: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut p)? };
+        let res = shell_geom::paint_shell(&dc, &self.device.d2d_factory, p, contour);
+        drop(dc);
+        // SAFETY: pairs the successful BeginDraw above.
+        unsafe {
+            interop.EndDraw()?;
+        }
+        res
+    }
+    fn update(&mut self) -> Result<bool> {
+        let (contour, body_vec4, mode, reduced_motion) = {
+            let Some(u) = self.state.as_ref() else {
+                return Ok(false);
+            };
+            (
+                ShellContourPx::from_dip(
+                    u.body_x,
+                    u.body_y,
+                    u.body_w,
+                    u.body_h,
+                    u.corner_radius,
+                    u.shoulder,
+                    u.shape == 0,
+                    u.high_contrast,
+                    self.dpi,
+                ),
+                animation::body(
+                    u.canvas_w, u.body_w, u.body_h, u.top_gap, u.shoulder, self.dpi,
+                ),
+                (
+                    u.visual_state,
+                    u.active_tab,
+                    u.mode_grid_open,
+                    u.lyrics_panel_open,
+                ),
+                u.reduced_motion,
+            )
+        };
+        let key = contour.region_key();
+        let mut changed = false;
+
+        // 1. Update GPU-antialiased D2D shell contour whenever fractional geometry changes.
+        let shell_changed = self
+            .last_shell_contour
+            .is_none_or(|prev| !prev.approx_eq(contour));
+        if shell_changed {
+            self.paint_shell_contour(contour)?;
+            self.last_shell_contour = Some(contour);
+            changed = true;
+            // Clip content container to the live visual body so sprites never bleed into the AA margin.
+            let (cw, ch) = (self.canvas_px.0 as f32, self.canvas_px.1 as f32);
+            self.content_clip.SetLeftInset(contour.x.max(0.0))?;
+            self.content_clip
+                .SetRightInset((cw - (contour.x + contour.w)).max(0.0))?;
+            self.content_clip.SetTopInset(0.0)?;
+            self.content_clip
+                .SetBottomInset((ch - (contour.y + contour.h)).max(0.0))?;
+        }
+
+        // 2. Update cross-process Win32 input routing region only when quantized integer contour changes.
+        let region_changed = self.region != Some(key);
+        if region_changed {
+            shell_geom::apply_input_region(self.hwnd(), &mut self.region_points, key)?;
+            changed = true;
             let y = key[1];
             if !self.animating {
-                self.bounds.InsertVector4(
-                    &HSTRING::from("Body"),
-                    animation::body(
-                        u.canvas_w, u.body_w, u.body_h, u.top_gap, u.shoulder, self.dpi,
-                    ),
-                )?;
+                self.bounds
+                    .InsertVector4(&HSTRING::from("Body"), body_vec4)?;
             }
             if self.region.is_none_or(|previous| previous[1] != y) {
                 self.content.SetOffset(Vector3 {
@@ -271,12 +362,6 @@ impl Host {
             self.region = Some(key);
         }
         if self.dirty {
-            let mode = (
-                u.visual_state,
-                u.active_tab,
-                u.mode_grid_open,
-                u.lyrics_panel_open,
-            );
             if self.mode != Some(mode) {
                 changed = true;
                 let opacity = HSTRING::from("Opacity");
@@ -288,7 +373,7 @@ impl Host {
                     z: 0.,
                 })?;
                 self.content.SetOpacity(1.)?;
-                if self.mode.is_some() && !u.reduced_motion {
+                if self.mode.is_some() && !reduced_motion {
                     let fade = self.c.CreateScalarKeyFrameAnimation()?;
                     fade.InsertKeyFrame(0., 0.15)?;
 
@@ -314,7 +399,8 @@ impl Host {
                 }
                 self.mode = Some(mode);
             }
-            changed |= self.sync_layers(u.clone())?;
+            let u_clone = self.state.as_ref().unwrap().clone();
+            changed |= self.sync_layers(u_clone)?;
         }
         self.geometry_dirty = false;
         Ok(changed)
@@ -324,6 +410,9 @@ impl Host {
         self.content.Children()?.RemoveAll()?;
         self.layers.clear();
         self.covers.clear();
+        self.shell_surface = None;
+        self.shell_surface_size = (0, 0);
+        self.last_shell_contour = None;
         self.dirty = true;
         self.region = None;
         self.update()
@@ -389,48 +478,6 @@ impl Drop for Host {
         let _ = self.c.Close();
         let _shutdown = self.queue.ShutdownQueueAsync();
     }
-}
-fn set_region(hwnd: HWND, [x, y, w, h, r, s]: [i32; 6]) -> Result<()> {
-    let mut points = Vec::with_capacity(4 * h.max(0) as usize);
-    for side in [false, true] {
-        for i in 0..h {
-            let row = if side { h - i - 1 } else { i };
-            let t = row as f32 + 0.5;
-            let arc = |rad: i32, d: f32| rad as f32 - ((rad * rad) as f32 - d * d).max(0.).sqrt();
-            let inset = if t > (h - r) as f32 {
-                arc(r, t - (h - r) as f32)
-            } else if s < 0 && t < r as f32 {
-                arc(r, r as f32 - t)
-            } else if t < s as f32 {
-                -arc(s, s as f32 - t)
-            } else {
-                0.
-            };
-            let px = if side {
-                x + w - inset.round() as i32
-            } else {
-                x + inset.round() as i32
-            };
-            for offset in [side as i32, (!side) as i32] {
-                points.push(POINT {
-                    x: px,
-                    y: y + row + offset,
-                });
-            }
-        }
-    }
-    // SAFETY: GDI copies polygon points and takes ownership only on success.
-    unsafe {
-        let region = CreatePolygonRgn(&points, WINDING);
-        if region.is_invalid() {
-            return Err(windows::core::Error::from_thread());
-        }
-        if SetWindowRgn(hwnd, Some(region), true) == 0 {
-            let _ = DeleteObject(region.into());
-            return Err(windows::core::Error::from_thread());
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
