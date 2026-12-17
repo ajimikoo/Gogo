@@ -1,3 +1,5 @@
+> R03 update. The controller now supplies UiState and UiLayout to render::Backend. See [the current architecture](RENDERER_BACKENDS.md). The following R02 history is superseded.
+
 # GogoIsland Rust Architecture (Sprint R02)
 
 ## 1. Architectural Overview & Dependency Boundaries

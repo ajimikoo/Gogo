@@ -1,0 +1,7 @@
+# Native renderer
+
+The nonactivating topmost tool popup uses NOREDIRECTIONBITMAP. [Desktop interop](https://learn.microsoft.com/en-us/windows/uwp/composition/using-the-visual-layer-with-wpf) connects the dispatcher and compositor to a DesktopWindowTarget. Its root contains a solid shell and a content container with retained sprite surfaces. Text uses grayscale Segoe UI, character trimming and DirectWrite. Artwork uses a four-entry brush cache, square center crop and premultiplied BGRA. Icons use D2D strokes. Layout, labels and actions come from the same controller as Slint.
+
+The shared analytical spring produces Vector4 keyframes at 8 ms intervals. [Expressions](https://learn.microsoft.com/en-us/windows/uwp/composition/relation-animations) drive sprite reveal. The content container also fades and translates for 165 ms. Reduced motion snaps. No asynchronous completion writes a previous target.
+
+Windows clips the solid fill and routes input using a polygon region updated from the analytical contour at physical pixel resolution. Each row evaluates the circular bottom inset and concave shoulder or capsule top inset. An independently animated fill exposed rectangular edges on reversal, so the fill now covers the stable canvas. The CPU still updates the outline during motion. Hard pixel edges and possible content timing skew under load remain. Geometry-only updates avoid drawing surfaces. DIP metrics remain in core/layout.rs. Independent artwork flight, animated waveform and full button feedback are incomplete.

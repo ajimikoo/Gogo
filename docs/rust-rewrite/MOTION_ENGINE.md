@@ -1,3 +1,5 @@
+> R03 update. Native uses one sampled analytical trajectory, keyframe replacement and expression reveal. See [motion ownership](NATIVE_RENDERER.md). The following R02 history is superseded.
+
 # GogoIsland Motion Engine (Sprint R02)
 
 ## 1. Design Philosophy

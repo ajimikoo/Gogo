@@ -1,3 +1,5 @@
+> R03 update. The R02 review counted 118 zero-submit transitions including 29/30 in each lyrics direction. Frame-zero latency is withdrawn. The 8,610 samples measure synthetic CPU work only. No per-window display evidence was obtained. See [corrected results](SPRINT_R03_REPORT.md). The following R02 history is superseded.
+
 # GogoIsland Rust Performance Report (Sprint R02)
 
 Measured on Windows 11 x64 (`Microsoft Windows NT 10.0.26300.0`), `AMD Ryzen 5 7430U with Radeon Graphics` (`12` logical cores), primary display `\\.\DISPLAY2 1920x1080` at **`99.998 Hz`** (`period_ms = 10.0002 ms`, `dpi_scale = 1.00`, `DwmGetCompositionTimingInfo` active). Release profile: `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `strip = true`.
@@ -34,8 +36,8 @@ Both builds were measured on the same machine and active `99.998 Hz` (`10.0002 m
 | CPU frame time `max` | `3.254 ms` | `6.536 ms` | Single OS preemption spike (still `< 10 ms`) | — |
 | Raster time `P50` / `P95` / `P99` | `0.563` / `1.245` / `1.400 ms` | **`0.461`** / **`1.013`** / **`1.261 ms`** | `-18.1%` / `-18.6%` / `-9.9%` | — |
 | Present (`UpdateLayeredWindow`) `P50` / `P95` / `P99` | `0.089` / `0.157` / `0.207 ms` | **`0.081`** / **`0.158`** / **`0.221 ms`** | Flat (`~0.08–0.16 ms`) | — |
-| Input-to-first-submit `P50` / `P95` / `P99` | `0.389` / `1.348` / `1.559 ms` | **`0.328`** / **`1.164`** / **`1.448 ms`** | `-15.7%` / `-13.6%` / `-7.1%` | — |
-| Missed frames (`> 10.0 ms`) | `0` (`0.00%`) | **`0` (`0.00%`)** | Pass | `< 1%` |
+| Invalid frame-zero estimate `P50` / `P95` / `P99` | `0.389` / `1.348` / `1.559 ms` | **`0.328`** / **`1.164`** / **`1.448 ms`** | `-15.7%` / `-13.6%` / `-7.1%` | — |
+| CPU overruns (`> 10.0 ms`) | `0` (`0.00%`) | **`0` (`0.00%`)** | Pass | `< 1%` |
 | Long frames (`> 15.0 ms`) | `0` (`0.00%`) | **`0` (`0.00%`)** | Pass | `0%` |
 
 ### Per-Scenario R02 Highlights (`build/audit-r02/optimized-slint/motion-benchmark/summary.txt`)
@@ -71,6 +73,6 @@ Both builds were measured on the same machine and active `99.998 Hz` (`10.0002 m
 
 ## 4. Honest Measurement Boundaries
 
-- **CPU submit latency vs. visible display latency**: `overall_input_to_first_submit_ms` (`P50 = 0.328 ms`, `P95 = 1.164 ms`) measures time from input dispatch until `UpdateLayeredWindow` returns to the UI thread. Actual photon-on-glass latency adds DWM composition latency (typically 1–2 display refresh periods, i.e., `~10–20 ms` at `99.998 Hz`), which software instrumentation cannot measure without an external optical photodiode.
+- R02 frame-zero latency estimates are withdrawn.
 - **Display refresh rate**: Physical measurements were taken on a `99.998 Hz` panel (`10.0002 ms` period). Projections for `144 Hz` (`6.94 ms` period, where `1.175 ms` P95 is `16.9%` of budget) are arithmetic budget ratios, not physical 144 Hz panel captures.
 - **Win32 `SetTimer` pacing**: `FrameClock` aligns logical frame deadlines to the queried display refresh period, while Win32 `SetTimer` wakeups remain subject to OS timer coalescing (~1–15.6 ms depending on system timer resolution). GogoIsland intentionally avoids permanent `timeBeginPeriod(1)`, busy-waiting, `Sleep(1)`, and UI-thread `DwmFlush` to protect student laptop battery life.

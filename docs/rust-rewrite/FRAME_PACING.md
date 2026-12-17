@@ -1,3 +1,5 @@
+> R03 update. Production waits for messages and a high-resolution one-shot timer. FrameClock supplies absolute millisecond deadlines to DeadlineScheduler. Due tasks batch one draw. No deadline means message-only waiting. [SetTimer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-settimer) has a 10 ms floor in fallback mode. After three failed cancellations the app logs and attempts to replace the stale timer with the maximum period. High refresh hardware remains untested. The following R02 history is superseded.
+
 # GogoIsland Frame Pacing & Display Timing (Sprint R02)
 
 ## 1. Architectural Separation: `FrameClock` vs. `DeadlineScheduler`
@@ -31,6 +33,6 @@ Prior to Sprint R02, animation frames shared the same generic deadline queue (`D
 
 ## 4. Honest Boundary: Win32 `SetTimer` vs. Vsync & Display Latency
 
-- `FrameClock` aligns logical frame deadlines to the queried DWM refresh period (`10.0002 ms` at `99.998 Hz`), which eliminates fixed-60-Hz quantization and keeps CPU submit work tightly bounded (`P50 = 0.548 ms`, `P95 = 1.175 ms`, `0` missed frames).
+- `FrameClock` aligns logical frame deadlines to the queried DWM refresh period (`10.0002 ms` at `99.998 Hz`), which eliminates fixed-60-Hz quantization and keeps CPU submit work tightly bounded (`P50 = 0.548 ms`, `P95 = 1.175 ms`, `0` CPU overruns).
 - However, Win32 `SetTimer` wakeups are still governed by Windows' system timer resolution and OS timer coalescing (not a hardware vsync interrupt or `IDXGIOutput::WaitForVBlank`).
-- Similarly, `input_to_first_submit_ms` (`P50 = 0.328 ms`, `P95 = 1.164 ms`) measures CPU-side input-to-`UpdateLayeredWindow` submission latency; visible photon-on-glass latency adds DWM composition latency (~1–2 refresh periods).
+- R02 frame-zero latency estimates are withdrawn.

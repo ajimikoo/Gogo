@@ -1,3 +1,5 @@
+> R03 update. The R02 review counted 118 zero-submit transitions including 29/30 in each lyrics direction. Frame-zero latency is withdrawn. The 8,610 samples measure synthetic CPU work only. No per-window display evidence was obtained. See [corrected results](SPRINT_R03_REPORT.md). The following R02 history is superseded.
+
 # GogoIsland — Sprint R02 Final Audit Report
 
 **Branch:** `feat/rust-rewrite`  
@@ -12,7 +14,7 @@
 
 Sprint R02 hardened runtime scheduling, introduced refresh-aware frame pacing (`FrameClock`), refined Apple-like continuous spring retargeting, added zero-allocation fast-path morph rendering (`93.4%` of animated frames), and answered all three core engineering questions with release-build benchmark evidence:
 
-1. **Slint Software Renderer sufficiency**: **Yes.** `P95` CPU frame time dropped `-17.1%` to **`1.175 ms`** (`11.75%` of 100 Hz budget), `P99` is **`1.451 ms`**, missed frames are **`0.00%`** (`0 / 8,610`), Private Working Set is **`2.74 MiB`**, and 60 s live idle CPU dropped **6.3×** from `0.0273%` to **`0.0043%`**.
+1. **Slint Software Renderer sufficiency**: **Yes.** `P95` CPU frame time dropped `-17.1%` to **`1.175 ms`** (`11.75%` of 100 Hz budget), `P99` is **`1.451 ms`**, CPU overruns are **`0.00%`** (`0 / 8,610`), Private Working Set is **`2.74 MiB`**, and 60 s live idle CPU dropped **6.3×** from `0.0273%` to **`0.0043%`**.
 2. **Renderer-independent frame pacing**: **Yes.** Separating `FrameClock` from `DeadlineScheduler<TaskKey>` with DWM refresh-rate discovery, request coalescing, backlog skipping, and idle suspension improved responsiveness and slashed idle wakeups without changing the renderer.
 3. **`Windows.UI.Composition` justification**: **No.** Measured CPU (`1.175 ms` P95) and memory (`2.74 MiB` Private WS) leave 4×–9× headroom against budgets; adding D3D11/DXGI GPU overhead on 4–8 GB student laptops is unjustified.
 

@@ -1,3 +1,5 @@
+> R03 update. Inspect build/audit-r03/screenshots for 13 pairs and each backend’s intermediate folder for 11 motion samples. Native uses window capture, Slint uses its DIB. Early reveals can clip edge items. Device and Focus backgrounds, typography, grid, badge and icon strokes differ. Historical C++ images use different DPI. The following R02 history is superseded.
+
 # GogoIsland Rust Visual Parity Report (Sprint R02)
 
 ## 1. Sprint R02 Visual Verification
