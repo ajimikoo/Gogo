@@ -286,7 +286,8 @@ pub(super) fn paint_shell(
     }
 }
 
-/// Evaluates symmetric horizontal inset at row `row` (0..h) for the HWND input region.
+/// Evaluates symmetric horizontal inset for the HWND input region, omitting
+/// redundant collinear vertical-edge rows while preserving exact arc contours.
 /// Uses a 1-pixel outward AA guard margin (`aa_pad = 1`) so `SetWindowRgn` never
 /// hard-clips the antialiased outer pixels rendered by Direct2D.
 pub(super) fn fill_input_region_points(points: &mut Vec<POINT>, [x, y, w, h, r, s]: [i32; 6]) {
@@ -296,34 +297,50 @@ pub(super) fn fill_input_region_points(points: &mut Vec<POINT>, [x, y, w, h, r, 
     }
     let aa_pad = 1;
     let total_h = h + aa_pad;
-    let needed = 4 * total_h as usize;
-    if points.capacity() < needed {
-        points.reserve(needed - points.capacity());
-    }
+    let row_inset = |row: i32| -> i32 {
+        let clamped_row = row.min(h - 1);
+        let t = clamped_row as f32 + 0.5;
+        let arc = |rad: i32, d: f32| {
+            let rf = rad as f32;
+            rf - (rf * rf - d * d).max(0.0).sqrt()
+        };
+        let inset = if t > (h - r) as f32 {
+            arc(r, t - (h - r) as f32)
+        } else if s < 0 && t < r as f32 {
+            arc(r, r as f32 - t)
+        } else if s > 0 && t < s as f32 {
+            -arc(s, s as f32 - t)
+        } else {
+            0.0
+        };
+        inset.round() as i32
+    };
+
     for side in [false, true] {
+        let mut prev_px: Option<i32> = None;
         for i in 0..total_h {
             let row = if side { total_h - i - 1 } else { i };
-            let clamped_row = row.min(h - 1);
-            let t = clamped_row as f32 + 0.5;
-            let arc = |rad: i32, d: f32| {
-                let rf = rad as f32;
-                rf - (rf * rf - d * d).max(0.0).sqrt()
-            };
-            let inset = if t > (h - r) as f32 {
-                arc(r, t - (h - r) as f32)
-            } else if s < 0 && t < r as f32 {
-                arc(r, r as f32 - t)
-            } else if s > 0 && t < s as f32 {
-                -arc(s, s as f32 - t)
-            } else {
-                0.0
-            };
-            let inset_px = inset.round() as i32;
+            let inset_px = row_inset(row);
             let px = if side {
                 x + w - inset_px + aa_pad
             } else {
                 x + inset_px - aa_pad
             };
+            let next_same = i + 1 < total_h && {
+                let next_row = if side { total_h - (i + 1) - 1 } else { i + 1 };
+                let next_inset = row_inset(next_row);
+                let next_px = if side {
+                    x + w - next_inset + aa_pad
+                } else {
+                    x + next_inset - aa_pad
+                };
+                next_px == px
+            };
+            // Skip interior rows of a straight vertical run (identical x before and after).
+            if prev_px == Some(px) && next_same {
+                continue;
+            }
+            prev_px = Some(px);
             for offset in [side as i32, (!side) as i32] {
                 points.push(POINT {
                     x: px,
@@ -339,17 +356,27 @@ pub(super) fn apply_input_region(
     points: &mut Vec<POINT>,
     key: [i32; 6],
 ) -> Result<()> {
-    fill_input_region_points(points, key);
-    if points.is_empty() {
+    let [x, y, w, h, r, s] = key;
+    if w <= 0 || h <= 0 {
         return Ok(());
     }
-    // SAFETY: GDI copies polygon points and takes ownership only on SetWindowRgn success.
+    // SAFETY: GDI takes ownership of the region handle only on SetWindowRgn success.
+    // `bRedraw = false` because visual output is purely DirectComposition (WS_EX_NOREDIRECTIONBITMAP).
     unsafe {
-        let region = CreatePolygonRgn(points, WINDING);
+        let region = if s < 0 {
+            let d = (r * 2 + 2).max(2);
+            CreateRoundRectRgn(x - 1, y - 1, x + w + 2, y + h + 2, d, d)
+        } else {
+            fill_input_region_points(points, key);
+            if points.is_empty() {
+                return Ok(());
+            }
+            CreatePolygonRgn(points, WINDING)
+        };
         if region.is_invalid() {
             return Err(windows::core::Error::from_thread());
         }
-        if SetWindowRgn(hwnd, Some(region), true) == 0 {
+        if SetWindowRgn(hwnd, Some(region), false) == 0 {
             let _ = DeleteObject(region.into());
             return Err(windows::core::Error::from_thread());
         }
