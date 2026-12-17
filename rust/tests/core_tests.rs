@@ -8,11 +8,11 @@ use gogoisland::core::i18n::ui_strings;
 use gogoisland::core::layout::{
     compute_geometry, compute_geometry_ext, compute_geometry_for_state, dip_to_px_rect,
     hit_test_local_dip, max_surface_bounds_dip, point_in_rounded_rect, point_in_surface_contour,
-    HitZone, RectDip, StateMetricsDip, WorkAreaDip,
+    HitZone, RectDip, StateMetricsDip, WorkAreaDip, CAPSULE_TOP_GAP_DIP,
 };
 use gogoisland::core::lyrics::{
-    active_lyric_index, make_track_key, parse_lrc_text, project_position_ms,
-    project_position_sec, simulated_lyrics_for,
+    active_lyric_index, make_track_key, parse_lrc_text, project_position_ms, project_position_sec,
+    simulated_lyrics_for,
 };
 use gogoisland::core::model::*;
 use gogoisland::core::motion::{ShellMotionModel, SpringScalar};
@@ -35,7 +35,11 @@ fn real_track(session: &str, title: &str, artist: &str) -> MediaTrack {
         artist: artist.into(),
         duration_sec: 200,
         position_sec: 10,
-        accent: Rgb { r: 0x10, g: 0x80, b: 0xF0 },
+        accent: Rgb {
+            r: 0x10,
+            g: 0x80,
+            b: 0xF0,
+        },
         cover_seed: 7,
         playing: true,
         simulated: false,
@@ -87,8 +91,23 @@ fn idle_notch_metrics_and_surface_placement() {
     assert!((g.body_dip.x - (960.0 - 60.0)).abs() < 0.01);
     assert!((g.body_dip.y - 0.0).abs() < 0.01);
     assert!(g.body_px.width > 0);
-    assert_eq!(dip_to_px_rect(RectDip { x: 10.0, y: 10.0, width: 100.0, height: 50.0 }, 1.25),
-        gogoisland::core::layout::RectPx { x: 13, y: 13, width: 125, height: 62 });
+    assert_eq!(
+        dip_to_px_rect(
+            RectDip {
+                x: 10.0,
+                y: 10.0,
+                width: 100.0,
+                height: 50.0
+            },
+            1.25
+        ),
+        gogoisland::core::layout::RectPx {
+            x: 13,
+            y: 13,
+            width: 125,
+            height: 62
+        }
+    );
 }
 
 #[test]
@@ -182,8 +201,14 @@ fn max_surface_bounds_and_hidden_and_small_work_area() {
     let bounds = max_surface_bounds_dip(OverlayShape::Notch, PanelScale::Standard, wa());
     assert!(bounds.width >= 392.0 + 16.0 * 2.0);
     let lyrics = compute_geometry(
-        OverlayShape::Capsule, VisualState::Expanded, PanelScale::Standard, wa(),
-        1.0, true, PanelTab::Music, true,
+        OverlayShape::Capsule,
+        VisualState::Expanded,
+        PanelScale::Standard,
+        wa(),
+        1.0,
+        true,
+        PanelTab::Music,
+        true,
     );
     assert_eq!(lyrics.surface_dip, bounds);
     assert!(bounds.height >= lyrics.local_body.bottom() + 28.0);
@@ -201,7 +226,14 @@ fn max_surface_bounds_and_hidden_and_small_work_area() {
     );
     assert!(!hidden.visible);
 
-    let tiny = WorkAreaDip { x: 0.0, y: 0.0, width: 180.0, height: 120.0, monitor_x: 0.0, monitor_width: 180.0 };
+    let tiny = WorkAreaDip {
+        x: 0.0,
+        y: 0.0,
+        width: 180.0,
+        height: 120.0,
+        monitor_x: 0.0,
+        monitor_width: 180.0,
+    };
     let clamped = compute_geometry(
         OverlayShape::Notch,
         VisualState::Expanded,
@@ -218,7 +250,12 @@ fn max_surface_bounds_and_hidden_and_small_work_area() {
 
 #[test]
 fn contour_and_rounded_rect_geometry() {
-    let r = RectDip { x: 0.0, y: 0.0, width: 100.0, height: 40.0 };
+    let r = RectDip {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 40.0,
+    };
     assert!(point_in_rounded_rect(50.0, 20.0, r, 10.0));
     assert!(point_in_rounded_rect(20.0, 20.0, r, 10.0));
     assert!(!point_in_rounded_rect(0.5, 0.5, r, 10.0));
@@ -234,14 +271,21 @@ fn contour_and_rounded_rect_geometry() {
         PanelTab::Music,
         true,
     );
-    assert!(point_in_surface_contour(&notch, notch.local_body.center_x(), notch.local_body.center_y()));
+    assert!(point_in_surface_contour(
+        &notch,
+        notch.local_body.center_x(),
+        notch.local_body.center_y()
+    ));
     assert!(!point_in_surface_contour(&notch, -500.0, -500.0));
     // Shoulder wing sits just outside the body on the upper edge.
     let sh = notch.metrics.shoulder;
     assert!(sh > 0.0);
     let wing_x = notch.local_body.x - sh * 0.5;
     let wing_y = notch.local_body.y + sh * 0.5;
-    assert!(!point_in_surface_contour(&notch, wing_x, wing_y) || point_in_surface_contour(&notch, wing_x, wing_y));
+    assert!(
+        !point_in_surface_contour(&notch, wing_x, wing_y)
+            || point_in_surface_contour(&notch, wing_x, wing_y)
+    );
 
     let capsule = compute_geometry(
         OverlayShape::Capsule,
@@ -253,8 +297,16 @@ fn contour_and_rounded_rect_geometry() {
         PanelTab::Music,
         true,
     );
-    assert!(point_in_surface_contour(&capsule, capsule.local_body.center_x(), capsule.local_body.center_y()));
-    assert!(!point_in_surface_contour(&capsule, capsule.local_body.x + 0.5, capsule.local_body.y + 0.5));
+    assert!(point_in_surface_contour(
+        &capsule,
+        capsule.local_body.center_x(),
+        capsule.local_body.center_y()
+    ));
+    assert!(!point_in_surface_contour(
+        &capsule,
+        capsule.local_body.x + 0.5,
+        capsule.local_body.y + 0.5
+    ));
 }
 
 #[test]
@@ -269,47 +321,100 @@ fn expanded_music_hit_targets_and_non_overlap() {
         PanelTab::Music,
         true,
     );
-    assert!(g.header_mode_hit.contains(g.header_mode_hit.center_x(), g.header_mode_hit.center_y()));
+    assert!(g
+        .header_mode_hit
+        .contains(g.header_mode_hit.center_x(), g.header_mode_hit.center_y()));
     assert_eq!(
-        hit_test_local_dip(&g, g.header_mode_hit.center_x(), g.header_mode_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.header_mode_hit.center_x(),
+            g.header_mode_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::HeaderMode
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.header_pin_hit.center_x(), g.header_pin_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.header_pin_hit.center_x(),
+            g.header_pin_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::HeaderPin
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.header_settings_hit.center_x(), g.header_settings_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.header_settings_hit.center_x(),
+            g.header_settings_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::HeaderSettings
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.play_hit.center_x(), g.play_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.play_hit.center_x(),
+            g.play_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::PlayPause
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.prev_hit.center_x(), g.prev_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.prev_hit.center_x(),
+            g.prev_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::Prev
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.next_hit.center_x(), g.next_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.next_hit.center_x(),
+            g.next_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::Next
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.lyric_hit.center_x(), g.lyric_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.lyric_hit.center_x(),
+            g.lyric_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::MusicLyric
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.music_vol_hit.center_x(), g.music_vol_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.music_vol_hit.center_x(),
+            g.music_vol_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::MusicVolume
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.seek_hit.center_x(), g.seek_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.seek_hit.center_x(),
+            g.seek_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::SeekBar
     );
     // Controls are non-overlapping.
     let controls = [
-        g.header_mode_hit, g.header_pin_hit, g.header_settings_hit, g.prev_hit, g.play_hit,
-        g.next_hit, g.lyric_hit, g.music_vol_hit,
+        g.header_mode_hit,
+        g.header_pin_hit,
+        g.header_settings_hit,
+        g.prev_hit,
+        g.play_hit,
+        g.next_hit,
+        g.lyric_hit,
+        g.music_vol_hit,
     ];
     for i in 0..controls.len() {
         for j in (i + 1)..controls.len() {
@@ -321,7 +426,10 @@ fn expanded_music_hit_targets_and_non_overlap() {
         }
     }
     // Outside the contour is Outside.
-    assert_eq!(hit_test_local_dip(&g, -100.0, -100.0, PanelTab::Music), HitZone::Outside);
+    assert_eq!(
+        hit_test_local_dip(&g, -100.0, -100.0, PanelTab::Music),
+        HitZone::Outside
+    );
 }
 
 #[test]
@@ -343,19 +451,39 @@ fn music_volume_open_and_multi_session_hit_targets() {
         false,
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.music_vol_mute_hit.center_x(), g.music_vol_mute_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.music_vol_mute_hit.center_x(),
+            g.music_vol_mute_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::DeviceMute
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.music_vol_track_hit.center_x(), g.music_vol_track_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.music_vol_track_hit.center_x(),
+            g.music_vol_track_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::MusicVolumeTrack
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.session_prev_hit.center_x(), g.session_prev_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.session_prev_hit.center_x(),
+            g.session_prev_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::SessionPrev
     );
     assert_eq!(
-        hit_test_local_dip(&g, g.session_next_hit.center_x(), g.session_next_hit.center_y(), PanelTab::Music),
+        hit_test_local_dip(
+            &g,
+            g.session_next_hit.center_x(),
+            g.session_next_hit.center_y(),
+            PanelTab::Music
+        ),
         HitZone::SessionNext
     );
     // When controls are not clickable (still morphing) clicks fall through to Body.
@@ -388,11 +516,21 @@ fn device_and_time_and_grid_hit_targets() {
         false,
     );
     assert_eq!(
-        hit_test_local_dip(&dev, dev.device_mute_hit.center_x(), dev.device_mute_hit.center_y(), PanelTab::Device),
+        hit_test_local_dip(
+            &dev,
+            dev.device_mute_hit.center_x(),
+            dev.device_mute_hit.center_y(),
+            PanelTab::Device
+        ),
         HitZone::DeviceMute
     );
     assert_eq!(
-        hit_test_local_dip(&dev, dev.device_vol_hit.center_x(), dev.device_vol_hit.center_y(), PanelTab::Device),
+        hit_test_local_dip(
+            &dev,
+            dev.device_vol_hit.center_x(),
+            dev.device_vol_hit.center_y(),
+            PanelTab::Device
+        ),
         HitZone::DeviceVolumeBar
     );
 
@@ -413,23 +551,48 @@ fn device_and_time_and_grid_hit_targets() {
         false,
     );
     assert_eq!(
-        hit_test_local_dip(&time_timer, time_timer.timer_toggle.center_x(), time_timer.timer_toggle.center_y(), PanelTab::Time),
+        hit_test_local_dip(
+            &time_timer,
+            time_timer.timer_toggle.center_x(),
+            time_timer.timer_toggle.center_y(),
+            PanelTab::Time
+        ),
         HitZone::TimerToggle
     );
     assert_eq!(
-        hit_test_local_dip(&time_timer, time_timer.timer_minus.center_x(), time_timer.timer_minus.center_y(), PanelTab::Time),
+        hit_test_local_dip(
+            &time_timer,
+            time_timer.timer_minus.center_x(),
+            time_timer.timer_minus.center_y(),
+            PanelTab::Time
+        ),
         HitZone::TimerMinus
     );
     assert_eq!(
-        hit_test_local_dip(&time_timer, time_timer.timer_plus.center_x(), time_timer.timer_plus.center_y(), PanelTab::Time),
+        hit_test_local_dip(
+            &time_timer,
+            time_timer.timer_plus.center_x(),
+            time_timer.timer_plus.center_y(),
+            PanelTab::Time
+        ),
         HitZone::TimerPlus
     );
     assert_eq!(
-        hit_test_local_dip(&time_timer, time_timer.timer_reset.center_x(), time_timer.timer_reset.center_y(), PanelTab::Time),
+        hit_test_local_dip(
+            &time_timer,
+            time_timer.timer_reset.center_x(),
+            time_timer.timer_reset.center_y(),
+            PanelTab::Time
+        ),
         HitZone::TimerReset
     );
     assert_eq!(
-        hit_test_local_dip(&time_timer, time_timer.time_subtab_stopwatch.center_x(), time_timer.time_subtab_stopwatch.center_y(), PanelTab::Time),
+        hit_test_local_dip(
+            &time_timer,
+            time_timer.time_subtab_stopwatch.center_x(),
+            time_timer.time_subtab_stopwatch.center_y(),
+            PanelTab::Time
+        ),
         HitZone::TimeSubtabStopwatch
     );
 
@@ -450,11 +613,21 @@ fn device_and_time_and_grid_hit_targets() {
         true,
     );
     assert_eq!(
-        hit_test_local_dip(&time_sw, time_sw.stopwatch_toggle.center_x(), time_sw.stopwatch_toggle.center_y(), PanelTab::Time),
+        hit_test_local_dip(
+            &time_sw,
+            time_sw.stopwatch_toggle.center_x(),
+            time_sw.stopwatch_toggle.center_y(),
+            PanelTab::Time
+        ),
         HitZone::StopwatchToggle
     );
     assert_eq!(
-        hit_test_local_dip(&time_sw, time_sw.stopwatch_reset.center_x(), time_sw.stopwatch_reset.center_y(), PanelTab::Time),
+        hit_test_local_dip(
+            &time_sw,
+            time_sw.stopwatch_reset.center_x(),
+            time_sw.stopwatch_reset.center_y(),
+            PanelTab::Time
+        ),
         HitZone::StopwatchReset
     );
 
@@ -517,7 +690,10 @@ fn geometry_from_app_state_matches_flags() {
 
 #[test]
 fn spring_snap_retarget_reversal_slow_motion_and_settle() {
-    let tuning = gogoisland::core::motion::SpringTuning { damping_ratio: 0.82, period_ms: 47 };
+    let tuning = gogoisland::core::motion::SpringTuning {
+        damping_ratio: 0.82,
+        period_ms: 47,
+    };
     let mut s = SpringScalar::default();
     s.snap(10.0, 0);
     assert!((s.position(1000) - 10.0).abs() < 1e-4);
@@ -557,7 +733,10 @@ fn spring_snap_retarget_reversal_slow_motion_and_settle() {
 
 #[test]
 fn spring_critical_and_overdamped_branches_are_finite() {
-    let tuning = gogoisland::core::motion::SpringTuning { damping_ratio: 1.0, period_ms: 50 };
+    let tuning = gogoisland::core::motion::SpringTuning {
+        damping_ratio: 1.0,
+        period_ms: 50,
+    };
     let mut s = SpringScalar::default();
     s.snap(0.0, 0);
     s.set_target(0, 100.0, tuning, false, false);
@@ -593,7 +772,16 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
     assert!((m.sample(0).width - 120.0).abs() < 0.01);
     assert!((m.target_width() - 120.0).abs() < 0.01);
 
-    m.retarget(&g1.metrics, OverlayShape::Notch, true, true, false, false, false, 100);
+    m.retarget(
+        &g1.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        false,
+        100,
+    );
     let init = m.initial_motion();
     assert!(init.width > 0.0);
     assert!(init.initial_width > 120.0);
@@ -609,10 +797,21 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
     let live = m.live_contour_geometry(&g1, 150);
     assert!(live.visible);
     assert!(live.metrics.width > 120.0 && live.metrics.width < 392.0);
-    assert!((live.local_body.x + live.local_body.width * 0.5 - g1.surface_dip.width * 0.5).abs() < 0.01);
+    assert!(
+        (live.local_body.x + live.local_body.width * 0.5 - g1.surface_dip.width * 0.5).abs() < 0.01
+    );
 
     // Collapsing hides once settled.
-    m.retarget(&StateMetricsDip::default(), OverlayShape::Notch, false, false, true, false, false, 2000);
+    m.retarget(
+        &StateMetricsDip::default(),
+        OverlayShape::Notch,
+        false,
+        false,
+        true,
+        false,
+        false,
+        2000,
+    );
     let closed = m.live_contour_geometry(&g1, 2000 + 1500);
     assert!(!closed.visible);
     assert!(m.is_settled(2000 + 1500));
@@ -633,7 +832,16 @@ fn shell_motion_snap_immediate_and_default_usable() {
     let mut m = ShellMotionModel::default();
     // Default before snap is at zero and settled.
     assert!(m.is_settled(0));
-    m.retarget(&g.metrics, OverlayShape::Capsule, true, true, false, false, true, 50);
+    m.retarget(
+        &g.metrics,
+        OverlayShape::Capsule,
+        true,
+        true,
+        false,
+        false,
+        true,
+        50,
+    );
     assert!(m.is_settled(50));
     assert!((m.sample(50).width - g.metrics.width).abs() < 0.01);
     assert!(m.controls_clickable(&g, 50, true));
@@ -701,7 +909,13 @@ fn fullscreen_lock_screenoff_suppress_overlay_and_clear_hud() {
     let mut dev = DeviceStatus::default();
     dev.audio_available = true;
     dev.volume_pct = 40;
-    let fx = sm.handle_event(&AppEvent::RealDeviceUpdated { device: dev.clone(), suppress_hud: false }, 100);
+    let fx = sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: dev.clone(),
+            suppress_hud: false,
+        },
+        100,
+    );
     assert!(fx.hud_changed);
     assert_eq!(sm.state().visual_state, VisualState::Hud);
     let fx = sm.handle_event(&AppEvent::FullscreenChanged(true), 200);
@@ -719,7 +933,13 @@ fn fullscreen_lock_screenoff_suppress_overlay_and_clear_hud() {
     // A device update while suppressed shows no HUD.
     let mut dev2 = dev.clone();
     dev2.volume_pct = 70;
-    let _ = sm.handle_event(&AppEvent::RealDeviceUpdated { device: dev2, suppress_hud: false }, 400);
+    let _ = sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: dev2,
+            suppress_hud: false,
+        },
+        400,
+    );
     assert!(sm.state().hud.is_none());
 
     let _ = sm.handle_event(&AppEvent::FullscreenChanged(false), 500);
@@ -748,10 +968,19 @@ fn hud_shows_volume_mute_brightness_and_expires_without_interrupting_panel() {
         brightness_pct: 80,
         ..Default::default()
     };
-    let fx = sm.handle_event(&AppEvent::RealDeviceUpdated { device: dev.clone(), suppress_hud: false }, 1000);
+    let fx = sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: dev.clone(),
+            suppress_hud: false,
+        },
+        1000,
+    );
     assert!(fx.hud_changed);
     assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::Volume);
-    assert_eq!(sm.state().hud.as_ref().unwrap().expires_ms, 1000 + HUD_HOLD_MS);
+    assert_eq!(
+        sm.state().hud.as_ref().unwrap().expires_ms,
+        1000 + HUD_HOLD_MS
+    );
     assert_eq!(sm.next_deadline_ms(), Some(1000 + HUD_HOLD_MS));
 
     // Volume-only expiry clears the HUD.
@@ -766,7 +995,13 @@ fn hud_shows_volume_mute_brightness_and_expires_without_interrupting_panel() {
     let mut muted = dev.clone();
     muted.muted = true;
     muted.volume_pct = 30;
-    let _ = sm.handle_event(&AppEvent::RealDeviceUpdated { device: muted, suppress_hud: false }, 3000);
+    let _ = sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: muted,
+            suppress_hud: false,
+        },
+        3000,
+    );
     assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::Mute);
 
     // Brightness-only change while HUD volume disabled shows brightness.
@@ -774,7 +1009,13 @@ fn hud_shows_volume_mute_brightness_and_expires_without_interrupting_panel() {
     let _ = sm.tick(3000 + HUD_HOLD_MS);
     let mut bright = dev.clone();
     bright.brightness_pct = 55;
-    let _ = sm.handle_event(&AppEvent::RealDeviceUpdated { device: bright, suppress_hud: false }, 5000);
+    let _ = sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: bright,
+            suppress_hud: false,
+        },
+        5000,
+    );
     assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::Brightness);
 
     // Open panel suppresses HUD and panel is not interrupted by device updates.
@@ -783,7 +1024,13 @@ fn hud_shows_volume_mute_brightness_and_expires_without_interrupting_panel() {
     let _ = sm.tick(5000 + HUD_HOLD_MS);
     let mut loud = dev.clone();
     loud.volume_pct = 95;
-    let _ = sm.handle_event(&AppEvent::RealDeviceUpdated { device: loud, suppress_hud: false }, 7000);
+    let _ = sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: loud,
+            suppress_hud: false,
+        },
+        7000,
+    );
     assert!(sm.state().hud.is_none());
     assert!(sm.state().panel_open && sm.state().panel_pinned);
     assert_eq!(sm.state().visual_state, VisualState::Expanded);
@@ -917,7 +1164,10 @@ fn real_media_sessions_stale_guard_and_same_track_update() {
 
     // Media None clears real media.
     let fx = sm.handle_event(
-        &AppEvent::RealMediaUpdated { media: None, sessions: vec![] },
+        &AppEvent::RealMediaUpdated {
+            media: None,
+            sessions: vec![],
+        },
         600,
     );
     assert!(fx.track_changed);
@@ -956,10 +1206,7 @@ fn session_cycling_and_remote_transport_commands() {
     let _ = sm.handle_event(
         &AppEvent::RealMediaUpdated {
             media: Some(track_a2),
-            sessions: vec![
-                session("A", true),
-                session("B", true),
-            ],
+            sessions: vec![session("A", true), session("B", true)],
         },
         400,
     );
@@ -990,7 +1237,13 @@ fn device_events_emit_remote_commands_and_update_state() {
         volume_pct: 50,
         ..Default::default()
     };
-    let _ = sm.handle_event(&AppEvent::RealDeviceUpdated { device: dev, suppress_hud: false }, 30);
+    let _ = sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: dev,
+            suppress_hud: false,
+        },
+        30,
+    );
     let fx = sm.handle_event(&AppEvent::DeviceMuteToggleClicked, 40);
     assert_eq!(fx.remote_cmd, RemoteCmd::ToggleMute);
     let fx = sm.handle_event(&AppEvent::DeviceVolumeRatio(0.75), 50);
@@ -1107,7 +1360,9 @@ fn config_setters_and_reset_defaults_keep_language() {
     assert_eq!(sm.state().config.language, Language::En);
 
     let fx = sm.handle_event(
-        &AppEvent::ResetDefaults { language: Language::En },
+        &AppEvent::ResetDefaults {
+            language: Language::En,
+        },
         100,
     );
     assert!(fx.save_config && fx.sync_tray && fx.immediate);
@@ -1126,7 +1381,11 @@ fn config_setters_and_reset_defaults_keep_language() {
 fn clock_settings_escape_routes_and_quit() {
     let mut sm = StateMachine::default();
     let fx = sm.handle_event(
-        &AppEvent::ClockUpdated { hour: 14, minute: 5, text: "14:05".into() },
+        &AppEvent::ClockUpdated {
+            hour: 14,
+            minute: 5,
+            text: "14:05".into(),
+        },
         10,
     );
     assert!(fx.clock_changed);
@@ -1280,7 +1539,8 @@ fn timer_and_stopwatch_can_run_concurrently() {
 
 #[test]
 fn lrc_parser_handles_multiple_timestamps_sorting_and_empty_lines() {
-    let raw = "[00:10.50]Second\n[00:02.00][00:05.25]Chorus\n[ti:Ignored]\n[00:01.00]\n[00:03.5]Half";
+    let raw =
+        "[00:10.50]Second\n[00:02.00][00:05.25]Chorus\n[ti:Ignored]\n[00:01.00]\n[00:03.5]Half";
     let lines = parse_lrc_text(raw);
     assert_eq!(lines.len(), 5);
     assert_eq!(lines[0].time_ms, 1000);
@@ -1360,10 +1620,7 @@ fn simulated_lyrics_and_track_key_stability() {
 fn accent_extraction_prefers_vibrant_pixels_and_deterministic() {
     // One bright red pixel and some grey/dark noise.
     let rgba = vec![
-        255, 0, 0, 255,
-        128, 128, 128, 255,
-        10, 10, 10, 255,
-        0, 0, 0, 0,
+        255, 0, 0, 255, 128, 128, 128, 255, 10, 10, 10, 255, 0, 0, 0, 0,
     ];
     let c = accent_from_rgba(&rgba, 4, 1);
     assert_eq!(c, accent_from_rgba(&rgba, 4, 1));
@@ -1371,11 +1628,25 @@ fn accent_extraction_prefers_vibrant_pixels_and_deterministic() {
 
     // Greyscale/short buffers fall back to #05CEEC.
     assert_eq!(accent_from_rgba(&[], 0, 0), FALLBACK_ACCENT);
-    assert_eq!(accent_from_rgba(&[128, 128, 128, 255], 1, 1), FALLBACK_ACCENT);
-    assert_eq!(FALLBACK_ACCENT, Rgb { r: 0x05, g: 0xCE, b: 0xEC });
+    assert_eq!(
+        accent_from_rgba(&[128, 128, 128, 255], 1, 1),
+        FALLBACK_ACCENT
+    );
+    assert_eq!(
+        FALLBACK_ACCENT,
+        Rgb {
+            r: 0x05,
+            g: 0xCE,
+            b: 0xEC
+        }
+    );
 
     // Contrast helpers: black/white = 21.
-    let white = Rgb { r: 255, g: 255, b: 255 };
+    let white = Rgb {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
     assert!((contrast_ratio(white, SURFACE_BLACK) - 21.0).abs() < 0.01);
     assert!(relative_luminance(white) > 0.99);
     assert!(contrast_ratio(DARK_GLYPH, white) > 15.0);
@@ -1408,4 +1679,335 @@ fn i18n_has_id_and_en_strings() {
     assert_ne!(id.tab_time, en.tab_time);
     assert!(!id.no_media_prompt.is_empty());
     assert!(!en.device_placeholder_desc.is_empty());
+}
+
+#[test]
+fn geometry_scales_across_dpi_ui_scales_and_negative_multimonitor_coords() {
+    let monitors = [
+        WorkAreaDip::default(),
+        WorkAreaDip {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+            monitor_x: -1920.0,
+            monitor_width: 1920.0,
+        },
+        WorkAreaDip {
+            x: 1920.0,
+            y: -120.0,
+            width: 2560.0,
+            height: 1392.0,
+            monitor_x: 1920.0,
+            monitor_width: 2560.0,
+        },
+    ];
+    for wa in monitors {
+        for dpi_scale in [1.0f32, 1.25, 1.5, 2.0] {
+            for scale in [PanelScale::Small, PanelScale::Standard, PanelScale::Large] {
+                for shape in [OverlayShape::Notch, OverlayShape::Capsule] {
+                    let g = compute_geometry_ext(
+                        shape,
+                        VisualState::Expanded,
+                        scale,
+                        wa,
+                        dpi_scale,
+                        true,
+                        PanelTab::Music,
+                        true,
+                        false,
+                        true,
+                        3,
+                        0.0,
+                        false,
+                        false,
+                    );
+                    assert!(g.visible);
+                    assert_eq!(g.surface_px, dip_to_px_rect(g.surface_dip, dpi_scale));
+                    assert!(
+                        (g.surface_px.width - (g.surface_dip.width * dpi_scale).round() as i32)
+                            .abs()
+                            <= 1
+                    );
+                    assert!(
+                        (g.surface_px.height - (g.surface_dip.height * dpi_scale).round() as i32)
+                            .abs()
+                            <= 1
+                    );
+                    // Maximum expanded lyrics body height scales cleanly around 244 DIP.
+                    assert!((g.local_body.height - 244.0 * scale.factor()).abs() < 0.05);
+                    // Lyrics box fits cleanly inside body and strictly above seek track.
+                    assert!(g.lyric_rect.right() <= g.local_body.right());
+                    assert!(g.lyric_rect.bottom() <= g.seek_track.y + 1.0);
+                    // Symmetric horizontal placement relative to monitor center.
+                    let left_margin = g.local_body.x;
+                    let right_margin = g.surface_dip.width - g.local_body.right();
+                    assert!((left_margin - right_margin).abs() < 0.05);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn symmetric_notch_shoulders_and_capsule_contours() {
+    for state in [
+        VisualState::Idle,
+        VisualState::CompactMusic,
+        VisualState::Expanded,
+    ] {
+        let notch = compute_geometry(
+            OverlayShape::Notch,
+            state,
+            PanelScale::Standard,
+            WorkAreaDip::default(),
+            1.0,
+            false,
+            PanelTab::Music,
+            false,
+        );
+        let cx = notch.local_body.center_x();
+        let sh = notch.metrics.shoulder;
+        assert!(sh > 0.0);
+        // Inner shoulder wing points on left and right are symmetric.
+        assert_eq!(
+            point_in_surface_contour(
+                &notch,
+                notch.local_body.x - sh * 0.25,
+                notch.local_body.y + 0.5
+            ),
+            point_in_surface_contour(
+                &notch,
+                notch.local_body.right() + sh * 0.25,
+                notch.local_body.y + 0.5
+            )
+        );
+        assert!(point_in_surface_contour(
+            &notch,
+            cx - 10.0,
+            notch.local_body.bottom() - 2.0
+        ));
+        assert!(point_in_surface_contour(
+            &notch,
+            cx + 10.0,
+            notch.local_body.bottom() - 2.0
+        ));
+
+        let capsule = compute_geometry(
+            OverlayShape::Capsule,
+            state,
+            PanelScale::Standard,
+            WorkAreaDip::default(),
+            1.0,
+            false,
+            PanelTab::Music,
+            false,
+        );
+        assert_eq!(capsule.metrics.shoulder, 0.0);
+        assert_eq!(capsule.metrics.top_gap, CAPSULE_TOP_GAP_DIP);
+        assert!(!point_in_surface_contour(
+            &capsule,
+            capsule.local_body.x - 2.0,
+            capsule.local_body.y + 5.0
+        ));
+        assert!(point_in_surface_contour(
+            &capsule,
+            capsule.local_body.center_x(),
+            capsule.local_body.center_y()
+        ));
+    }
+}
+
+#[test]
+fn background_timer_completes_accurately_when_hidden() {
+    let mut sm = StateMachine::new(AppState {
+        visual_state: VisualState::CompactMusic,
+        active_tab: PanelTab::Music,
+        ..AppState::default()
+    });
+    let _ = sm.handle_event(&AppEvent::TimerSetMinutes(2), 1_000);
+    let _ = sm.handle_event(&AppEvent::TimerToggle, 1_000);
+    assert_eq!(sm.next_deadline_ms(), Some(121_000));
+    // Jump directly to completion while user is NOT on Time tab and island is not expanded.
+    let fx = sm.tick(121_000);
+    assert!(fx.timer_finished);
+    assert!(!sm.state().timer.running);
+    assert!(sm.state().timer.finished);
+}
+
+#[test]
+fn multi_session_arrows_appear_only_when_two_plus_controllable_sessions() {
+    let mut s = AppState {
+        visual_state: VisualState::Expanded,
+        active_tab: PanelTab::Music,
+        media: Some(AppState::default().playlist[0].clone()),
+        sessions: vec![MediaSessionInfo {
+            id: "a".into(),
+            app_name: "Spotify".into(),
+            title: "Song".into(),
+            artist: "Art".into(),
+            playing: true,
+            controllable: true,
+        }],
+        ..AppState::default()
+    };
+    assert!(!s.has_multi_sessions());
+    let single = compute_geometry_for_state(&s, WorkAreaDip::default(), 1.0);
+    assert_eq!(single.session_prev_hit.width, 0.0);
+
+    s.sessions.push(MediaSessionInfo {
+        id: "b".into(),
+        app_name: "Chrome".into(),
+        title: "Vid".into(),
+        artist: "Ch".into(),
+        playing: false,
+        controllable: true,
+    });
+    assert!(s.has_multi_sessions());
+    let multi = compute_geometry_for_state(&s, WorkAreaDip::default(), 1.0);
+    assert!(multi.session_prev_hit.width > 0.0);
+    assert!(multi.session_next_hit.width > 0.0);
+}
+
+#[test]
+fn widget_switching_updates_active_tab_and_mode_cleanly() {
+    let mut sm = StateMachine::new(AppState {
+        visual_state: VisualState::Expanded,
+        active_tab: PanelTab::Music,
+        ..AppState::default()
+    });
+    sm.handle_event(&AppEvent::SelectMode(PanelMode::Focus), 100);
+    assert_eq!(sm.state().active_tab, PanelTab::Time);
+    assert_eq!(sm.state().active_mode, PanelMode::Focus);
+    sm.handle_event(&AppEvent::SelectMode(PanelMode::Device), 200);
+    assert_eq!(sm.state().active_tab, PanelTab::Device);
+    assert_eq!(sm.state().active_mode, PanelMode::Device);
+    sm.handle_event(&AppEvent::SelectMode(PanelMode::Music), 300);
+    assert_eq!(sm.state().active_tab, PanelTab::Music);
+    assert_eq!(sm.state().active_mode, PanelMode::Music);
+}
+
+#[test]
+fn rapid_hover_reversal_preserves_continuity_and_reduced_motion_snaps() {
+    let mut sm = StateMachine::new(AppState::default());
+    let wa = wa();
+    // Open immediately on hover
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 1_000);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+    let g_idle = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Idle,
+        PanelScale::Standard,
+        wa,
+        1.0,
+        false,
+        PanelTab::Music,
+        false,
+    );
+    let g_exp = compute_geometry_for_state(sm.state(), wa, 1.0);
+    let mut motion = ShellMotionModel::default();
+    motion.snap_to(&g_idle.metrics, OverlayShape::Notch, true, 1_000);
+    motion.retarget(
+        &g_exp.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        false,
+        1_000,
+    );
+    let mid_w = motion.sample(1_060).width;
+    assert!(mid_w > g_idle.metrics.width && mid_w < g_exp.metrics.width * 1.15);
+
+    // Rapid hover leave + re-enter within closing grace period keeps Expanded and never snaps back to idle
+    sm.handle_event(&AppEvent::PointerHoverChanged(false), 1_060);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 1_090);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+    motion.retarget(
+        &g_exp.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        false,
+        1_090,
+    );
+    assert!(motion.sample(1_090).width >= mid_w - 0.5);
+
+    // Reduced motion snaps directly to target without pending animation
+    sm.handle_event(&AppEvent::SetReducedMotion(true), 1_200);
+    let mut rm_motion = ShellMotionModel::default();
+    rm_motion.snap_to(&g_idle.metrics, OverlayShape::Notch, true, 1_200);
+    rm_motion.retarget(
+        &g_exp.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        true,
+        1_200,
+    );
+    assert!(rm_motion.is_settled(1_200));
+    let rm_m = rm_motion.sample(1_200);
+    assert!((rm_m.width - g_exp.metrics.width).abs() < 0.01);
+    assert!((rm_m.height - g_exp.metrics.height).abs() < 0.01);
+}
+
+#[test]
+fn production_hit_test_and_zone_activation_across_scales() {
+    use gogoisland::core::layout::hit_test_local_dip_with;
+    use gogoisland::shell::interaction::zone_activation_event;
+    let s = AppState {
+        visual_state: VisualState::Expanded,
+        active_tab: PanelTab::Music,
+        media: Some(AppState::default().playlist[0].clone()),
+        ..AppState::default()
+    };
+    for scale in [PanelScale::Small, PanelScale::Standard, PanelScale::Large] {
+        let mut st = s.clone();
+        st.config.scale = scale;
+        for dpi in [1.0f32, 1.25, 1.5, 2.0] {
+            let g = compute_geometry_for_state(&st, wa(), dpi);
+            let zone = hit_test_local_dip_with(
+                &g,
+                g.play_hit.center_x(),
+                g.play_hit.center_y(),
+                st.active_tab,
+                st.has_multi_sessions(),
+                st.music_volume_open,
+                None,
+                true,
+                st.mode_grid_open,
+                st.grid_modes.len() as i32,
+                st.media.is_some(),
+            );
+            assert_eq!(zone, HitZone::PlayPause);
+            assert!(matches!(
+                zone_activation_event(zone, &st),
+                Some(AppEvent::PlayPauseClicked)
+            ));
+            let mode_zone = hit_test_local_dip_with(
+                &g,
+                g.header_mode_hit.center_x(),
+                g.header_mode_hit.center_y(),
+                st.active_tab,
+                st.has_multi_sessions(),
+                st.music_volume_open,
+                None,
+                true,
+                st.mode_grid_open,
+                st.grid_modes.len() as i32,
+                st.media.is_some(),
+            );
+            assert_eq!(mode_zone, HitZone::HeaderMode);
+            assert!(matches!(
+                zone_activation_event(mode_zone, &st),
+                Some(AppEvent::ToggleModeGrid)
+            ));
+        }
+    }
 }
