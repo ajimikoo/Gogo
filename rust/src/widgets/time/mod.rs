@@ -273,10 +273,12 @@ mod tests {
     fn mode_grid_covering_time_cancels_visual_ticks_but_preserves_timer_deadline_and_stopwatch_elapsed(
     ) {
         let widget = TimeWidget::new();
-        let mut s = AppState::default();
-        s.visual_state = VisualState::Expanded;
-        s.active_tab = PanelTab::Time;
-        s.time_subtab_stopwatch = true;
+        let mut s = AppState {
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Time,
+            time_subtab_stopwatch: true,
+            ..AppState::default()
+        };
         s.stopwatch.running = true;
         s.stopwatch.anchor_mono_ms = 1_000;
         s.timer.running = true;
@@ -347,10 +349,12 @@ mod tests {
     #[test]
     fn mode_grid_covering_timer_subtab_cancels_per_second_tick_but_keeps_completion() {
         let widget = TimeWidget::new();
-        let mut s = AppState::default();
-        s.visual_state = VisualState::Expanded;
-        s.active_tab = PanelTab::Time;
-        s.time_subtab_stopwatch = false;
+        let mut s = AppState {
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Time,
+            time_subtab_stopwatch: false,
+            ..AppState::default()
+        };
         s.timer.running = true;
         s.timer.configured_sec = 30;
         s.timer.remaining_ms = 30_000;

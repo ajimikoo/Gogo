@@ -505,13 +505,14 @@ pub(super) fn run_motion_benchmark(
     // Helper that triggers a transition event and steps the motion model at the
     // active monitor's refresh period while timing real geometry + snapshot +
     // Slint apply + software raster + UpdateLayeredWindow submission.
+    type BenchHook<'a> = &'a mut dyn FnMut(&mut App, u64);
     let mut run_transition =
         |app: &mut App,
          scenario: &str,
          run_idx: u32,
          sim_now: &mut u64,
-         trigger: &mut dyn FnMut(&mut App, u64),
-         mid_event: Option<(u32, &mut dyn FnMut(&mut App, u64))>| {
+         trigger: BenchHook<'_>,
+         mid_event: Option<(u32, BenchHook<'_>)>| {
             let input_t = Instant::now();
             let prev_state = app.sm.state().visual_state;
             trigger(app, *sim_now);

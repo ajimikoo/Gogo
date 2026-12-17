@@ -2015,3 +2015,343 @@ fn production_hit_test_and_zone_activation_across_scales() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Sprint R02 — Motion Engine, Frame Pacing & Interruption Coverage
+// ---------------------------------------------------------------------------
+
+#[test]
+fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
+    let g_idle = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Idle,
+        PanelScale::Standard,
+        wa(),
+        1.0,
+        false,
+        PanelTab::Music,
+        false,
+    );
+    let g_exp = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Expanded,
+        PanelScale::Standard,
+        wa(),
+        1.0,
+        false,
+        PanelTab::Music,
+        false,
+    );
+
+    let rates_hz = [59.94_f64, 60.0, 75.0, 90.0, 100.0, 120.0, 144.0, 165.0];
+    let mut ref_at_120ms: Option<f32> = None;
+
+    for hz in rates_hz {
+        let mut motion = ShellMotionModel::default();
+        motion.snap_to(&g_idle.metrics, OverlayShape::Notch, true, 1_000);
+        motion.retarget(
+            &g_exp.metrics,
+            OverlayShape::Notch,
+            true,
+            true,
+            false,
+            false,
+            false,
+            1_000,
+        );
+
+        let period_ms = 1_000.0 / hz;
+        let delta_w = (g_exp.metrics.width - g_idle.metrics.width).abs();
+        let mut max_overshoot = 0.0_f32;
+        let mut settled_at: Option<u64> = None;
+
+        for step in 1..=200u32 {
+            let t = 1_000 + (step as f64 * period_ms).round() as u64;
+            let s = motion.sample(t);
+            let overshoot = (s.width - g_exp.metrics.width).max(0.0);
+            if overshoot > max_overshoot {
+                max_overshoot = overshoot;
+            }
+            if motion.is_settled(t) && settled_at.is_none() {
+                settled_at = Some(t - 1_000);
+                // Exact animation end geometry on settle
+                assert_eq!(s.width, g_exp.metrics.width);
+                assert_eq!(s.height, g_exp.metrics.height);
+                assert_eq!(s.corner_radius, g_exp.metrics.corner_radius);
+                assert_eq!(s.shoulder, g_exp.metrics.shoulder);
+                assert_eq!(s.top_gap, g_exp.metrics.top_gap);
+                break;
+            }
+        }
+
+        let dur = settled_at.expect("expand spring must settle within 200 frames");
+        assert!(
+            (180..=450).contains(&dur),
+            "unexpected expand duration {dur}ms at {hz}Hz"
+        );
+        assert!(
+            max_overshoot <= delta_w * 0.02 + 0.5,
+            "overshoot {max_overshoot} exceeds 2% bound at {hz}Hz"
+        );
+
+        // Analytical spring evaluation must be identical at t = 1_120 regardless of refresh rate.
+        let w120 = motion.sample(1_120).width;
+        if let Some(r) = ref_at_120ms {
+            assert!((w120 - r).abs() < 1e-4, "refresh-rate drift at {hz}Hz");
+        } else {
+            ref_at_120ms = Some(w120);
+        }
+    }
+}
+
+#[test]
+fn spring_handles_variable_elapsed_time_and_sleep_resume_jump() {
+    let g_idle = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Idle,
+        PanelScale::Standard,
+        wa(),
+        1.0,
+        false,
+        PanelTab::Music,
+        false,
+    );
+    let g_exp = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Expanded,
+        PanelScale::Standard,
+        wa(),
+        1.0,
+        false,
+        PanelTab::Music,
+        false,
+    );
+
+    let mut motion = ShellMotionModel::default();
+    motion.snap_to(&g_idle.metrics, OverlayShape::Notch, true, 10_000);
+    motion.retarget(
+        &g_exp.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        false,
+        10_000,
+    );
+
+    // Simulate irregular/stalled frame timestamps
+    let mut prev_w = g_idle.metrics.width;
+    for dt in [7u64, 33, 51, 128, 210] {
+        let s = motion.sample(10_000 + dt);
+        assert!(s.width.is_finite() && s.height.is_finite());
+        assert!(s.width >= prev_w - 0.5);
+        prev_w = s.width;
+    }
+
+    // Simulate system sleep/resume jump (> 10s elapsed)
+    let after_sleep = 10_000 + 45_000;
+    assert!(motion.is_settled(after_sleep));
+    let s = motion.sample(after_sleep);
+    assert_eq!(s.width, g_exp.metrics.width);
+    assert_eq!(s.height, g_exp.metrics.height);
+    assert_eq!(s.corner_radius, g_exp.metrics.corner_radius);
+}
+
+#[test]
+fn rapid_retargeting_preserves_position_and_velocity_continuity() {
+    let g_idle = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Idle,
+        PanelScale::Standard,
+        wa(),
+        1.0,
+        false,
+        PanelTab::Music,
+        false,
+    );
+    let g_exp = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Expanded,
+        PanelScale::Standard,
+        wa(),
+        1.0,
+        false,
+        PanelTab::Music,
+        false,
+    );
+
+    let mut motion = ShellMotionModel::default();
+    motion.snap_to(&g_idle.metrics, OverlayShape::Notch, true, 1_000);
+    motion.retarget(
+        &g_exp.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        false,
+        1_000,
+    );
+
+    // Mid-flight at 70ms: record position, then reverse to collapse
+    let before_rev = motion.sample(1_070);
+    assert!(before_rev.width > g_idle.metrics.width + 20.0);
+    motion.retarget(
+        &g_idle.metrics,
+        OverlayShape::Notch,
+        true,
+        false,
+        true,
+        false,
+        false,
+        1_070,
+    );
+    let at_rev = motion.sample(1_070);
+    assert!(
+        (at_rev.width - before_rev.width).abs() < 0.01,
+        "position jumped on reversal: {} -> {}",
+        before_rev.width,
+        at_rev.width
+    );
+
+    // 50ms later, re-expand mid-collapse
+    let before_reexp = motion.sample(1_120);
+    motion.retarget(
+        &g_exp.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        false,
+        1_120,
+    );
+    let at_reexp = motion.sample(1_120);
+    assert!(
+        (at_reexp.width - before_reexp.width).abs() < 0.01,
+        "position jumped on re-expand: {} -> {}",
+        before_reexp.width,
+        at_reexp.width
+    );
+
+    // Eventually settles cleanly to expanded target
+    assert!(motion.is_settled(2_000));
+    let final_s = motion.sample(2_000);
+    assert_eq!(final_s.width, g_exp.metrics.width);
+    assert_eq!(final_s.height, g_exp.metrics.height);
+}
+
+#[test]
+fn dpi_change_during_animation_retargets_without_teleport_or_stale_bounds() {
+    let g_idle_100 = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Idle,
+        PanelScale::Standard,
+        wa(),
+        1.0,
+        false,
+        PanelTab::Music,
+        false,
+    );
+    let g_exp_100 = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Expanded,
+        PanelScale::Standard,
+        wa(),
+        1.0,
+        false,
+        PanelTab::Music,
+        false,
+    );
+    let g_exp_150 = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Expanded,
+        PanelScale::Standard,
+        wa(),
+        1.5,
+        false,
+        PanelTab::Music,
+        false,
+    );
+
+    let mut motion = ShellMotionModel::default();
+    motion.snap_to(&g_idle_100.metrics, OverlayShape::Notch, true, 5_000);
+    motion.retarget(
+        &g_exp_100.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        false,
+        5_000,
+    );
+
+    // Mid-flight DPI change to 150%
+    let mid_before = motion.sample(5_080);
+    motion.retarget(
+        &g_exp_150.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        false,
+        5_080,
+    );
+    let mid_after = motion.sample(5_080);
+    assert!((mid_after.width - mid_before.width).abs() < 0.01);
+
+    let live = motion.live_contour_geometry(&g_exp_150, 5_080);
+    assert_eq!(live.surface_px, g_exp_150.surface_px);
+    assert!(live.local_body.width.is_finite() && live.local_body.height.is_finite());
+
+    // Settles cleanly at exact 150% geometry
+    assert!(motion.is_settled(6_000));
+    let settled_live = motion.live_contour_geometry(&g_exp_150, 6_000);
+    assert_eq!(settled_live.local_body.width, g_exp_150.local_body.width);
+    assert_eq!(settled_live.local_body.height, g_exp_150.local_body.height);
+}
+
+#[test]
+fn frame_clock_coalesces_skips_backlog_cancels_stale_and_suspends_on_idle() {
+    use gogoisland::runtime::frame_clock::FrameClock;
+    use gogoisland::runtime::frame_timing::DisplayTimingInfo;
+
+    for hz in [59.94_f64, 60.0, 100.0, 144.0, 165.0] {
+        let mut clock = FrameClock::new(DisplayTimingInfo::default());
+        clock.set_synthetic_refresh_hz(hz);
+        assert!(clock.next_deadline_ms().is_none());
+
+        // Multiple render requests coalesce to a single pending slot
+        assert!(clock.request_render());
+        assert!(!clock.request_render());
+
+        // Render while moving schedules next refresh-aligned slot
+        let next = clock
+            .on_frame_rendered(1_000, true)
+            .expect("moving animation must schedule next frame");
+        let max_step = clock.period_ms().ceil() as u64 + 1;
+        assert!(next > 1_000 && next <= 1_000 + max_step);
+
+        // Simulate a 250ms stall: clock must skip missed backlog without catching up in a burst
+        let after_stall = clock
+            .on_frame_rendered(1_250, true)
+            .expect("still moving after stall");
+        assert!(after_stall > 1_250);
+        assert!(clock.missed_opportunities() >= 1);
+
+        // Sleep/resume resets anchor cleanly
+        clock.on_resume("", 1.0);
+        clock.suspend();
+        assert!(clock.next_deadline_ms().is_none());
+
+        // Idle settles to zero pending frame deadline
+        assert!(clock.request_render());
+        let idle_next = clock.on_frame_rendered(50_010, false);
+        assert!(idle_next.is_none());
+        assert!(clock.next_deadline_ms().is_none());
+        assert!(!clock.is_active());
+    }
+}
