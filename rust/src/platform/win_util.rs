@@ -12,8 +12,12 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
     MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, K32QueryWorkingSet, PROCESS_MEMORY_COUNTERS,
+    PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemInfo, SYSTEM_INFO};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -407,9 +411,78 @@ pub fn detect_system_language() -> Language {
     }
 }
 
+/// Native Win32 process memory metrics distinguishing total Working Set,
+/// exact Private Working Set (`K32QueryWorkingSet` non-shared resident pages),
+/// and Private Committed Memory (`PrivateUsage` / commit charge).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessMemoryMetrics {
+    pub working_set_bytes: u64,
+    pub private_working_set_bytes: u64,
+    pub private_commit_bytes: u64,
+}
+
+/// Query current process memory metrics directly from Win32 kernel32/PSAPI.
+pub fn query_process_memory_metrics() -> ProcessMemoryMetrics {
+    let mut out = ProcessMemoryMetrics::default();
+    unsafe {
+        let proc = GetCurrentProcess();
+        let mut pmc = PROCESS_MEMORY_COUNTERS_EX::default();
+        pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        if K32GetProcessMemoryInfo(
+            proc,
+            &mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+            pmc.cb,
+        )
+        .as_bool()
+        {
+            out.working_set_bytes = pmc.WorkingSetSize as u64;
+            out.private_commit_bytes = pmc.PrivateUsage as u64;
+        }
+
+        let mut si = SYSTEM_INFO::default();
+        GetSystemInfo(&mut si);
+        let page_size = (si.dwPageSize as u64).max(4096);
+
+        // Buffer layout matches PSAPI_WORKING_SET_INFORMATION: [NumberOfEntries, block_0, block_1, ...]
+        let mut cap_entries = ((out.working_set_bytes / page_size) as usize + 512).max(2048);
+        for _ in 0..4 {
+            let mut words = vec![0usize; 1 + cap_entries];
+            let bytes = (words.len() * size_of::<usize>()) as u32;
+            let ok = K32QueryWorkingSet(proc, words.as_mut_ptr() as *mut core::ffi::c_void, bytes)
+                .as_bool();
+            let count = words[0];
+            if ok {
+                let n = count.min(cap_entries);
+                // Bit 8 of PSAPI_WORKING_SET_BLOCK.Flags is `Shared` (0 = Private Working Set page).
+                let private_pages = words[1..1 + n]
+                    .iter()
+                    .filter(|&&flags| (flags & (1usize << 8)) == 0)
+                    .count() as u64;
+                out.private_working_set_bytes = private_pages.saturating_mul(page_size);
+                break;
+            }
+            if count > cap_entries {
+                cap_entries = count + 512;
+            } else {
+                break;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_memory_metrics_distinguish_working_set_private_ws_and_commit() {
+        let mem = query_process_memory_metrics();
+        assert!(mem.working_set_bytes > 0);
+        assert!(mem.private_working_set_bytes > 0);
+        assert!(mem.private_commit_bytes > 0);
+        assert!(mem.private_working_set_bytes <= mem.working_set_bytes);
+    }
 
     #[test]
     fn clock_is_24h_hh_mm() {

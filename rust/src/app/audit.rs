@@ -227,14 +227,38 @@ pub(super) fn run_perf_audit(app: &mut App, out_path: &Path) -> Result<(), Strin
         t0,
     );
     snap_immediate(app);
+    // 20 hover expand/collapse cycles under reduced-motion deterministic renders.
+    let m_before_hover = metrics::snapshot();
+    for cycle in 0..20u64 {
+        let ts = t0 + 1_000 + cycle * 200;
+        app.sm.handle_event(&PointerHoverChanged(true), ts);
+        snap_immediate(app);
+        app.sm.handle_event(&PointerHoverChanged(false), ts + 100);
+        app.sm.tick(ts + 300);
+        snap_immediate(app);
+    }
+    let m_after_hover = metrics::snapshot();
+
+    // Background timer running while hidden/idle must schedule only completion deadline.
+    app.sm.handle_event(&ClearMedia, t0 + 10_000);
+    app.sm
+        .handle_event(&SelectMode(PanelMode::Focus), t0 + 10_000);
+    app.sm.handle_event(&TimerToggle, t0 + 10_000);
+    app.sm
+        .handle_event(&PointerHoverChanged(false), t0 + 10_000);
+    app.sm.tick(t0 + 10_200);
+    snap_immediate(app);
     let m_final = metrics::snapshot();
+    let mem = crate::platform::win_util::query_process_memory_metrics();
 
     let report = format!(
-        "static_extra_renders={}\nstatic_extra_presents={}\nartwork_conversions={}\nartwork_cache_hits={}\ntotal_render_requests={}\ntotal_actual_renders={}\ntotal_present_calls={}\nwidget_updates={}\nscheduler_wakeups={}\nnative_timer_deliveries={}\nempty_timer_deliveries={}\nnative_timer_arms={}\nnative_timer_cancels={}\nscheduler_tasks_executed={}\nscheduler_tasks_cancelled={}\nworker_wakeups={}\n",
+        "static_extra_renders={}\nstatic_extra_presents={}\nartwork_conversions={}\nartwork_cache_hits={}\nhover_20_cycles_renders={}\nhover_20_cycles_presents={}\ntotal_render_requests={}\ntotal_actual_renders={}\ntotal_present_calls={}\nwidget_updates={}\nscheduler_wakeups={}\nnative_timer_deliveries={}\nempty_timer_deliveries={}\nnative_timer_arms={}\nnative_timer_cancels={}\nscheduler_tasks_executed={}\nscheduler_tasks_cancelled={}\nworker_wakeups={}\nworking_set_bytes={}\nprivate_working_set_bytes={}\nprivate_commit_bytes={}\n",
         m_static.actual_renders - m_after_initial.actual_renders,
         m_static.present_calls - m_after_initial.present_calls,
         m_final.artwork_conversions,
         m_final.artwork_cache_hits,
+        m_after_hover.actual_renders - m_before_hover.actual_renders,
+        m_after_hover.present_calls - m_before_hover.present_calls,
         m_final.render_requests,
         m_final.actual_renders,
         m_final.present_calls,
@@ -247,6 +271,9 @@ pub(super) fn run_perf_audit(app: &mut App, out_path: &Path) -> Result<(), Strin
         m_final.scheduler_tasks_executed,
         m_final.scheduler_tasks_cancelled,
         m_final.worker_wakeups,
+        mem.working_set_bytes,
+        mem.private_working_set_bytes,
+        mem.private_commit_bytes,
     );
     fs::write(out_path, &report).map_err(|e| format!("write perf report failed: {e}"))?;
     print!("{report}");
@@ -386,9 +413,7 @@ pub(super) fn run_idle_timer_test(
     let idle_renders = m_after
         .actual_renders
         .saturating_sub(m_before.actual_renders);
-    let idle_presents = m_after
-        .present_calls
-        .saturating_sub(m_before.present_calls);
+    let idle_presents = m_after.present_calls.saturating_sub(m_before.present_calls);
 
     if idle_deliveries != 0 || idle_empty != 0 || idle_renders != 0 || idle_presents != 0 {
         return Err(format!(

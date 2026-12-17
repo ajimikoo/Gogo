@@ -203,7 +203,10 @@ mod tests {
         assert_eq!(timer.plan_sync(None, false), NativeTimerAction::Noop);
 
         // Arm for deadline 1000.
-        assert_eq!(timer.plan_sync(Some(1_000), false), NativeTimerAction::Arm(1_000));
+        assert_eq!(
+            timer.plan_sync(Some(1_000), false),
+            NativeTimerAction::Arm(1_000)
+        );
         timer.on_arm_succeeded(1_000);
         assert!(timer.is_armed());
 
@@ -222,16 +225,28 @@ mod tests {
     #[test]
     fn native_timer_state_rearms_after_stale_early_delivery_and_handles_settimer_failure() {
         let mut timer = NativeTimerState::new();
-        assert_eq!(timer.plan_sync(Some(5_000), false), NativeTimerAction::Arm(5_000));
+        assert_eq!(
+            timer.plan_sync(Some(5_000), false),
+            NativeTimerAction::Arm(5_000)
+        );
         timer.on_arm_failed();
-        assert!(!timer.is_armed(), "failed SetTimer must not mark timer armed");
+        assert!(
+            !timer.is_armed(),
+            "failed SetTimer must not mark timer armed"
+        );
 
         // Retry succeeds.
-        assert_eq!(timer.plan_sync(Some(5_000), false), NativeTimerAction::Arm(5_000));
+        assert_eq!(
+            timer.plan_sync(Some(5_000), false),
+            NativeTimerAction::Arm(5_000)
+        );
         timer.on_arm_succeeded(5_000);
         assert!(timer.is_armed());
 
         // Stale WM_TIMER fires early while deadline 5000 is still in future -> re-arms!
-        assert_eq!(timer.plan_sync(Some(5_000), true), NativeTimerAction::Arm(5_000));
+        assert_eq!(
+            timer.plan_sync(Some(5_000), true),
+            NativeTimerAction::Arm(5_000)
+        );
     }
 }
