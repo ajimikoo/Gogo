@@ -539,12 +539,14 @@ pub(super) fn run_motion_benchmark(
             let mut prev_frame_t: Option<Instant> = None;
             let start_sim = *sim_now;
             let mut mid = mid_event;
+            let mut content_dirty = true;
 
             for frame_idx in 0..90u32 {
                 if let Some((at_frame, ref mut cb)) = mid {
                     if frame_idx == at_frame {
                         let prev_s = app.sm.state().visual_state;
                         cb(app, *sim_now);
+                        content_dirty = true;
                         let g2 = app.geometry();
                         let exp2 = g2.state == VisualState::Expanded;
                         app.motion.retarget(
@@ -576,13 +578,29 @@ pub(super) fn run_motion_benchmark(
                     first_geom_us = input_t.elapsed().as_micros() as u64;
                 }
 
-                let snap_t0 = Instant::now();
-                let ui = widgets::snapshot_with_target(app.sm.state(), &g, live, *sim_now);
-                let snapshot_us = snap_t0.elapsed().as_micros() as u64;
-
-                let apply_t0 = Instant::now();
-                app.overlay.apply(&ui);
-                let apply_us = apply_t0.elapsed().as_micros() as u64;
+                let used_fast_morph = !content_dirty && app.overlay.can_fast_morph();
+                let (snapshot_us, apply_us) = if used_fast_morph {
+                    let apply_t0 = Instant::now();
+                    app.overlay.apply_morph_geometry(
+                        live.visible,
+                        live.local_body.x,
+                        live.local_body.y,
+                        live.local_body.width,
+                        live.local_body.height,
+                        live.metrics.corner_radius,
+                        live.metrics.shoulder,
+                        live.metrics.top_gap,
+                    );
+                    (0u64, apply_t0.elapsed().as_micros() as u64)
+                } else {
+                    let snap_t0 = Instant::now();
+                    let ui = widgets::snapshot_with_target(app.sm.state(), &g, live, *sim_now);
+                    let snap_us = snap_t0.elapsed().as_micros() as u64;
+                    let apply_t0 = Instant::now();
+                    app.overlay.apply(&ui);
+                    content_dirty = false;
+                    (snap_us, apply_t0.elapsed().as_micros() as u64)
+                };
 
                 let r = app.overlay.render_now_timed();
                 if frame_idx == 0 {
@@ -615,7 +633,7 @@ pub(super) fn run_motion_benchmark(
                     total_cpu_us,
                     rendered: r.rendered,
                     presented: r.presented,
-                    fast_path_morph: false,
+                    fast_path_morph: used_fast_morph,
                     dwm_cframe_displayed: query_dwm_cframe_displayed(),
                 });
 
@@ -924,6 +942,108 @@ pub(super) fn run_motion_benchmark(
 
     let report = recorder.build_report(display, runs, warmup_secs);
     recorder.write_reports(&report, out_dir)?;
+
+    // Capture representative intermediate animation frames outside timed runs.
+    capture_intermediate_morph_frames(app, &out_dir.join("intermediate"), sim_now)?;
+
     set_enabled(false);
+    Ok(())
+}
+
+fn capture_intermediate_morph_frames(
+    app: &mut App,
+    dir: &Path,
+    mut sim_now: u64,
+) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("create_dir_all intermediate failed: {e}"))?;
+    app.sm.handle_event(&SetReducedMotion(false), sim_now);
+    app.sm.handle_event(&SetShape(OverlayShape::Notch), sim_now);
+    app.sm.handle_event(&ToggleSimulatedMedia, sim_now);
+    if app.sm.state().media.is_none() {
+        app.sm.handle_event(&ToggleSimulatedMedia, sim_now);
+    }
+    app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+    app.sm.tick(sim_now + 200);
+    sim_now += 250;
+    snap_immediate(app);
+
+    let render_at = |app: &mut App, t: u64, name: &str| -> Result<(), String> {
+        let g = app.geometry();
+        let live = app.motion.live_contour_geometry(&g, t);
+        let ui = widgets::snapshot_with_target(app.sm.state(), &g, &live, t);
+        app.overlay.apply(&ui);
+        let _ = app.overlay.render_now();
+        save_overlay_png(&app.overlay, &live, &dir.join(format!("{name}.png")))
+    };
+
+    // Expand Notch -> Expanded Music at ~25%, ~50%, ~75% of ~320ms duration
+    app.sm.handle_event(&PointerHoverChanged(true), sim_now);
+    let g_exp = app.geometry();
+    app.motion.retarget(
+        &g_exp.metrics,
+        g_exp.shape,
+        g_exp.visible,
+        true,
+        false,
+        false,
+        false,
+        sim_now,
+    );
+    render_at(app, sim_now + 55, "expand_25")?;
+    render_at(app, sim_now + 115, "expand_50")?;
+    render_at(app, sim_now + 190, "expand_75")?;
+    sim_now += 500;
+    snap_immediate(app);
+
+    // Collapse Expanded Music -> Compact Music at ~25%, ~50%, ~75%
+    app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+    app.sm.tick(sim_now + 100);
+    sim_now += 100;
+    let g_col = app.geometry();
+    app.motion.retarget(
+        &g_col.metrics,
+        g_col.shape,
+        g_col.visible,
+        false,
+        true,
+        false,
+        false,
+        sim_now,
+    );
+    render_at(app, sim_now + 45, "collapse_25")?;
+    render_at(app, sim_now + 95, "collapse_50")?;
+    render_at(app, sim_now + 155, "collapse_75")?;
+    sim_now += 500;
+    snap_immediate(app);
+
+    // Mid-flight hover reversal (expand for 80ms, then reverse to collapse)
+    app.sm.handle_event(&PointerHoverChanged(true), sim_now);
+    let g_rev1 = app.geometry();
+    app.motion.retarget(
+        &g_rev1.metrics,
+        g_rev1.shape,
+        g_rev1.visible,
+        true,
+        false,
+        false,
+        false,
+        sim_now,
+    );
+    sim_now += 80;
+    app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+    app.sm.tick(sim_now + 90);
+    let g_rev2 = app.geometry();
+    app.motion.retarget(
+        &g_rev2.metrics,
+        g_rev2.shape,
+        g_rev2.visible,
+        false,
+        true,
+        false,
+        false,
+        sim_now,
+    );
+    render_at(app, sim_now + 45, "reversal_mid")?;
+
     Ok(())
 }

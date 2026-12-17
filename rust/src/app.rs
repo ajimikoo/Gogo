@@ -100,6 +100,7 @@ struct App {
     suppress_until: u64,
     summon: u32,
     collapsing: bool,
+    ui_content_dirty: bool,
     frame_clock: FrameClock,
     scheduler: DeadlineScheduler<TaskKey>,
     native_timer: NativeTimerState,
@@ -263,6 +264,7 @@ pub fn run() -> Result<(), String> {
         suppress_until: now() + 1500,
         summon: registered_summon_message(),
         collapsing: false,
+        ui_content_dirty: true,
         frame_clock,
         scheduler: DeadlineScheduler::default(),
         native_timer: NativeTimerState::new(),
@@ -382,6 +384,7 @@ impl App {
             .set_canvas(g.surface_dip.width, g.surface_dip.height, g.dpi_scale)?;
         self.overlay.set_position_px(g.surface_px.x, g.surface_px.y);
         self.motion.snap_to(&g.metrics, g.shape, g.visible, now());
+        self.ui_content_dirty = true;
         if !self.draw() {
             return Err("Failed to present overlay".into());
         }
@@ -394,14 +397,28 @@ impl App {
         let live_buf = moving.then(|| self.motion.live_contour_geometry(&g, t));
         let live = live_buf.as_ref().unwrap_or(&g);
         self.collapsing &= moving;
-        let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, live, t);
-        let mut focus = self.focus_rect();
-        if focus.width > 0.0 && focus.height > 0.0 {
-            focus.x -= g.local_body.x;
-            focus.y -= g.local_body.y;
+        if !self.ui_content_dirty && self.overlay.can_fast_morph() {
+            self.overlay.apply_morph_geometry(
+                live.visible,
+                live.local_body.x,
+                live.local_body.y,
+                live.local_body.width,
+                live.local_body.height,
+                live.metrics.corner_radius,
+                live.metrics.shoulder,
+                live.metrics.top_gap,
+            );
+        } else {
+            let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, live, t);
+            let mut focus = self.focus_rect();
+            if focus.width > 0.0 && focus.height > 0.0 {
+                focus.x -= g.local_body.x;
+                focus.y -= g.local_body.y;
+            }
+            ui.focus = focus;
+            self.overlay.apply(&ui);
+            self.ui_content_dirty = false;
         }
-        ui.focus = focus;
-        self.overlay.apply(&ui);
         let ok = self.overlay.render_now();
         self.overlay
             .set_click_through_all(self.collapsing || !live.visible);
@@ -648,6 +665,7 @@ impl App {
                     t,
                 );
             }
+            self.ui_content_dirty = true;
             self.draw();
         }
         unsafe {

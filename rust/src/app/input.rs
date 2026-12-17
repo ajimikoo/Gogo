@@ -117,6 +117,7 @@ impl App {
                         self.dispatch(ev);
                     } else {
                         self.sm.handle_event(&ev, t);
+                        self.ui_content_dirty = true;
                         self.draw();
                     }
                 }
@@ -137,6 +138,7 @@ impl App {
             VK_TAB => {
                 let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 self.focus = step_focus(&g, s, self.focus, reverse);
+                self.ui_content_dirty = true;
                 self.draw();
             }
             VK_SPACE | VK_RETURN if self.focus.is_control() => self.activate(self.focus),
@@ -211,6 +213,7 @@ impl App {
                     match action {
                         Some(WidgetTaskAction::Dispatch(ev)) => self.dispatch(ev),
                         Some(WidgetTaskAction::Redraw) => {
+                            self.ui_content_dirty = true;
                             self.draw();
                         }
                         Some(WidgetTaskAction::Handled) | None => {}

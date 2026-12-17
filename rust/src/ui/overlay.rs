@@ -428,6 +428,93 @@ impl OverlayHost {
         }
     }
 
+    /// Returns `true` once a full `UiState` snapshot has been applied and the
+    /// overlay can take the zero-allocation morph geometry fast path.
+    #[inline]
+    pub fn can_fast_morph(&self) -> bool {
+        self.last_applied.is_some() && !self.force_redraw
+    }
+
+    /// Zero-allocation fast path for animation frames where only the live shell
+    /// morph contour changed (`body_x/y/w/h`, `corner_radius`, `shoulder`,
+    /// `top_gap`, `visible`). Avoids rebuilding `UiState`, cloning strings/labels,
+    /// or touching unchanged Slint layout/content properties.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_morph_geometry(
+        &mut self,
+        visible: bool,
+        body_x: f32,
+        body_y: f32,
+        body_w: f32,
+        body_h: f32,
+        corner_radius: f32,
+        shoulder: f32,
+        top_gap: f32,
+    ) -> bool {
+        let Some(prev) = self.last_applied.as_mut() else {
+            return false;
+        };
+        let bx = sanitize(body_x);
+        let by = sanitize(body_y);
+        let bw = sanitize(body_w);
+        let bh = sanitize(body_h);
+        let cr = sanitize(corner_radius);
+        let sh = sanitize(shoulder);
+        let tg = sanitize(top_gap);
+
+        let changed = prev.visible != visible
+            || (prev.body_x - bx).abs() > 0.005
+            || (prev.body_y - by).abs() > 0.005
+            || (prev.body_w - bw).abs() > 0.005
+            || (prev.body_h - bh).abs() > 0.005
+            || (prev.corner_radius - cr).abs() > 0.005
+            || (prev.shoulder - sh).abs() > 0.005
+            || (prev.top_gap - tg).abs() > 0.005;
+
+        if !changed && !self.force_redraw {
+            return false;
+        }
+
+        let c = &self.component;
+        if prev.visible != visible {
+            c.set_overlay_visible(visible);
+            prev.visible = visible;
+        }
+        if (prev.body_x - bx).abs() > 0.005 {
+            c.set_body_x(bx);
+            prev.body_x = bx;
+        }
+        if (prev.body_y - by).abs() > 0.005 {
+            c.set_body_y(by);
+            prev.body_y = by;
+        }
+        if (prev.body_w - bw).abs() > 0.005 {
+            c.set_body_w(bw);
+            prev.body_w = bw;
+        }
+        if (prev.body_h - bh).abs() > 0.005 {
+            c.set_body_h(bh);
+            prev.body_h = bh;
+        }
+        if (prev.corner_radius - cr).abs() > 0.005 {
+            c.set_corner_radius(cr);
+            prev.corner_radius = cr;
+        }
+        if (prev.shoulder - sh).abs() > 0.005 {
+            c.set_shoulder(sh);
+            prev.shoulder = sh;
+        }
+        if (prev.top_gap - tg).abs() > 0.005 {
+            c.set_top_gap(tg);
+            prev.top_gap = tg;
+        }
+
+        self.force_redraw = false;
+        self.window.request_redraw();
+        metrics::record_render_request();
+        true
+    }
+
     /// Push a complete view-model snapshot into the Slint component, separating
     /// geometry, content, label, and artwork invalidations. Static snapshots
     /// avoid Slint property updates and suppress unnecessary redraws.
