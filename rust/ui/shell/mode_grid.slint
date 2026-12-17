@@ -8,9 +8,9 @@ component ModeTileGlyph inherits Rectangle {
     in property <int> kind: 0;
     in property <color> accent: #FF9585;
 
-    width: 30.0 * root.f * 1px;
-    height: 30.0 * root.f * 1px;
-    border-radius: 8.5 * root.f * 1px;
+    width: 32.0 * root.f * 1px;
+    height: 32.0 * root.f * 1px;
+    border-radius: 9.5 * root.f * 1px;
     background: @linear-gradient(155deg, root.accent.brighter(0.18), root.accent.darker(0.28));
 
     // Kind 0: Music eighth-notes
@@ -128,20 +128,20 @@ export component ModeGridPanel inherits Rectangle {
         height: item.h * root.my * 1px;
         border-radius: 15.0 * root.f * 1px;
         background: item.selected ? (root.high-contrast ? #141414 : Tokens.ctrl-bg) : transparent;
-        border-width: item.focused ? 1.8px : 0px;
-        border-color: item.focused ? #39BCFF : transparent;
+        border-width: item.focused ? 1.8px : (item.selected ? 1.0px : 0px);
+        border-color: item.focused ? #39BCFF : (item.selected ? item.accent.transparentize(0.62) : transparent);
 
         if item.selected : CheckmarkGlyph {
-            x: parent.width - 17.0 * root.f * 1px;
-            y: 9.5 * root.f * 1px;
-            width: 9.0 * root.f * 1px;
-            height: 7.0 * root.f * 1px;
+            x: parent.width - 15.5 * root.f * 1px;
+            y: 8.5 * root.f * 1px;
+            width: 9.5 * root.f * 1px;
+            height: 7.5 * root.f * 1px;
             tint: item.accent;
         }
 
         ModeTileGlyph {
             x: (parent.width - self.width) * 0.5;
-            y: max(8.0 * root.f * 1px, (parent.height - 50.0 * root.f * 1px) * 0.5);
+            y: max(7.0 * root.f * 1px, (parent.height - 52.0 * root.f * 1px) * 0.5);
             f: root.f;
             kind: item.kind;
             accent: item.accent;
@@ -149,13 +149,13 @@ export component ModeGridPanel inherits Rectangle {
 
         Text {
             x: 4.0 * root.f * 1px;
-            y: max(8.0 * root.f * 1px, (parent.height - 50.0 * root.f * 1px) * 0.5) + 36.0 * root.f * 1px;
+            y: max(7.0 * root.f * 1px, (parent.height - 52.0 * root.f * 1px) * 0.5) + 37.5 * root.f * 1px;
             width: parent.width - 8.0 * root.f * 1px;
             height: 16.0 * root.f * 1px;
             text: item.name;
             color: item.selected ? Tokens.fg-primary : Tokens.fg-secondary;
-            font-size: 11.5 * root.f * 1px;
-            font-weight: item.selected ? 600 : 500;
+            font-size: 11.8 * root.f * 1px;
+            font-weight: item.selected ? 700 : 500;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;

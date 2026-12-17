@@ -22,7 +22,18 @@ pub fn snapshot_with_target(
         .iter()
         .position(|&m| m == s.active_mode)
         .unwrap_or(0);
-    let mode_acc = s.active_mode.accent();
+    let mode_acc = if s.active_mode == PanelMode::Music {
+        s.media.as_ref().map_or_else(
+            || Rgb {
+                r: 0x39,
+                g: 0xBC,
+                b: 0xFF,
+            },
+            |m| m.accent,
+        )
+    } else {
+        s.active_mode.accent()
+    };
     let grid_items = s
         .grid_modes
         .iter()
@@ -80,7 +91,7 @@ pub fn snapshot_with_target(
         audio_available: d.audio_available,
         volume_pct: d.volume_pct,
         muted: d.muted,
-        output_name: d.output_name.clone(),
+        output_name: format_compact_output_name(&d.output_name),
         has_battery: d.has_battery,
         battery_pct: d.battery_pct,
         charging: d.charging,
@@ -234,6 +245,44 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
     })
 }
 
+/// Compact verbose Windows WASAPI friendly names (e.g. "Speakers (Realtek(R) Audio)")
+/// into clean display names that fit the Device card header without awkward truncation.
+pub fn format_compact_output_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() <= 20 {
+        return trimmed.to_string();
+    }
+    if let (Some(open), Some(close)) = (trimmed.find('('), trimmed.rfind(')')) {
+        if open > 0 && close > open {
+            let head = trimmed[..open].trim();
+            let inner = trimmed[open + 1..close].trim();
+            let cleaned_inner = inner
+                .replace("(R)", "")
+                .replace("(TM)", "")
+                .replace("High Definition Audio", "")
+                .replace("Audio Device", "")
+                .replace("Audio", "")
+                .replace("Stereo", "")
+                .replace("Hands-Free", "");
+            let cleaned_inner = cleaned_inner
+                .trim_start_matches(|c: char| c.is_ascii_digit() || c == '-' || c == ' ')
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !cleaned_inner.is_empty() {
+                let compact = format!("{head} ({cleaned_inner})");
+                if compact.chars().count() <= 22 {
+                    return compact;
+                }
+            }
+            if !head.is_empty() {
+                return head.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +304,44 @@ mod tests {
 
         assert_eq!(cover.hash, 42);
         assert!(Arc::ptr_eq(&cover.rgba8, &pixels));
+    }
+
+    #[test]
+    fn compact_output_name_avoids_awkward_wasapi_truncation() {
+        assert_eq!(
+            format_compact_output_name("Speakers (Realtek(R) Audio)"),
+            "Speakers (Realtek)"
+        );
+        assert_eq!(
+            format_compact_output_name("Speakers (Realtek High Definition Audio)"),
+            "Speakers (Realtek)"
+        );
+        assert_eq!(
+            format_compact_output_name("Headphones (2- Sony WH-1000XM5 Stereo)"),
+            "Headphones"
+        );
+        assert_eq!(format_compact_output_name("AirPods Pro"), "AirPods Pro");
+    }
+
+    #[test]
+    fn music_header_accent_uses_media_or_cyan_instead_of_coral() {
+        let mut state = AppState::default();
+        state.active_mode = PanelMode::Music;
+        let view_empty = snapshot(&state, &OverlayGeometry::default(), 0);
+        assert_eq!(view_empty.active_mode_accent, (0x39, 0xBC, 0xFF));
+
+        let mut media = MediaTrack::default();
+        media.accent = Rgb {
+            r: 0x05,
+            g: 0xCE,
+            b: 0xEC,
+        };
+        state.media = Some(media);
+        let view_playing = snapshot(&state, &OverlayGeometry::default(), 0);
+        assert_eq!(view_playing.active_mode_accent, (0x05, 0xCE, 0xEC));
+
+        state.active_mode = PanelMode::Device;
+        let view_device = snapshot(&state, &OverlayGeometry::default(), 0);
+        assert_eq!(view_device.active_mode_accent, (0x5B, 0xEF, 0xB1));
     }
 }

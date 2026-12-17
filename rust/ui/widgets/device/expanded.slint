@@ -61,12 +61,12 @@ export component ExpandedDevicePanel inherits Rectangle {
     Text {
         x: 30.0 * root.f * root.mx * 1px;
         y: 49.0 * root.f * root.my * 1px;
-        width: max(40.0 * root.f * 1px, parent.width - 60.0 * root.f * root.mx * 1px - (root.meta-line != "" ? 182.0 * root.f * root.mx * 1px : 0px));
+        width: max(40.0 * root.f * 1px, parent.width - 60.0 * root.f * root.mx * 1px - (root.meta-line != "" ? 168.0 * root.f * root.mx * 1px : 0px));
         height: 20.0 * root.f * root.my * 1px;
         text: root.output-name != "" ? root.output-name : root.label-volume;
         color: Tokens.fg-primary;
-        font-size: 13.5 * root.f * 1px;
-        font-weight: 600;
+        font-size: 13.8 * root.f * 1px;
+        font-weight: 700;
         horizontal-alignment: left;
         vertical-alignment: center;
         overflow: elide;
@@ -75,14 +75,14 @@ export component ExpandedDevicePanel inherits Rectangle {
 
     // Compact secondary status on right of card header (Battery & Brightness).
     if root.meta-line != "" : Text {
-        x: parent.width - 206.0 * root.f * root.mx * 1px;
+        x: parent.width - 194.0 * root.f * root.mx * 1px;
         y: 50.0 * root.f * root.my * 1px;
-        width: 176.0 * root.f * root.mx * 1px;
+        width: 164.0 * root.f * root.mx * 1px;
         height: 18.0 * root.f * root.my * 1px;
         text: root.meta-line;
         color: root.sec-col;
-        font-size: 10.0 * root.f * 1px;
-        font-weight: 400;
+        font-size: 10.5 * root.f * 1px;
+        font-weight: 500;
         horizontal-alignment: right;
         vertical-alignment: center;
         overflow: elide;
@@ -133,8 +133,8 @@ export component ExpandedDevicePanel inherits Rectangle {
         height: 18.0 * root.f * root.my * 1px;
         text: root.audio-available ? root.volume-text : root.label-unavailable;
         color: root.sec-col;
-        font-size: 11.5 * root.f * 1px;
-        font-weight: 500;
+        font-size: 11.8 * root.f * 1px;
+        font-weight: 600;
         horizontal-alignment: right;
         vertical-alignment: center;
         overflow: elide;

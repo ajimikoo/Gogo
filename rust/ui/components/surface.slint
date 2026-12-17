@@ -23,27 +23,7 @@ export component IslandSurface inherits Rectangle {
 
     property <color> fill-col: root.high-contrast ? Tokens.surface-hc-bg : Tokens.surface-bg;
 
-    // Subtle elevation drop shadow underneath expanded or floating capsule surfaces.
-    Rectangle {
-        visible: root.surface-visible && root.visual-state > 0 && (!root.notch || root.visual-state >= 3);
-        x: (root.body-x - 6.0 * root.f) * 1px;
-        y: (root.body-y + 5.0 * root.f) * 1px;
-        width: (root.body-w + 12.0 * root.f) * 1px;
-        height: (root.body-h + 8.0 * root.f) * 1px;
-        border-radius: (root.corner-radius + 6.0 * root.f) * 1px;
-        background: #000000;
-        opacity: 0.055;
-    }
-    Rectangle {
-        visible: root.surface-visible && root.visual-state > 0 && (!root.notch || root.visual-state >= 3);
-        x: (root.body-x - 2.0 * root.f) * 1px;
-        y: (root.body-y + 2.5 * root.f) * 1px;
-        width: (root.body-w + 4.0 * root.f) * 1px;
-        height: (root.body-h + 4.0 * root.f) * 1px;
-        border-radius: (root.corner-radius + 2.0 * root.f) * 1px;
-        background: #000000;
-        opacity: 0.12;
-    }
+    // Clean surface contour without stepped multi-layer alpha rectangles that band on light wallpaper.
 
     // Left symmetric concave Notch shoulder.
     Path {
