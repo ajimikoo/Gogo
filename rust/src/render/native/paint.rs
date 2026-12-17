@@ -207,6 +207,8 @@ pub(super) struct Layer {
     pub sprite: SpriteVisual,
     pub offset: Option<Vector3>,
     pub visual_size: Option<Vector2>,
+    pub pos_track: Option<animation::Track3>,
+    pub size_track: Option<animation::Track2>,
     ink: Ink,
     surface_size: (i32, i32),
     dpi: f32,
@@ -1274,6 +1276,8 @@ impl Host {
                             sprite,
                             offset: None,
                             visual_size: None,
+                            pos_track: None,
+                            size_track: None,
                             ink: item.ink.clone(),
                             surface_size: (0, 0),
                             dpi: 0.0,
@@ -1355,56 +1359,93 @@ impl Host {
             }
 
             // Apply transforms & element-aware motion continuity:
+            let anim_now = Instant::now();
             if is_new {
                 layer.sprite.SetSize(visual_size)?;
                 layer.visual_size = Some(visual_size);
                 layer.offset = Some(target_pos);
                 layer.opacity = item.opacity;
+                layer.pos_track = None;
+                layer.size_track = None;
                 if animate_transitions && mode_changed && !item.id.is_shared_motion() {
                     // Newly entering secondary layer reveals cleanly without fading shared content.
-                    animation::animate_reveal_in(
-                        &self.c,
-                        &layer.sprite,
-                        target_pos,
-                        4.0 * self.dpi,
-                        160,
-                    )?;
+                    let slide_y = 4.0 * self.dpi;
+                    animation::animate_reveal_in(&self.c, &layer.sprite, target_pos, slide_y, 160)?;
+                    layer.pos_track = Some(animation::Track3 {
+                        from: Vector3 {
+                            y: target_pos.y + slide_y,
+                            ..target_pos
+                        },
+                        to: target_pos,
+                        start: anim_now,
+                        duration_ms: 160,
+                        gen: self.motion_gen,
+                    });
                 } else {
                     animation::snap_layer(&layer.sprite, target_pos, visual_size, item.opacity)?;
                 }
             } else {
-                // Retained layer! Keep it visible and glide smoothly when moving across layouts.
-                let prev_pos = layer.offset.unwrap_or(target_pos);
-                let prev_sz = layer.visual_size.unwrap_or(visual_size);
-                let pos_changed = (prev_pos.x - target_pos.x).abs() >= 0.25
-                    || (prev_pos.y - target_pos.y).abs() >= 0.25;
-                let sz_changed = (prev_sz.x - visual_size.x).abs() >= 0.25
-                    || (prev_sz.y - visual_size.y).abs() >= 0.25;
+                // Retained layer! Sample actual in-flight position/size on rapid reversal
+                // instead of restarting from the previous target.
+                let prev_target_pos = layer.offset.unwrap_or(target_pos);
+                let prev_target_sz = layer.visual_size.unwrap_or(visual_size);
+                let pos_changed = (prev_target_pos.x - target_pos.x).abs() >= 0.25
+                    || (prev_target_pos.y - target_pos.y).abs() >= 0.25;
+                let sz_changed = (prev_target_sz.x - visual_size.x).abs() >= 0.25
+                    || (prev_target_sz.y - visual_size.y).abs() >= 0.25;
 
                 if pos_changed {
                     changed = true;
+                    let cur_pos = layer
+                        .pos_track
+                        .as_ref()
+                        .filter(|tr| tr.gen <= self.motion_gen)
+                        .map(|tr| tr.current(anim_now))
+                        .unwrap_or(prev_target_pos);
                     if animate_transitions && item.id.is_shared_motion() {
                         animation::animate_offset(
                             &self.c,
                             &layer.sprite,
-                            prev_pos,
+                            cur_pos,
                             target_pos,
                             220,
                         )?;
+                        layer.pos_track = Some(animation::Track3 {
+                            from: cur_pos,
+                            to: target_pos,
+                            start: anim_now,
+                            duration_ms: 220,
+                            gen: self.motion_gen,
+                        });
                     } else {
                         let _ = layer.sprite.StopAnimation(&HSTRING::from("Offset"));
                         layer.sprite.SetOffset(target_pos)?;
+                        layer.pos_track = None;
                     }
                     layer.offset = Some(target_pos);
                 }
 
                 if sz_changed {
                     changed = true;
+                    let cur_sz = layer
+                        .size_track
+                        .as_ref()
+                        .filter(|tr| tr.gen <= self.motion_gen)
+                        .map(|tr| tr.current(anim_now))
+                        .unwrap_or(prev_target_sz);
                     if animate_transitions && item.id.animates_size() {
-                        animation::animate_size(&self.c, &layer.sprite, prev_sz, visual_size, 220)?;
+                        animation::animate_size(&self.c, &layer.sprite, cur_sz, visual_size, 220)?;
+                        layer.size_track = Some(animation::Track2 {
+                            from: cur_sz,
+                            to: visual_size,
+                            start: anim_now,
+                            duration_ms: 220,
+                            gen: self.motion_gen,
+                        });
                     } else {
                         let _ = layer.sprite.StopAnimation(&HSTRING::from("Size"));
                         layer.sprite.SetSize(visual_size)?;
+                        layer.size_track = None;
                     }
                     layer.visual_size = Some(visual_size);
                 }

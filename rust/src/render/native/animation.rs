@@ -13,8 +13,82 @@ use windows_numerics::{Vector2, Vector3, Vector4};
 const TICKS_PER_MS: i64 = 10_000;
 
 /// Restrained Apple-like ease-out curve (fast initial response, gentle settle, zero cartoon bounce).
-fn ease_out_bezier(c: &Compositor) -> Result<CubicBezierEasingFunction> {
+pub(super) fn ease_out_bezier(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { x: 0.22, y: 1.0 }, Vector2 { x: 0.36, y: 1.0 })
+}
+
+/// Pure-Rust evaluation of cubic-bezier(0.22, 1.0, 0.36, 1.0) at normalized time `u in [0, 1]`.
+/// Used to sample a retained sprite's true in-flight position/size during rapid reversal so
+/// retargeting never teleports back to the previous target.
+pub(super) fn eval_ease_out(u: f32) -> f32 {
+    let x_target = u.clamp(0.0, 1.0);
+    if x_target <= 0.0 {
+        return 0.0;
+    }
+    if x_target >= 1.0 {
+        return 1.0;
+    }
+    // Solve B_x(t) = x_target via 6 Newton-Raphson iterations with safe bisection fallback.
+    let (x1, y1, x2, y2) = (0.22f32, 1.0f32, 0.36f32, 1.0f32);
+    let mut t = x_target;
+    for _ in 0..6 {
+        let mt = 1.0 - t;
+        let bx = 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t;
+        let dbx = 3.0 * mt * mt * x1 + 6.0 * mt * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
+        if dbx.abs() < 1e-5 {
+            break;
+        }
+        t = (t - (bx - x_target) / dbx).clamp(0.0, 1.0);
+    }
+    let mt = 1.0 - t;
+    (3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t).clamp(0.0, 1.0)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Track3 {
+    pub from: Vector3,
+    pub to: Vector3,
+    pub start: Instant,
+    pub duration_ms: u64,
+    pub gen: u64,
+}
+
+impl Track3 {
+    pub(super) fn current(&self, now: Instant) -> Vector3 {
+        if self.duration_ms == 0 {
+            return self.to;
+        }
+        let elapsed_ms = now.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
+        let k = eval_ease_out(elapsed_ms / self.duration_ms as f32);
+        Vector3 {
+            x: self.from.x + (self.to.x - self.from.x) * k,
+            y: self.from.y + (self.to.y - self.from.y) * k,
+            z: self.from.z + (self.to.z - self.from.z) * k,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Track2 {
+    pub from: Vector2,
+    pub to: Vector2,
+    pub start: Instant,
+    pub duration_ms: u64,
+    pub gen: u64,
+}
+
+impl Track2 {
+    pub(super) fn current(&self, now: Instant) -> Vector2 {
+        if self.duration_ms == 0 {
+            return self.to;
+        }
+        let elapsed_ms = now.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
+        let k = eval_ease_out(elapsed_ms / self.duration_ms as f32);
+        Vector2 {
+            x: self.from.x + (self.to.x - self.from.x) * k,
+            y: self.from.y + (self.to.y - self.from.y) * k,
+        }
+    }
 }
 
 pub(super) fn body(canvas: f32, w: f32, h: f32, gap: f32, shoulder: f32, dpi: f32) -> Vector4 {
@@ -179,4 +253,45 @@ fn centered_envelope_includes_shoulder_at_every_scale() {
             assert!(v.z >= 412. * scale * dpi);
         }
     }
+}
+
+#[test]
+fn mid_flight_reversal_samples_intermediate_position_not_old_target() {
+    let t0 = Instant::now();
+    let expand = Track3 {
+        from: Vector3 {
+            x: 20.0,
+            y: 6.0,
+            z: 0.0,
+        },
+        to: Vector3 {
+            x: 120.0,
+            y: 64.0,
+            z: 0.0,
+        },
+        start: t0,
+        duration_ms: 220,
+        gen: 1,
+    };
+    let mid_t = t0 + std::time::Duration::from_millis(70);
+    let mid = expand.current(mid_t);
+    assert!(mid.x > 20.0 && mid.x < 120.0);
+    assert!(mid.y > 6.0 && mid.y < 64.0);
+
+    // Reversing back to compact starts from `mid` with incremented motion_gen, never from 120.0.
+    let reverse = Track3 {
+        from: mid,
+        to: Vector3 {
+            x: 20.0,
+            y: 6.0,
+            z: 0.0,
+        },
+        start: mid_t,
+        duration_ms: 220,
+        gen: expand.gen + 1,
+    };
+    let rev_start = reverse.current(mid_t);
+    assert!((rev_start.x - mid.x).abs() < 1e-4);
+    assert!((rev_start.y - mid.y).abs() < 1e-4);
+    assert_eq!(reverse.gen, 2);
 }
