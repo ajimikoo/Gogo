@@ -526,6 +526,7 @@ fn lyrics_fixture_resets_after_grid() {
     }
 }
 
+#[derive(Clone, Copy)]
 struct TransitionCheck {
     ready: bool,
     outcome: bool,
@@ -542,18 +543,28 @@ struct TransitionCheck {
     motion_target_h: f32,
     expected_w: f32,
     expected_h: f32,
-    expected_body: (f32, f32, f32, f32),
-    submitted_geom: Option<(f32, f32, f32, f32)>,
+    expected_outcome: crate::render::RenderedOutcome,
+    submitted_outcome: Option<crate::render::RenderedOutcome>,
 }
 
 fn validate_transition_submission(c: TransitionCheck) -> bool {
-    let geom_ok = if c.frames_submitted > 0 {
-        match c.submitted_geom {
-            Some((sx, sy, sw, sh)) => {
-                (sx - c.expected_body.0).abs() <= 1.0
-                    && (sy - c.expected_body.1).abs() <= 1.0
-                    && (sw - c.expected_body.2).abs() <= 1.0
-                    && (sh - c.expected_body.3).abs() <= 1.0
+    let outcome_ok = if c.frames_submitted > 0 {
+        match c.submitted_outcome {
+            Some(o) => {
+                let (sx, sy, sw, sh) = o.body_dip;
+                let (ex, ey, ew, eh) = c.expected_outcome.body_dip;
+                (sx - ex).abs() <= 1.0
+                    && (sy - ey).abs() <= 1.0
+                    && (sw - ew).abs() <= 1.0
+                    && (sh - eh).abs() <= 1.0
+                    && o.visual_state == c.expected_outcome.visual_state
+                    && o.active_tab == c.expected_outcome.active_tab
+                    && o.lyrics_open == c.expected_outcome.lyrics_open
+                    && o.mode_grid_open == c.expected_outcome.mode_grid_open
+                    && o.position_sec == c.expected_outcome.position_sec
+                    && o.cover_hash == c.expected_outcome.cover_hash
+                    && o.title_hash == c.expected_outcome.title_hash
+                    && o.layer_count > 0
             }
             None => false,
         }
@@ -568,11 +579,22 @@ fn validate_transition_submission(c: TransitionCheck) -> bool {
         && (!c.target_geom_changed || (c.moved && c.intermediate_submit))
         && (c.motion_target_w - c.expected_w).abs() < 0.01
         && (c.motion_target_h - c.expected_h).abs() < 0.01
-        && geom_ok
+        && outcome_ok
 }
 
 #[test]
-fn motion_validation_rejects_missing_post_interrupt_submission_and_stale_geometry() {
+fn motion_validation_rejects_missing_post_interrupt_submission_and_stale_outcome() {
+    let expected = crate::render::RenderedOutcome {
+        body_dip: (10.0, 0.0, 360.0, 180.0),
+        visual_state: 2,
+        active_tab: 0,
+        lyrics_open: false,
+        mode_grid_open: false,
+        position_sec: 73,
+        cover_hash: 0x1000_0001,
+        title_hash: crate::ui::overlay::outcome_hash_str("Demo Track"),
+        layer_count: 12,
+    };
     let base = TransitionCheck {
         ready: true,
         outcome: true,
@@ -589,28 +611,10 @@ fn motion_validation_rejects_missing_post_interrupt_submission_and_stale_geometr
         motion_target_h: 180.0,
         expected_w: 360.0,
         expected_h: 180.0,
-        expected_body: (10.0, 0.0, 360.0, 180.0),
-        submitted_geom: Some((10.0, 0.0, 360.0, 180.0)),
+        expected_outcome: expected,
+        submitted_outcome: Some(expected),
     };
-    assert!(validate_transition_submission(TransitionCheck {
-        ready: base.ready,
-        outcome: base.outcome,
-        interrupted: base.interrupted,
-        intermediate_event: base.intermediate_event,
-        settled: base.settled,
-        required: base.required,
-        frames_submitted: base.frames_submitted,
-        post_interrupt_submissions: base.post_interrupt_submissions,
-        target_geom_changed: base.target_geom_changed,
-        moved: base.moved,
-        intermediate_submit: base.intermediate_submit,
-        motion_target_w: base.motion_target_w,
-        motion_target_h: base.motion_target_h,
-        expected_w: base.expected_w,
-        expected_h: base.expected_h,
-        expected_body: base.expected_body,
-        submitted_geom: base.submitted_geom,
-    }));
+    assert!(validate_transition_submission(base));
 
     // Negative: renderer stopped submitting after interruption (e.g. M10/M11 bug).
     assert!(!validate_transition_submission(TransitionCheck {
@@ -620,23 +624,47 @@ fn motion_validation_rejects_missing_post_interrupt_submission_and_stale_geometr
 
     // Negative: renderer reported stale final geometry that disagrees with target by > 1 DIP.
     assert!(!validate_transition_submission(TransitionCheck {
-        ready: true,
-        outcome: true,
-        interrupted: false,
-        intermediate_event: false,
-        settled: true,
-        required: true,
-        frames_submitted: 4,
-        post_interrupt_submissions: 0,
-        target_geom_changed: true,
-        moved: true,
-        intermediate_submit: true,
-        motion_target_w: 360.0,
-        motion_target_h: 180.0,
-        expected_w: 360.0,
-        expected_h: 180.0,
-        expected_body: (10.0, 0.0, 360.0, 180.0),
-        submitted_geom: Some((10.0, 0.0, 220.0, 44.0)),
+        submitted_outcome: Some(crate::render::RenderedOutcome {
+            body_dip: (10.0, 0.0, 220.0, 44.0),
+            ..expected
+        }),
+        ..base
+    }));
+
+    // Negative: shell geometry matched, but content did not update after M09 mode-grid close.
+    assert!(!validate_transition_submission(TransitionCheck {
+        submitted_outcome: Some(crate::render::RenderedOutcome {
+            mode_grid_open: true,
+            ..expected
+        }),
+        ..base
+    }));
+
+    // Negative: shell geometry matched, but M11 playback tick was not rendered.
+    assert!(!validate_transition_submission(TransitionCheck {
+        submitted_outcome: Some(crate::render::RenderedOutcome {
+            position_sec: 72,
+            ..expected
+        }),
+        ..base
+    }));
+
+    // Negative: shell geometry matched, but M12 cover replacement was not uploaded.
+    assert!(!validate_transition_submission(TransitionCheck {
+        submitted_outcome: Some(crate::render::RenderedOutcome {
+            cover_hash: 0,
+            ..expected
+        }),
+        ..base
+    }));
+
+    // Negative: shell geometry submitted with zero rendered content layers.
+    assert!(!validate_transition_submission(TransitionCheck {
+        submitted_outcome: Some(crate::render::RenderedOutcome {
+            layer_count: 0,
+            ..expected
+        }),
+        ..base
     }));
 
     // Non-visual scenarios (M14, M16) remain valid with zero submissions.
@@ -656,8 +684,11 @@ fn motion_validation_rejects_missing_post_interrupt_submission_and_stale_geometr
         motion_target_h: 36.0,
         expected_w: 196.0,
         expected_h: 36.0,
-        expected_body: (20.0, 0.0, 196.0, 36.0),
-        submitted_geom: None,
+        expected_outcome: crate::render::RenderedOutcome {
+            body_dip: (20.0, 0.0, 196.0, 36.0),
+            ..expected
+        },
+        submitted_outcome: None,
     }));
 }
 
@@ -935,7 +966,30 @@ pub(super) fn run_motion_benchmark(
                 _ => false,
             };
             let final_g = app.geometry();
-            let submitted_geom = app.overlay.last_submitted_geometry();
+            let final_ui =
+                widgets::snapshot_with_target(app.sm.state(), &final_g, &final_g, *sim_now);
+            let expected_outcome = crate::render::RenderedOutcome {
+                body_dip: (
+                    final_g.local_body.x,
+                    final_g.local_body.y,
+                    final_g.local_body.width,
+                    final_g.local_body.height,
+                ),
+                visual_state: final_ui.visual_state,
+                active_tab: final_ui.active_tab,
+                lyrics_open: final_ui.is_music_lyrics_open(),
+                mode_grid_open: final_ui.mode_grid_open,
+                position_sec: final_ui.position_sec,
+                cover_hash: final_ui
+                    .cover
+                    .as_ref()
+                    .filter(|c| c.is_valid())
+                    .map(|c| c.hash)
+                    .unwrap_or(0),
+                title_hash: crate::ui::overlay::outcome_hash_str(&final_ui.title),
+                layer_count: 1,
+            };
+            let submitted_outcome = app.overlay.last_rendered_outcome();
             let valid = validate_transition_submission(TransitionCheck {
                 ready,
                 outcome,
@@ -952,17 +1006,12 @@ pub(super) fn run_motion_benchmark(
                 motion_target_h: app.motion.target_height(),
                 expected_w: final_g.metrics.width,
                 expected_h: final_g.metrics.height,
-                expected_body: (
-                    final_g.local_body.x,
-                    final_g.local_body.y,
-                    final_g.local_body.width,
-                    final_g.local_body.height,
-                ),
-                submitted_geom,
+                expected_outcome,
+                submitted_outcome,
             });
             if !valid {
                 eprintln!(
-                    "{scenario} ready={ready} outcome={outcome} moved={moved} pre={pre_interrupt_submissions} post={post_interrupt_submissions} total={frames_submitted} submitted_geom={submitted_geom:?}"
+                    "{scenario} ready={ready} outcome={outcome} moved={moved} pre={pre_interrupt_submissions} post={post_interrupt_submissions} total={frames_submitted} submitted_outcome={submitted_outcome:?} expected_outcome={expected_outcome:?}"
                 );
             }
             recorder.push_transition(TransitionLatencySample {

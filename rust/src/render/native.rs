@@ -1,7 +1,7 @@
 //! UI-thread desktop target with antialiased Direct2D shell geometry,
 //! retained semantic shared-element layers, and hardened resource recovery.
 use crate::ui::{
-    overlay::{create_overlay_window, RenderStepTiming},
+    overlay::{create_overlay_window, outcome_hash_str, RenderStepTiming, RenderedOutcome},
     UiState,
 };
 use std::collections::HashMap;
@@ -176,6 +176,18 @@ impl Device {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct SyncedContent {
+    visual_state: i32,
+    active_tab: i32,
+    lyrics_open: bool,
+    mode_grid_open: bool,
+    position_sec: u32,
+    cover_hash: u64,
+    title_hash: u64,
+    layer_count: usize,
+}
+
 pub struct Host {
     layers: Vec<Layer>,
     covers: Vec<(u64, CompositionSurfaceBrush)>,
@@ -185,7 +197,8 @@ pub struct Host {
     shell_surface: Option<CompositionDrawingSurface>,
     shell_surface_size: (i32, i32),
     last_shell_contour: Option<ShellContourPx>,
-    last_submitted_dip: Option<(f32, f32, f32, f32)>,
+    last_synced_content: Option<SyncedContent>,
+    last_submitted_outcome: Option<RenderedOutcome>,
     bounds: CompositionPropertySet,
     animating: bool,
     motion_gen: u64,
@@ -256,7 +269,8 @@ impl Host {
             shell_surface: None,
             shell_surface_size: (0, 0),
             last_shell_contour: None,
-            last_submitted_dip: None,
+            last_synced_content: None,
+            last_submitted_outcome: None,
             bounds,
             animating: false,
             motion_gen: 0,
@@ -284,10 +298,9 @@ impl Host {
         self.window.0
     }
 
-    /// Returns the last geometry `(body_x, body_y, body_w, body_h)` in DIPs
-    /// independently submitted by this renderer.
-    pub fn last_submitted_geometry(&self) -> Option<(f32, f32, f32, f32)> {
-        self.last_submitted_dip
+    /// Returns the independent visual outcome of the last frame submitted by this renderer.
+    pub fn last_rendered_outcome(&self) -> Option<RenderedOutcome> {
+        self.last_submitted_outcome
     }
 
     /// Returns milliseconds until the next autonomous recovery retry when a prior
@@ -547,13 +560,41 @@ impl Host {
             let t_sync = profile::start();
             let sync_res = self.sync_layers(&u_owned);
             profile::finish(Op::LayerSyncTotal, t_sync);
+            let synced = SyncedContent {
+                visual_state: u_owned.visual_state,
+                active_tab: u_owned.active_tab,
+                lyrics_open: u_owned.is_music_lyrics_open(),
+                mode_grid_open: u_owned.mode_grid_open,
+                position_sec: u_owned.position_sec,
+                cover_hash: u_owned
+                    .cover
+                    .as_ref()
+                    .filter(|c| c.is_valid())
+                    .map(|c| c.hash)
+                    .unwrap_or(0),
+                title_hash: outcome_hash_str(&u_owned.title),
+                layer_count: self.layers.len(),
+            };
             self.state = Some(u_owned);
-            changed |= sync_res?;
+            let did_sync = sync_res?;
+            self.last_synced_content = Some(synced);
+            changed |= did_sync;
             self.mode_just_changed = false;
         }
 
         if changed {
-            self.last_submitted_dip = Some(dip_rect);
+            let sc = self.last_synced_content.unwrap_or_default();
+            self.last_submitted_outcome = Some(RenderedOutcome {
+                body_dip: dip_rect,
+                visual_state: sc.visual_state,
+                active_tab: sc.active_tab,
+                lyrics_open: sc.lyrics_open,
+                mode_grid_open: sc.mode_grid_open,
+                position_sec: sc.position_sec,
+                cover_hash: sc.cover_hash,
+                title_hash: sc.title_hash,
+                layer_count: sc.layer_count,
+            });
         }
         Ok(changed)
     }

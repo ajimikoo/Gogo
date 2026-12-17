@@ -1,4 +1,5 @@
 mod native;
+pub use crate::ui::overlay::RenderedOutcome;
 use crate::ui::{
     overlay::{OverlayHost, RenderStepTiming},
     UiState,
@@ -179,10 +180,10 @@ impl Backend {
             Self::Native(b) => b.copy_bgra_pixels(),
         }
     }
-    pub fn last_submitted_geometry(&self) -> Option<(f32, f32, f32, f32)> {
+    pub fn last_rendered_outcome(&self) -> Option<RenderedOutcome> {
         match self {
-            Self::Software(b) => b.last_submitted_geometry(),
-            Self::Native(b) => b.last_submitted_geometry(),
+            Self::Software(b) => b.last_rendered_outcome(),
+            Self::Native(b) => b.last_rendered_outcome(),
         }
     }
     pub fn next_recovery_delay_ms(&self) -> Option<u64> {
