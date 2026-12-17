@@ -185,6 +185,12 @@ impl Backend {
             Self::Native(b) => b.last_submitted_geometry(),
         }
     }
+    pub fn next_recovery_delay_ms(&self) -> Option<u64> {
+        match self {
+            Self::Software(_) => None,
+            Self::Native(b) => b.next_recovery_delay_ms(),
+        }
+    }
 }
 #[test]
 fn explicit_native_never_falls_back() {

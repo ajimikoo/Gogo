@@ -78,6 +78,18 @@ impl RecoveryController {
         delay
     }
 
+    /// Returns remaining milliseconds until the next autonomous recovery retry,
+    /// or `None` when the renderer is healthy (no retry deadline should be armed).
+    pub(super) fn next_retry_delay_ms(&self, now: Instant) -> Option<u64> {
+        match self.stage {
+            RecoveryStage::Healthy => None,
+            RecoveryStage::BackingOff { next_retry_at, .. } => {
+                let rem = next_retry_at.saturating_duration_since(now);
+                Some((rem.as_millis() as u64).max(1))
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn consecutive_failures(&self) -> u32 {
         match self.stage {
@@ -279,5 +291,69 @@ mod tests {
         assert!(!dirty);
         assert!(!geom_dirty);
         assert_eq!(ctrl.total_rebuilds(), 0);
+        assert_eq!(ctrl.next_retry_delay_ms(Instant::now()), None);
+    }
+
+    #[test]
+    fn autonomous_idle_recovery_schedules_and_clears_deadline_without_user_input() {
+        use crate::runtime::scheduler::DeadlineScheduler;
+        use crate::widgets::{shell_task_priority, ShellTaskId, TaskKey};
+
+        let mut scheduler = DeadlineScheduler::default();
+        let mut ctrl = RecoveryController::new();
+        let mut dirty = true;
+        let mut geom_dirty = true;
+        let mut ctx = ();
+        let key = TaskKey::Shell(ShellTaskId::Recovery);
+
+        // 1. Update fails, initial rebuild fails; app becomes completely idle.
+        let t0 = Instant::now();
+        let mono_t0 = 10_000u64;
+        let ok = run_with_recovery(
+            &mut ctx,
+            &mut ctrl,
+            &mut dirty,
+            &mut geom_dirty,
+            t0,
+            |_| Err(Fault::DeviceRemoved),
+            |_| Err(Fault::DeviceInit),
+        );
+        assert!(!ok);
+        assert!(dirty && geom_dirty);
+
+        // 2. Autonomous retry deadline is armed on the shared scheduler.
+        let delay = ctrl
+            .next_retry_delay_ms(t0)
+            .expect("failed recovery must schedule an autonomous retry");
+        assert_eq!(delay, BASE_BACKOFF_MS);
+        scheduler.schedule(
+            key,
+            mono_t0 + delay,
+            shell_task_priority(ShellTaskId::Recovery),
+        );
+        assert_eq!(scheduler.next_deadline_ms(), Some(mono_t0 + delay));
+
+        // 3. No user/media events occur; scheduler fires at deadline -> recovery succeeds.
+        let due = scheduler.take_due(mono_t0 + delay);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].key, key);
+
+        let t1 = t0 + Duration::from_millis(delay);
+        let recovered = run_with_recovery(
+            &mut ctx,
+            &mut ctrl,
+            &mut dirty,
+            &mut geom_dirty,
+            t1,
+            |_| Err(Fault::BeginDraw),
+            |_| Ok(true),
+        );
+        assert!(recovered);
+        assert!(!dirty && !geom_dirty);
+
+        // 4. Recovery deadline is cleared; zero further idle wakeups remain.
+        assert_eq!(ctrl.next_retry_delay_ms(t1), None);
+        scheduler.cancel(key);
+        assert_eq!(scheduler.next_deadline_ms(), None);
     }
 }

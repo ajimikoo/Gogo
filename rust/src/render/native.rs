@@ -288,6 +288,12 @@ impl Host {
         self.last_submitted_dip
     }
 
+    /// Returns milliseconds until the next autonomous recovery retry when a prior
+    /// graphics rebuild failed, or `None` when healthy.
+    pub fn next_recovery_delay_ms(&self) -> Option<u64> {
+        self.recovery.next_retry_delay_ms(Instant::now())
+    }
+
     pub fn set_canvas(&mut self, w: f32, h: f32, dpi: f32) -> std::result::Result<(), String> {
         self.dpi = dpi;
         self.region = None;
@@ -456,8 +462,6 @@ impl Host {
             .is_none_or(|prev| !prev.approx_eq(contour));
         if shell_changed {
             self.paint_shell_contour(contour)?;
-            self.last_shell_contour = Some(contour);
-            changed = true;
             // Clip content container to the live visual body so sprites never bleed into the AA margin.
             let (cw, ch) = (self.canvas_px.0 as f32, self.canvas_px.1 as f32);
             self.content_clip.SetLeftInset(contour.x.max(0.0))?;
@@ -466,6 +470,9 @@ impl Host {
             self.content_clip.SetTopInset(0.0)?;
             self.content_clip
                 .SetBottomInset((ch - (contour.y + contour.h)).max(0.0))?;
+            // Commit cached contour transactionally only after paint + all clip insets succeed.
+            self.last_shell_contour = Some(contour);
+            changed = true;
         }
 
         // 2. Update cross-process Win32 input routing region only when quantized integer contour changes.

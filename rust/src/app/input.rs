@@ -204,6 +204,9 @@ impl App {
                 }
                 TaskKey::Shell(ShellTaskId::Clock) => self.dispatch(clock()),
                 TaskKey::Shell(ShellTaskId::StateMachineDeadline) => self.dispatch(TickTimers),
+                TaskKey::Shell(ShellTaskId::Recovery) => {
+                    self.draw();
+                }
                 TaskKey::Widget {
                     widget_id,
                     local_id,

@@ -31,6 +31,7 @@ pub enum ShellTaskId {
     Guard,
     Clock,
     StateMachineDeadline,
+    Recovery,
 }
 
 /// Typed, collision-free scheduler task key for both shell and widget-owned work.
@@ -44,7 +45,9 @@ pub enum TaskKey {
 pub fn shell_task_priority(id: ShellTaskId) -> TaskPriority {
     match id {
         ShellTaskId::Frame | ShellTaskId::Guard => TaskPriority::Visual,
-        ShellTaskId::Clock | ShellTaskId::StateMachineDeadline => TaskPriority::Background,
+        ShellTaskId::Clock | ShellTaskId::StateMachineDeadline | ShellTaskId::Recovery => {
+            TaskPriority::Background
+        }
     }
 }
 

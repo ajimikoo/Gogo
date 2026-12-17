@@ -510,6 +510,11 @@ impl App {
         }
         let next_frame = self.frame_clock.on_frame_rendered(t, moving);
         self.arm_shell(ShellTaskId::Frame, next_frame);
+        let recovery_deadline = self
+            .overlay
+            .next_recovery_delay_ms()
+            .map(|delay_ms| now().saturating_add(delay_ms));
+        self.arm_shell(ShellTaskId::Recovery, recovery_deadline);
         ok
     }
     fn arm_shell(&mut self, id: ShellTaskId, at: Option<u64>) {
