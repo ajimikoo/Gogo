@@ -5,7 +5,9 @@ use crate::ui::{
     overlay::{OverlayHost, RenderStepTiming},
     UiState,
 };
-pub use compositor::CompositorStats;
+pub use compositor::{
+    query_dwm_timing_info, CaptureProvenance, CompositorResourceCounts, CompositorStats,
+};
 pub(crate) use native::capture::pump_capture;
 use windows::Win32::Foundation::HWND;
 
@@ -123,6 +125,48 @@ impl Backend {
         match self {
             Self::Compositor(b) => b.live_shell_bounds_dip(),
             _ => None,
+        }
+    }
+
+    pub fn compositor_submitted_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
+        match self {
+            Self::Compositor(b) => b.submitted_shell_bounds_dip(),
+            _ => None,
+        }
+    }
+
+    pub fn compositor_pending_settle_delay_ms(&self) -> Option<u64> {
+        match self {
+            Self::Compositor(b) => b.pending_region_settle_delay_ms(),
+            _ => None,
+        }
+    }
+
+    pub fn compositor_settle_region(&mut self) -> bool {
+        match self {
+            Self::Compositor(b) => b.settle_region(),
+            _ => false,
+        }
+    }
+
+    pub fn compositor_capture_provenance(&self) -> Option<CaptureProvenance> {
+        match self {
+            Self::Compositor(b) => Some(b.capture_provenance()),
+            _ => None,
+        }
+    }
+
+    pub fn compositor_resource_counts(&self) -> Option<CompositorResourceCounts> {
+        match self {
+            Self::Compositor(b) => Some(b.resource_counts()),
+            _ => None,
+        }
+    }
+
+    pub fn compositor_force_device_rebuild(&mut self) -> Result<(), String> {
+        match self {
+            Self::Compositor(b) => b.force_device_rebuild(),
+            _ => Ok(()),
         }
     }
 

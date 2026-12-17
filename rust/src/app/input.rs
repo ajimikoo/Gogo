@@ -207,6 +207,9 @@ impl App {
                 TaskKey::Shell(ShellTaskId::Recovery) => {
                     self.draw();
                 }
+                TaskKey::Shell(ShellTaskId::CompositorSettle) => {
+                    self.overlay.compositor_settle_region();
+                }
                 TaskKey::Widget {
                     widget_id,
                     local_id,

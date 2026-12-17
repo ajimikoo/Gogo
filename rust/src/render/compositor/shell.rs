@@ -4,18 +4,16 @@
 //!
 //! Normal expansion, collapse, and reversal perform **zero** Direct2D shell
 //! `BeginDraw`/`EndDraw` calls and **zero** geometry recreations.
+//! All shoulder rasterization uses the centralized RAII `D2dDrawGuard`.
 
 use super::counters::CounterBank;
+use super::d2d::with_surface_dc;
 use std::time::Instant;
 use windows::{
-    core::{Interface, Result, HSTRING},
+    core::{Result, HSTRING},
     Foundation::Size,
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
-    Win32::{
-        Foundation::POINT,
-        Graphics::Direct2D::{Common::*, *},
-        System::WinRT::Composition::ICompositionDrawingSurfaceInterop,
-    },
+    Win32::Graphics::Direct2D::{Common::*, *},
     UI::{Color, Composition::*},
 };
 use windows_numerics::Vector2;
@@ -292,8 +290,6 @@ impl RetainedShell {
             return Ok(());
         }
 
-        // 2x supersampled shoulder mask (32 DIP * dpi) so GPU bilinear downscaling
-        // between 10 DIP (resting) and 16 DIP (expanded) stays razor-sharp.
         let dim = (32.0 * dpi).round().clamp(32.0, 128.0);
         let left =
             build_shoulder_surface(graphics, d2d_factory, dim, true, high_contrast, counters)?;
@@ -329,16 +325,22 @@ impl RetainedShell {
         duration_ms: u64,
         counters: &CounterBank,
     ) -> Result<bool> {
+        let t0 = Instant::now();
         if self.current_target.is_some_and(|t| t.approx_eq(target)) {
             return Ok(false);
         }
         let now = Instant::now();
+        let was_in_flight = self.track.as_ref().is_some_and(|tr| !tr.is_done(now));
         let from = self
             .track
             .as_ref()
             .map(|tr| tr.sample(now))
             .or(self.current_target)
             .unwrap_or(target);
+
+        if was_in_flight && duration_ms > 0 {
+            CounterBank::inc(&counters.reversal_retargets);
+        }
 
         self.props
             .InsertScalar(&HSTRING::from("Notch"), target.notch)?;
@@ -366,6 +368,7 @@ impl RetainedShell {
                 duration_ms: 0,
             });
             self.current_target = Some(target);
+            CounterBank::add(&counters.stage_shell_us, t0.elapsed().as_micros() as u64);
             return Ok(true);
         }
 
@@ -409,6 +412,7 @@ impl RetainedShell {
             duration_ms,
         });
         self.current_target = Some(target);
+        CounterBank::add(&counters.stage_shell_us, t0.elapsed().as_micros() as u64);
         Ok(true)
     }
 
@@ -418,8 +422,14 @@ impl RetainedShell {
             .is_some_and(|t| !t.is_done(Instant::now()))
     }
 
+    /// Predicted live shell geometry from the analytical cubic-bezier track.
     pub(super) fn current_live(&self) -> Option<ShellTarget> {
         self.track.as_ref().map(|t| t.sample(Instant::now()))
+    }
+
+    /// Last submitted destination target sent to `CompositionPropertySet`.
+    pub(super) fn current_target(&self) -> Option<ShellTarget> {
+        self.current_target
     }
 }
 
@@ -442,17 +452,10 @@ fn build_shoulder_surface(
     CounterBank::inc(&counters.surface_creations);
     CounterBank::inc(&counters.shell_raster_ops);
 
-    let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
-    let mut pt = POINT::default();
-    // SAFETY: single BeginDraw/EndDraw transaction on UI thread.
-    let dc: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut pt)? };
-    CounterBank::inc(&counters.d2d_begin_draw_calls);
-    let paint_res: Result<()> = unsafe {
+    with_surface_dc(&surface, counters, |dc, ox, oy| unsafe {
         dc.SetDpi(96.0, 96.0);
         dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         dc.Clear(None);
-        let ox = pt.x as f32;
-        let oy = pt.y as f32;
         let color = if high_contrast {
             D2D1_COLOR_F {
                 r: 0.0,
@@ -472,8 +475,6 @@ fn build_shoulder_surface(
         let path = factory.CreatePathGeometry()?;
         let sink = path.Open()?;
         if is_left {
-            // Concave fillet tucked on the left side of the Notch body:
-            // fills top-right triangle bounded by top edge, right edge, and concave quarter-arc.
             sink.BeginFigure(Vector2 { x: ox, y: oy }, D2D1_FIGURE_BEGIN_FILLED);
             sink.AddLine(Vector2 { x: ox + dim, y: oy });
             sink.AddLine(Vector2 {
@@ -491,7 +492,6 @@ fn build_shoulder_surface(
                 arcSize: D2D1_ARC_SIZE_SMALL,
             });
         } else {
-            // Concave fillet tucked on the right side of the Notch body.
             sink.BeginFigure(Vector2 { x: ox, y: oy }, D2D1_FIGURE_BEGIN_FILLED);
             sink.AddLine(Vector2 { x: ox + dim, y: oy });
             sink.AddArc(&D2D1_ARC_SEGMENT {
@@ -510,15 +510,7 @@ fn build_shoulder_surface(
         sink.Close()?;
         dc.FillGeometry(&path, &brush, None);
         Ok(())
-    };
-    drop(dc);
-    // SAFETY: pairs BeginDraw above.
-    unsafe {
-        interop.EndDraw()?;
-    }
-    CounterBank::inc(&counters.d2d_end_draw_calls);
-    CounterBank::inc(&counters.surface_uploads);
-    paint_res?;
+    })?;
     Ok(surface)
 }
 

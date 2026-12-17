@@ -126,6 +126,7 @@ pub fn run() -> Result<(), String> {
     let selection = crate::render::Selection::parse(&args)?;
     let click_test = args.iter().any(|a| a == "--click-test");
     let compositor_proof = args.iter().any(|a| a == "--compositor-proof");
+    let mut compositor_stress: Option<std::path::PathBuf> = None;
     let mut snapshot_dir: Option<std::path::PathBuf> = None;
     let mut perf_audit: Option<std::path::PathBuf> = None;
     let mut idle_timer_test_secs: Option<u64> = None;
@@ -143,6 +144,10 @@ pub fn run() -> Result<(), String> {
             Some("--perf-audit") => {
                 idx += 1;
                 perf_audit = args.get(idx).map(std::path::PathBuf::from);
+            }
+            Some("--compositor-stress") => {
+                idx += 1;
+                compositor_stress = args.get(idx).map(std::path::PathBuf::from);
             }
             Some("--idle-timer-test") => {
                 let secs = args
@@ -199,6 +204,7 @@ pub fn run() -> Result<(), String> {
         || observe.is_some()
         || click_test
         || compositor_proof
+        || compositor_stress.is_some()
         || snapshot_dir.is_some()
         || perf_audit.is_some()
         || idle_timer_test_secs.is_some()
@@ -333,6 +339,8 @@ pub fn run() -> Result<(), String> {
         audit::run_perf_audit(&mut app, &out)
     } else if compositor_proof {
         audit::run_compositor_proof(&mut app)
+    } else if let Some(csv) = compositor_stress {
+        audit::run_compositor_stress(&mut app, &csv)
     } else if motion_benchmark {
         let dir = benchmark_report_dir
             .unwrap_or_else(|| std::path::PathBuf::from("motion-benchmark-report"));
@@ -529,6 +537,11 @@ impl App {
             .next_recovery_delay_ms()
             .map(|delay_ms| now().saturating_add(delay_ms));
         self.arm_shell(ShellTaskId::Recovery, recovery_deadline);
+        let settle_deadline = self
+            .overlay
+            .compositor_pending_settle_delay_ms()
+            .map(|delay_ms| now().saturating_add(delay_ms));
+        self.arm_shell(ShellTaskId::CompositorSettle, settle_deadline);
         ok
     }
     fn arm_shell(&mut self, id: ShellTaskId, at: Option<u64>) {

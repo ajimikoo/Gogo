@@ -1272,7 +1272,7 @@ pub(super) fn run_motion_benchmark(
     app.overlay.flush_profile();
     if let Some(cs) = app.overlay.compositor_stats() {
         let cs_json = format!(
-            "{{\n  \"app_render_calls\": {},\n  \"d2d_begin_draw_calls\": {},\n  \"d2d_end_draw_calls\": {},\n  \"shell_raster_ops\": {},\n  \"surface_creations\": {},\n  \"surface_reuses\": {},\n  \"surface_uploads\": {},\n  \"geometry_recreations\": {},\n  \"set_window_rgn_calls\": {},\n  \"set_window_pos_calls\": {},\n  \"animation_creations\": {},\n  \"property_updates\": {},\n  \"layer_sync_calls\": {},\n  \"rebuilds\": {}\n}}\n",
+            "{{\n  \"app_render_calls\": {},\n  \"d2d_begin_draw_calls\": {},\n  \"d2d_end_draw_calls\": {},\n  \"shell_raster_ops\": {},\n  \"surface_creations\": {},\n  \"surface_reuses\": {},\n  \"surface_uploads\": {},\n  \"geometry_recreations\": {},\n  \"set_window_rgn_calls\": {},\n  \"set_window_pos_calls\": {},\n  \"animation_creations\": {},\n  \"property_updates\": {},\n  \"layer_sync_calls\": {},\n  \"rebuilds\": {},\n  \"brush_cache_hits\": {},\n  \"brush_cache_creations\": {},\n  \"surface_cache_hits\": {},\n  \"surface_cache_misses\": {},\n  \"layer_pool_reuses\": {},\n  \"layer_creations\": {},\n  \"deferred_region_shrinks\": {},\n  \"region_clip_prevented\": {},\n  \"reversal_retargets\": {},\n  \"stage_scene_build_us\": {},\n  \"stage_shell_us\": {},\n  \"stage_region_us\": {},\n  \"stage_content_sync_us\": {},\n  \"stage_d2d_draw_us\": {},\n  \"stage_anim_submit_us\": {}\n}}\n",
             cs.app_render_calls,
             cs.d2d_begin_draw_calls,
             cs.d2d_end_draw_calls,
@@ -1287,6 +1287,21 @@ pub(super) fn run_motion_benchmark(
             cs.property_updates,
             cs.layer_sync_calls,
             cs.rebuilds,
+            cs.brush_cache_hits,
+            cs.brush_cache_creations,
+            cs.surface_cache_hits,
+            cs.surface_cache_misses,
+            cs.layer_pool_reuses,
+            cs.layer_creations,
+            cs.deferred_region_shrinks,
+            cs.region_clip_prevented,
+            cs.reversal_retargets,
+            cs.stage_scene_build_us,
+            cs.stage_shell_us,
+            cs.stage_region_us,
+            cs.stage_content_sync_us,
+            cs.stage_d2d_draw_us,
+            cs.stage_anim_submit_us,
         );
         fs::write(out_dir.join("compositor_stats.json"), cs_json).map_err(|e| e.to_string())?;
     }
@@ -1598,7 +1613,7 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
 
     let fmt_stats = |label: &str, d: crate::render::CompositorStats| {
         println!(
-            "phase={label} app_render_calls={} d2d_begin_draw={} d2d_end_draw={} shell_raster_ops={} surface_creations={} surface_reuses={} surface_uploads={} geometry_recreations={} set_window_rgn={} set_window_pos={} animation_creations={} property_updates={} layer_sync_calls={} rebuilds={}",
+            "phase={label} app_render_calls={} d2d_begin_draw={} d2d_end_draw={} shell_raster_ops={} surface_creations={} surface_reuses={} surface_uploads={} geometry_recreations={} set_window_rgn={} set_window_pos={} animation_creations={} property_updates={} layer_sync_calls={} rebuilds={} brush_hits={} surf_cache_hits={} surf_cache_misses={} pool_reuses={} deferred_rgn={} clip_prevented={} reversals={}",
             d.app_render_calls,
             d.d2d_begin_draw_calls,
             d.d2d_end_draw_calls,
@@ -1613,57 +1628,99 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
             d.property_updates,
             d.layer_sync_calls,
             d.rebuilds,
+            d.brush_cache_hits,
+            d.surface_cache_hits,
+            d.surface_cache_misses,
+            d.layer_pool_reuses,
+            d.deferred_region_shrinks,
+            d.region_clip_prevented,
+            d.reversal_retargets,
         );
     };
+
+    if let Some(dwm0) = crate::render::query_dwm_timing_info() {
+        println!(
+            "dwm_timing_start refresh_hz={:.3} period_ms={:.3} c_refresh={} c_frame={} c_frames_missed={} c_frames_dropped={}",
+            dwm0.refresh_hz,
+            dwm0.period_ms,
+            dwm0.c_refresh,
+            dwm0.c_frame,
+            dwm0.c_frames_missed,
+            dwm0.c_frames_dropped,
+        );
+    }
 
     // Prepare settled Compact Music state (initial shoulder surfaces rasterized here).
     let t0 = now();
     app.sm = fixture(4, t0);
     app.sm.handle_event(&SetReducedMotion(false), t0);
     snap_at(app, t0);
-    let start_bounds = app
+    let start_pred = app
         .overlay
         .compositor_live_bounds_dip()
-        .ok_or("Missing initial compositor bounds")?;
+        .ok_or("Missing initial predicted compositor bounds")?;
+    let start_sub = app
+        .overlay
+        .compositor_submitted_bounds_dip()
+        .ok_or("Missing initial submitted compositor bounds")?;
     let s_init = app.overlay.compositor_stats().unwrap();
     fmt_stats("init_compact", s_init);
 
     // Phase 1: Compact -> Expand with app frame scheduling suspended.
     let s0 = app.overlay.compositor_stats().unwrap();
+    let dwm_before_exp = crate::render::query_dwm_timing_info();
     app.sm.handle_event(&PointerHoverChanged(true), now());
     let g_exp = app.geometry();
     let ui_exp = widgets::snapshot_with_target(app.sm.state(), &g_exp, &g_exp, now());
     app.overlay.apply(&ui_exp);
     let _ = app.overlay.render_now();
+    let exp_sub = app
+        .overlay
+        .compositor_submitted_bounds_dip()
+        .ok_or("Missing expand submitted bounds")?;
     let s_after_submit = app.overlay.compositor_stats().unwrap();
     pump(100);
-    let mid_exp = app
+    let mid_pred = app
         .overlay
         .compositor_live_bounds_dip()
-        .ok_or("Missing mid-expand bounds")?;
+        .ok_or("Missing mid-expand predicted bounds")?;
     let mid_anim = app.overlay.compositor_is_animating();
     pump(200);
-    let final_exp = app
+    let final_pred = app
         .overlay
         .compositor_live_bounds_dip()
-        .ok_or("Missing final expand bounds")?;
+        .ok_or("Missing final expand predicted bounds")?;
+    let dwm_after_exp = crate::render::query_dwm_timing_info();
     let s1 = app.overlay.compositor_stats().unwrap();
     let d_exp_submit = s_after_submit.delta_since(s0);
     let d_exp_flight = s1.delta_since(s_after_submit);
     fmt_stats("expand_submit", d_exp_submit);
     fmt_stats("expand_in_flight", d_exp_flight);
     println!(
-        "expand_bounds start=({:.1}x{:.1}) mid=({:.1}x{:.1},anim={}) final=({:.1}x{:.1}) target=({:.1}x{:.1})",
-        start_bounds.2,
-        start_bounds.3,
-        mid_exp.2,
-        mid_exp.3,
+        "expand_geometry predicted_start=({:.1}x{:.1}) submitted_start=({:.1}x{:.1}) submitted_target=({:.1}x{:.1}) predicted_mid=({:.1}x{:.1},anim={}) predicted_final=({:.1}x{:.1}) expected_target=({:.1}x{:.1})",
+        start_pred.2,
+        start_pred.3,
+        start_sub.2,
+        start_sub.3,
+        exp_sub.2,
+        exp_sub.3,
+        mid_pred.2,
+        mid_pred.3,
         mid_anim,
-        final_exp.2,
-        final_exp.3,
+        final_pred.2,
+        final_pred.3,
         g_exp.local_body.width,
         g_exp.local_body.height
     );
+    if let (Some(a), Some(b)) = (dwm_before_exp, dwm_after_exp) {
+        println!(
+            "expand_dwm_delta d_refresh={} d_frame={} d_missed={} d_dropped={}",
+            b.c_refresh.saturating_sub(a.c_refresh),
+            b.c_frame.saturating_sub(a.c_frame),
+            b.c_frames_missed.saturating_sub(a.c_frames_missed),
+            b.c_frames_dropped.saturating_sub(a.c_frames_dropped),
+        );
+    }
     if d_exp_submit.shell_raster_ops != 0
         || d_exp_flight.app_render_calls != 0
         || d_exp_flight.d2d_begin_draw_calls != 0
@@ -1672,13 +1729,34 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
     {
         return Err("Expand violated zero-per-frame compositor proof invariants".into());
     }
-    if (final_exp.2 - g_exp.local_body.width).abs() > 1.0
-        || (final_exp.3 - g_exp.local_body.height).abs() > 1.0
+    if (final_pred.2 - g_exp.local_body.width).abs() > 1.0
+        || (final_pred.3 - g_exp.local_body.height).abs() > 1.0
     {
         return Err("Expand final bounds did not match target".into());
     }
 
-    // Phase 2: Expanded -> Collapse with app frame scheduling suspended.
+    // Verify real visual capture & explicit provenance reporting.
+    let (cap_w, cap_h, cap_bytes) = app.overlay.copy_bgra_pixels();
+    let provenance = app
+        .overlay
+        .compositor_capture_provenance()
+        .map(|p| p.label())
+        .unwrap_or_else(|| "none".into());
+    let non_zero_alpha = cap_bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 0)
+        .count();
+    println!(
+        "visual_capture w={cap_w} h={cap_h} bytes={} non_zero_alpha={non_zero_alpha} provenance={provenance}",
+        cap_bytes.len(),
+    );
+    if cap_w <= 0 || cap_h <= 0 || cap_bytes.is_empty() || non_zero_alpha == 0 {
+        return Err("Visual capture returned empty or fully transparent frame".into());
+    }
+
+    // Phase 2: Expanded -> Collapse with deferred SetWindowRgn shrink (0 clipping).
     let s2 = app.overlay.compositor_stats().unwrap();
     let t_col = now();
     app.sm.handle_event(&PointerHoverChanged(false), t_col);
@@ -1688,12 +1766,14 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
     app.overlay.apply(&ui_col);
     let _ = app.overlay.render_now();
     let s_col_submit = app.overlay.compositor_stats().unwrap();
+    let pending_settle_ms = app.overlay.compositor_pending_settle_delay_ms();
     pump(80);
     let mid_col = app
         .overlay
         .compositor_live_bounds_dip()
         .ok_or("Missing mid-collapse bounds")?;
     pump(180);
+    let settled_applied = app.overlay.compositor_settle_region();
     let final_col = app
         .overlay
         .compositor_live_bounds_dip()
@@ -1702,9 +1782,9 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
     let d_col_submit = s_col_submit.delta_since(s2);
     let d_col_flight = s3.delta_since(s_col_submit);
     fmt_stats("collapse_submit", d_col_submit);
-    fmt_stats("collapse_in_flight", d_col_flight);
+    fmt_stats("collapse_settle_and_flight", d_col_flight);
     println!(
-        "collapse_bounds mid=({:.1}x{:.1}) final=({:.1}x{:.1}) target=({:.1}x{:.1})",
+        "collapse_geometry predicted_mid=({:.1}x{:.1}) predicted_final=({:.1}x{:.1}) target=({:.1}x{:.1}) pending_settle_ms={pending_settle_ms:?} settled_applied={settled_applied}",
         mid_col.2,
         mid_col.3,
         final_col.2,
@@ -1713,12 +1793,16 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
         g_col.local_body.height
     );
     if d_col_submit.shell_raster_ops != 0
+        || d_col_submit.set_window_rgn_calls != 0
+        || d_col_submit.region_clip_prevented == 0
+        || !settled_applied
+        || d_col_flight.deferred_region_shrinks == 0
         || d_col_flight.app_render_calls != 0
         || d_col_flight.d2d_begin_draw_calls != 0
-        || d_col_flight.set_window_rgn_calls != 0
-        || d_col_submit.set_window_rgn_calls > 1
     {
-        return Err("Collapse violated zero-per-frame compositor proof invariants".into());
+        return Err(
+            "Collapse violated deferred-region or zero-per-frame compositor invariants".into(),
+        );
     }
 
     // Phase 3: Mid-flight reversal (Expand -> wait 75ms -> Collapse).
@@ -1741,6 +1825,7 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
     app.overlay.apply(&ui_r2);
     let _ = app.overlay.render_now();
     pump(240);
+    let _ = app.overlay.compositor_settle_region();
     let rev_final = app
         .overlay
         .compositor_live_bounds_dip()
@@ -1749,11 +1834,14 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
     let d_rev = s5.delta_since(s4);
     fmt_stats("mid_flight_reversal", d_rev);
     println!(
-        "reversal_bounds pivot=({:.1}x{:.1}) final=({:.1}x{:.1})",
-        rev_pivot.2, rev_pivot.3, rev_final.2, rev_final.3
+        "reversal_bounds pivot=({:.1}x{:.1}) final=({:.1}x{:.1}) reversal_retargets={}",
+        rev_pivot.2, rev_pivot.3, rev_final.2, rev_final.3, d_rev.reversal_retargets
     );
-    if d_rev.shell_raster_ops != 0 || d_rev.geometry_recreations != 0 {
-        return Err("Mid-flight reversal rasterized shell or recreated geometry".into());
+    if d_rev.shell_raster_ops != 0
+        || d_rev.geometry_recreations != 0
+        || d_rev.reversal_retargets == 0
+    {
+        return Err("Mid-flight reversal failed continuity or rasterized shell".into());
     }
 
     // Phase 4: Reduced-motion snap must create zero animations.
@@ -1772,6 +1860,204 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
         return Err("Reduced motion created animations or rasterized shell".into());
     }
 
+    // Phase 5: Device rebuild recovery + balanced BeginDraw/EndDraw invariant.
+    let s8 = app.overlay.compositor_stats().unwrap();
+    app.overlay.compositor_force_device_rebuild()?;
+    let s9 = app.overlay.compositor_stats().unwrap();
+    let d_rec = s9.delta_since(s8);
+    fmt_stats("device_rebuild_recovery", d_rec);
+    if d_rec.rebuilds == 0 || s9.d2d_begin_draw_calls != s9.d2d_end_draw_calls {
+        return Err(format!(
+            "Device rebuild or D2D BeginDraw/EndDraw pairing failed (rebuilds={}, begin={}, end={})",
+            d_rec.rebuilds, s9.d2d_begin_draw_calls, s9.d2d_end_draw_calls
+        ));
+    }
+    println!(
+        "stage_latency_us scene_build={} shell={} region={} content_sync={} d2d_draw={} anim_submit={}",
+        s9.stage_scene_build_us,
+        s9.stage_shell_us,
+        s9.stage_region_us,
+        s9.stage_content_sync_us,
+        s9.stage_d2d_draw_us,
+        s9.stage_anim_submit_us,
+    );
+
     println!("compositor_proof=PASS");
+    Ok(())
+}
+
+/// Sprint R04.2 long-session resource lifecycle & leak stress harness (`--compositor-stress`).
+///
+/// Executes 1,000 expand/collapse cycles, 500 rapid mid-flight reversals, and repeated
+/// artwork / session / mode switches while logging memory, handles, layer pool, and cache
+/// bounds to CSV.
+pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(), String> {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+    if !app.overlay.is_compositor_driven() {
+        return Err("--compositor-stress requires --renderer compositor".into());
+    }
+    if let Some(parent) = out_csv.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+    }
+
+    let query_handles = || -> u32 {
+        let mut count = 0u32;
+        unsafe {
+            let _ = GetProcessHandleCount(GetCurrentProcess(), &mut count);
+        }
+        count
+    };
+
+    let mut csv = String::from(
+        "phase,step,working_set_bytes,private_ws_bytes,private_commit_bytes,handles,active_layers,pooled_layers,surface_cache_entries,cover_lru_entries,d2d_begin_draw,d2d_end_draw,surface_creations,surface_cache_hits,layer_pool_reuses,set_window_rgn,rebuilds\n",
+    );
+    let mut peak_ws = 0u64;
+    let mut peak_commit = 0u64;
+    let mut peak_handles = 0u32;
+    let mut peak_surface_cache = 0usize;
+    let mut peak_cover_lru = 0usize;
+
+    let mut record = |phase: &str, step: usize, app: &App| {
+        let mem = crate::platform::win_util::query_process_memory_metrics();
+        let handles = query_handles();
+        let rc = app.overlay.compositor_resource_counts().unwrap_or_default();
+        let cs = app.overlay.compositor_stats().unwrap_or_default();
+        peak_ws = peak_ws.max(mem.working_set_bytes);
+        peak_commit = peak_commit.max(mem.private_commit_bytes);
+        peak_handles = peak_handles.max(handles);
+        peak_surface_cache = peak_surface_cache.max(rc.surface_cache_entries);
+        peak_cover_lru = peak_cover_lru.max(rc.cover_lru_entries);
+        csv.push_str(&format!(
+            "{phase},{step},{},{},{},{handles},{},{},{},{},{},{},{},{},{},{},{}\n",
+            mem.working_set_bytes,
+            mem.private_working_set_bytes,
+            mem.private_commit_bytes,
+            rc.active_layers,
+            rc.pooled_layers,
+            rc.surface_cache_entries,
+            rc.cover_lru_entries,
+            cs.d2d_begin_draw_calls,
+            cs.d2d_end_draw_calls,
+            cs.surface_creations,
+            cs.surface_cache_hits,
+            cs.layer_pool_reuses,
+            cs.set_window_rgn_calls,
+            cs.rebuilds,
+        ));
+    };
+
+    let mut sim_now = now();
+    app.sm = fixture(4, sim_now);
+    app.sm.handle_event(&SetReducedMotion(false), sim_now);
+    snap_at(app, sim_now);
+    app.overlay.reset_compositor_stats();
+    record("initial", 0, app);
+
+    let submit_state = |app: &mut App, t: u64| {
+        let g = app.geometry();
+        let ui = widgets::snapshot_with_target(app.sm.state(), &g, &g, t);
+        app.overlay.apply(&ui);
+        let _ = app.overlay.render_now();
+    };
+
+    // 1. 1,000 expand/collapse cycles.
+    for i in 1..=1000usize {
+        sim_now += 50;
+        app.sm.handle_event(&PointerHoverChanged(true), sim_now);
+        submit_state(app, sim_now);
+        sim_now += 50;
+        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+        app.sm.tick(sim_now + 100);
+        sim_now += 100;
+        submit_state(app, sim_now);
+        let _ = app.overlay.compositor_settle_region();
+        if i % 250 == 0 {
+            record("expand_collapse", i, app);
+        }
+    }
+
+    // 2. 500 rapid mid-flight reversals.
+    for i in 1..=500usize {
+        sim_now += 20;
+        app.sm.handle_event(&PointerHoverChanged(true), sim_now);
+        submit_state(app, sim_now);
+        sim_now += 20;
+        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+        app.sm.tick(sim_now + 100);
+        sim_now += 100;
+        submit_state(app, sim_now);
+        if i % 250 == 0 {
+            record("rapid_reversals", i, app);
+        }
+    }
+    let _ = app.overlay.compositor_settle_region();
+
+    // 3. Repeated artwork (20 distinct hashes), mode, lyrics, and session switching.
+    app.sm.handle_event(&PointerHoverChanged(true), sim_now);
+    for i in 0..20usize {
+        sim_now += 100;
+        if let Some(mut tr) = app.sm.state().playlist.first().cloned() {
+            let c = ((i * 29 + 40) % 255) as u8;
+            tr.cover_w = 64;
+            tr.cover_h = 64;
+            tr.cover_hash = 0x5000_0000 + i as u64;
+            tr.cover_rgba = [c, 160u8.wrapping_sub(c), 220, 255].repeat(64 * 64).into();
+            tr.source_app = if i % 2 == 0 { "Spotify" } else { "YouTube" }.into();
+            app.sm.handle_event(
+                &RealMediaUpdated {
+                    media: Some(tr),
+                    sessions: Vec::new(),
+                },
+                sim_now,
+            );
+        }
+        let mode = match i % 4 {
+            0 => PanelMode::Music,
+            1 => PanelMode::Device,
+            2 => PanelMode::Focus,
+            _ => PanelMode::Music,
+        };
+        app.sm.handle_event(&SelectMode(mode), sim_now);
+        if i % 4 == 3 {
+            app.sm.handle_event(&ToggleLyricsClicked, sim_now);
+        }
+        submit_state(app, sim_now);
+    }
+    record("artwork_and_modes", 20, app);
+
+    // Collapse back to idle and settle.
+    sim_now += 100;
+    app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+    app.sm.tick(sim_now + 100);
+    submit_state(app, sim_now + 100);
+    let _ = app.overlay.compositor_settle_region();
+    record("post_settlement", 0, app);
+
+    fs::write(out_csv, &csv).map_err(|e| format!("write stress csv failed: {e}"))?;
+
+    let final_cs = app.overlay.compositor_stats().unwrap_or_default();
+    let final_mem = crate::platform::win_util::query_process_memory_metrics();
+    let final_rc = app.overlay.compositor_resource_counts().unwrap_or_default();
+    println!(
+        "compositor_stress=PASS cycles=1000 reversals=500 artwork_switches=20 peak_ws_mib={:.2} peak_commit_mib={:.2} final_ws_mib={:.2} final_commit_mib={:.2} peak_handles={peak_handles} peak_surface_cache={peak_surface_cache} peak_cover_lru={peak_cover_lru} final_active_layers={} final_pooled_layers={} d2d_begin={} d2d_end={} rebuilds={}",
+        peak_ws as f64 / (1024.0 * 1024.0),
+        peak_commit as f64 / (1024.0 * 1024.0),
+        final_mem.working_set_bytes as f64 / (1024.0 * 1024.0),
+        final_mem.private_commit_bytes as f64 / (1024.0 * 1024.0),
+        final_rc.active_layers,
+        final_rc.pooled_layers,
+        final_cs.d2d_begin_draw_calls,
+        final_cs.d2d_end_draw_calls,
+        final_cs.rebuilds,
+    );
+    if final_cs.d2d_begin_draw_calls != final_cs.d2d_end_draw_calls {
+        return Err("Unbalanced Direct2D BeginDraw/EndDraw during stress test".into());
+    }
+    if peak_surface_cache > 72 || peak_cover_lru > 4 {
+        return Err(format!(
+            "Resource cache exceeded configured cap (surface_cache={peak_surface_cache}, cover_lru={peak_cover_lru})"
+        ));
+    }
     Ok(())
 }

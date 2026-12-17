@@ -1,10 +1,12 @@
-//! Atomic operation counters for proving compositor independence (`--compositor-proof`)
-//! and measuring per-transition CPU/GPU resource work in Sprint R04.1.
+//! Atomic operation counters and stage-latency accumulators for proving compositor
+//! independence (`--compositor-proof`), measuring per-transition CPU/GPU resource work,
+//! and profiling first-submit stages in Sprint R04.2.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CompositorStats {
+    // Core R04.1 counters (preserved for apples-to-apples R04.1 vs R04.2 comparison)
     pub app_render_calls: u64,
     pub d2d_begin_draw_calls: u64,
     pub d2d_end_draw_calls: u64,
@@ -19,6 +21,25 @@ pub struct CompositorStats {
     pub property_updates: u64,
     pub layer_sync_calls: u64,
     pub rebuilds: u64,
+    // R04.2 optimization, resource lifecycle & correctness counters
+    pub surface_cache_hits: u64,
+    pub surface_cache_misses: u64,
+    pub surface_cache_evictions: u64,
+    pub brush_cache_hits: u64,
+    pub brush_cache_creations: u64,
+    pub layer_pool_reuses: u64,
+    pub layer_creations: u64,
+    pub layer_hides: u64,
+    pub deferred_region_shrinks: u64,
+    pub region_clip_prevented: u64,
+    pub reversal_retargets: u64,
+    // R04.2 stage-latency accumulators (microseconds)
+    pub stage_shell_us: u64,
+    pub stage_region_us: u64,
+    pub stage_scene_build_us: u64,
+    pub stage_content_sync_us: u64,
+    pub stage_d2d_draw_us: u64,
+    pub stage_anim_submit_us: u64,
 }
 
 impl CompositorStats {
@@ -60,6 +81,49 @@ impl CompositorStats {
                 .layer_sync_calls
                 .saturating_sub(earlier.layer_sync_calls),
             rebuilds: self.rebuilds.saturating_sub(earlier.rebuilds),
+            surface_cache_hits: self
+                .surface_cache_hits
+                .saturating_sub(earlier.surface_cache_hits),
+            surface_cache_misses: self
+                .surface_cache_misses
+                .saturating_sub(earlier.surface_cache_misses),
+            surface_cache_evictions: self
+                .surface_cache_evictions
+                .saturating_sub(earlier.surface_cache_evictions),
+            brush_cache_hits: self
+                .brush_cache_hits
+                .saturating_sub(earlier.brush_cache_hits),
+            brush_cache_creations: self
+                .brush_cache_creations
+                .saturating_sub(earlier.brush_cache_creations),
+            layer_pool_reuses: self
+                .layer_pool_reuses
+                .saturating_sub(earlier.layer_pool_reuses),
+            layer_creations: self.layer_creations.saturating_sub(earlier.layer_creations),
+            layer_hides: self.layer_hides.saturating_sub(earlier.layer_hides),
+            deferred_region_shrinks: self
+                .deferred_region_shrinks
+                .saturating_sub(earlier.deferred_region_shrinks),
+            region_clip_prevented: self
+                .region_clip_prevented
+                .saturating_sub(earlier.region_clip_prevented),
+            reversal_retargets: self
+                .reversal_retargets
+                .saturating_sub(earlier.reversal_retargets),
+            stage_shell_us: self.stage_shell_us.saturating_sub(earlier.stage_shell_us),
+            stage_region_us: self.stage_region_us.saturating_sub(earlier.stage_region_us),
+            stage_scene_build_us: self
+                .stage_scene_build_us
+                .saturating_sub(earlier.stage_scene_build_us),
+            stage_content_sync_us: self
+                .stage_content_sync_us
+                .saturating_sub(earlier.stage_content_sync_us),
+            stage_d2d_draw_us: self
+                .stage_d2d_draw_us
+                .saturating_sub(earlier.stage_d2d_draw_us),
+            stage_anim_submit_us: self
+                .stage_anim_submit_us
+                .saturating_sub(earlier.stage_anim_submit_us),
         }
     }
 }
@@ -80,12 +144,34 @@ pub struct CounterBank {
     pub property_updates: AtomicU64,
     pub layer_sync_calls: AtomicU64,
     pub rebuilds: AtomicU64,
+    pub surface_cache_hits: AtomicU64,
+    pub surface_cache_misses: AtomicU64,
+    pub surface_cache_evictions: AtomicU64,
+    pub brush_cache_hits: AtomicU64,
+    pub brush_cache_creations: AtomicU64,
+    pub layer_pool_reuses: AtomicU64,
+    pub layer_creations: AtomicU64,
+    pub layer_hides: AtomicU64,
+    pub deferred_region_shrinks: AtomicU64,
+    pub region_clip_prevented: AtomicU64,
+    pub reversal_retargets: AtomicU64,
+    pub stage_shell_us: AtomicU64,
+    pub stage_region_us: AtomicU64,
+    pub stage_scene_build_us: AtomicU64,
+    pub stage_content_sync_us: AtomicU64,
+    pub stage_d2d_draw_us: AtomicU64,
+    pub stage_anim_submit_us: AtomicU64,
 }
 
 impl CounterBank {
     #[inline]
     pub fn inc(c: &AtomicU64) {
         c.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn add(c: &AtomicU64, delta: u64) {
+        c.fetch_add(delta, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> CompositorStats {
@@ -104,6 +190,23 @@ impl CounterBank {
             property_updates: self.property_updates.load(Ordering::Relaxed),
             layer_sync_calls: self.layer_sync_calls.load(Ordering::Relaxed),
             rebuilds: self.rebuilds.load(Ordering::Relaxed),
+            surface_cache_hits: self.surface_cache_hits.load(Ordering::Relaxed),
+            surface_cache_misses: self.surface_cache_misses.load(Ordering::Relaxed),
+            surface_cache_evictions: self.surface_cache_evictions.load(Ordering::Relaxed),
+            brush_cache_hits: self.brush_cache_hits.load(Ordering::Relaxed),
+            brush_cache_creations: self.brush_cache_creations.load(Ordering::Relaxed),
+            layer_pool_reuses: self.layer_pool_reuses.load(Ordering::Relaxed),
+            layer_creations: self.layer_creations.load(Ordering::Relaxed),
+            layer_hides: self.layer_hides.load(Ordering::Relaxed),
+            deferred_region_shrinks: self.deferred_region_shrinks.load(Ordering::Relaxed),
+            region_clip_prevented: self.region_clip_prevented.load(Ordering::Relaxed),
+            reversal_retargets: self.reversal_retargets.load(Ordering::Relaxed),
+            stage_shell_us: self.stage_shell_us.load(Ordering::Relaxed),
+            stage_region_us: self.stage_region_us.load(Ordering::Relaxed),
+            stage_scene_build_us: self.stage_scene_build_us.load(Ordering::Relaxed),
+            stage_content_sync_us: self.stage_content_sync_us.load(Ordering::Relaxed),
+            stage_d2d_draw_us: self.stage_d2d_draw_us.load(Ordering::Relaxed),
+            stage_anim_submit_us: self.stage_anim_submit_us.load(Ordering::Relaxed),
         }
     }
 
@@ -122,5 +225,22 @@ impl CounterBank {
         self.property_updates.store(0, Ordering::Relaxed);
         self.layer_sync_calls.store(0, Ordering::Relaxed);
         self.rebuilds.store(0, Ordering::Relaxed);
+        self.surface_cache_hits.store(0, Ordering::Relaxed);
+        self.surface_cache_misses.store(0, Ordering::Relaxed);
+        self.surface_cache_evictions.store(0, Ordering::Relaxed);
+        self.brush_cache_hits.store(0, Ordering::Relaxed);
+        self.brush_cache_creations.store(0, Ordering::Relaxed);
+        self.layer_pool_reuses.store(0, Ordering::Relaxed);
+        self.layer_creations.store(0, Ordering::Relaxed);
+        self.layer_hides.store(0, Ordering::Relaxed);
+        self.deferred_region_shrinks.store(0, Ordering::Relaxed);
+        self.region_clip_prevented.store(0, Ordering::Relaxed);
+        self.reversal_retargets.store(0, Ordering::Relaxed);
+        self.stage_shell_us.store(0, Ordering::Relaxed);
+        self.stage_region_us.store(0, Ordering::Relaxed);
+        self.stage_scene_build_us.store(0, Ordering::Relaxed);
+        self.stage_content_sync_us.store(0, Ordering::Relaxed);
+        self.stage_d2d_draw_us.store(0, Ordering::Relaxed);
+        self.stage_anim_submit_us.store(0, Ordering::Relaxed);
     }
 }
