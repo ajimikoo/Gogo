@@ -5,7 +5,7 @@ use crate::runtime::lifecycle::{resolve_lifecycle, LifecycleInput, WidgetLifecyc
 use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
 use crate::runtime::scheduler::TaskPriority;
 use crate::widgets::{
-    is_shell_expanded, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
+    is_widget_panel_visible, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
     WidgetLayoutSpec, WidgetScheduleEntry, WidgetTaskAction,
 };
 
@@ -51,7 +51,7 @@ impl IslandWidget for TimeWidget {
             && !state.fullscreen_suppressed
             && !state.session_locked
             && !state.screen_off;
-        let expanded = is_shell_expanded(state) && state.active_tab == PanelTab::Time;
+        let expanded = is_widget_panel_visible(state, PanelTab::Time);
         let compact = matches!(state.visual_state, VisualState::Idle)
             && !state.config.hide_when_idle
             && state.active_tab == PanelTab::Time
@@ -107,14 +107,14 @@ impl IslandWidget for TimeWidget {
             return;
         }
 
-        let expanded = is_shell_expanded(state);
+        let panel_visible = is_widget_panel_visible(state, PanelTab::Time);
         let visible = matches!(
             lifecycle,
             WidgetLifecycle::Compact | WidgetLifecycle::Expanded
         );
         let watch_visible = visible
             && state.stopwatch.running
-            && (state.time_subtab_stopwatch || (!expanded && !state.timer.running));
+            && (state.time_subtab_stopwatch || (!panel_visible && !state.timer.running));
 
         if watch_visible {
             out.push(WidgetScheduleEntry::periodic_hint(
@@ -267,5 +267,121 @@ mod tests {
             widget.on_scheduled_task(TimeWidget::LOCAL_WATCH, &s, 1_100),
             Some(WidgetTaskAction::Redraw)
         );
+    }
+
+    #[test]
+    fn mode_grid_covering_time_cancels_visual_ticks_but_preserves_timer_deadline_and_stopwatch_elapsed(
+    ) {
+        let widget = TimeWidget::new();
+        let mut s = AppState::default();
+        s.visual_state = VisualState::Expanded;
+        s.active_tab = PanelTab::Time;
+        s.time_subtab_stopwatch = true;
+        s.stopwatch.running = true;
+        s.stopwatch.anchor_mono_ms = 1_000;
+        s.timer.running = true;
+        s.timer.configured_sec = 60;
+        s.timer.remaining_ms = 60_000;
+        s.timer.anchor_mono_ms = 1_000;
+
+        // Visible: stopwatch visual tick + timer completion are scheduled.
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Expanded);
+        let mut out = Vec::new();
+        widget.compute_schedule(
+            &s,
+            widget.lifecycle(&s),
+            1_000,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert!(out.iter().any(|e| e.local_id == TimeWidget::LOCAL_WATCH));
+        assert!(out
+            .iter()
+            .any(|e| e.local_id == TimeWidget::LOCAL_TIMER_COMPLETION));
+
+        // Open Mode Grid -> panel is covered -> lifecycle drops to Background.
+        s.mode_grid_open = true;
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Background);
+        out.clear();
+        widget.compute_schedule(
+            &s,
+            widget.lifecycle(&s),
+            2_000,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert!(
+            !out.iter().any(|e| e.local_id == TimeWidget::LOCAL_WATCH),
+            "stopwatch visual tick must stop while covered by Mode Grid"
+        );
+        assert!(
+            !out.iter()
+                .any(|e| e.local_id == TimeWidget::LOCAL_TIMER_TICK),
+            "timer per-second visual tick must stop while covered by Mode Grid"
+        );
+        assert_eq!(
+            out,
+            vec![WidgetScheduleEntry::new(
+                TimeWidget::LOCAL_TIMER_COMPLETION,
+                61_000,
+                TaskPriority::Background
+            )],
+            "background timer completion deadline must remain scheduled"
+        );
+
+        // Close Mode Grid -> returning restores accurate monotonic elapsed time & visual ticks.
+        s.mode_grid_open = false;
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Expanded);
+        assert_eq!(s.stopwatch.elapsed_at(5_250), 4_250);
+        out.clear();
+        widget.compute_schedule(
+            &s,
+            widget.lifecycle(&s),
+            5_250,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert!(out.iter().any(|e| e.local_id == TimeWidget::LOCAL_WATCH));
+    }
+
+    #[test]
+    fn mode_grid_covering_timer_subtab_cancels_per_second_tick_but_keeps_completion() {
+        let widget = TimeWidget::new();
+        let mut s = AppState::default();
+        s.visual_state = VisualState::Expanded;
+        s.active_tab = PanelTab::Time;
+        s.time_subtab_stopwatch = false;
+        s.timer.running = true;
+        s.timer.configured_sec = 30;
+        s.timer.remaining_ms = 30_000;
+        s.timer.anchor_mono_ms = 1_000;
+
+        let mut out = Vec::new();
+        widget.compute_schedule(
+            &s,
+            widget.lifecycle(&s),
+            1_000,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert!(out
+            .iter()
+            .any(|e| e.local_id == TimeWidget::LOCAL_TIMER_TICK));
+
+        s.mode_grid_open = true;
+        out.clear();
+        widget.compute_schedule(
+            &s,
+            widget.lifecycle(&s),
+            1_500,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert!(!out
+            .iter()
+            .any(|e| e.local_id == TimeWidget::LOCAL_TIMER_TICK));
+        assert!(out
+            .iter()
+            .any(|e| e.local_id == TimeWidget::LOCAL_TIMER_COMPLETION));
     }
 }

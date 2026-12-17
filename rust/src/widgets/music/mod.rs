@@ -5,7 +5,7 @@ use crate::runtime::lifecycle::{resolve_lifecycle, LifecycleInput, WidgetLifecyc
 use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
 use crate::runtime::scheduler::TaskPriority;
 use crate::widgets::{
-    is_shell_expanded, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
+    is_widget_panel_visible, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
     WidgetLayoutSpec, WidgetScheduleEntry, WidgetTaskAction,
 };
 
@@ -75,7 +75,7 @@ impl IslandWidget for MusicWidget {
             && !state.fullscreen_suppressed
             && !state.session_locked
             && !state.screen_off;
-        let expanded = is_shell_expanded(state) && state.active_tab == PanelTab::Music;
+        let expanded = is_widget_panel_visible(state, PanelTab::Music);
         let compact = state.visual_state == VisualState::CompactMusic;
         let playing = state.media.as_ref().is_some_and(|m| m.playing);
         resolve_lifecycle(LifecycleInput {
@@ -290,5 +290,67 @@ mod tests {
         track.anchor_mono_ms = 1_000;
         assert_eq!(project_position_sec(&track, 6_000), 20);
         assert_eq!(project_position_ms(&track, 6_000), 20_000);
+    }
+
+    #[test]
+    fn mode_grid_covering_music_cancels_playback_and_lyric_ticks() {
+        let widget = MusicWidget::new();
+        let mut s = AppState::default();
+        let mut track = s.playlist[0].clone();
+        track.playing = true;
+        track.duration_sec = 180;
+        track.position_sec = 10;
+        track.anchor_position_sec = 10;
+        track.anchor_mono_ms = 1_000;
+        s.media = Some(track);
+        s.config.lyrics_enabled = true;
+        s.lyrics = LyricsState {
+            lines: vec![LyricLine {
+                time_ms: 15_000,
+                text: "Line".into(),
+            }],
+            ..LyricsState::default()
+        };
+        s.visual_state = VisualState::Expanded;
+        s.active_tab = PanelTab::Music;
+
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Expanded);
+        let mut out = Vec::new();
+        widget.compute_schedule(
+            &s,
+            widget.lifecycle(&s),
+            1_000,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert_eq!(out.len(), 2);
+
+        // Mode Grid covers Music panel -> no playback or lyric ticks scheduled.
+        s.mode_grid_open = true;
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Background);
+        out.clear();
+        widget.compute_schedule(
+            &s,
+            widget.lifecycle(&s),
+            1_000,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert!(
+            out.is_empty(),
+            "music must not schedule playback or lyric redraws behind Mode Grid"
+        );
+
+        // Closing Mode Grid resumes visual ticks cleanly.
+        s.mode_grid_open = false;
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Expanded);
+        widget.compute_schedule(
+            &s,
+            widget.lifecycle(&s),
+            1_000,
+            ScheduleContext::default(),
+            &mut out,
+        );
+        assert_eq!(out.len(), 2);
     }
 }

@@ -8,7 +8,7 @@ pub mod device;
 pub mod music;
 pub mod time;
 
-use crate::core::model::{AppEffects, AppEvent, AppState, PanelMode, VisualState};
+use crate::core::model::{AppEffects, AppEvent, AppState, PanelMode, PanelTab, VisualState};
 use crate::runtime::lifecycle::WidgetLifecycle;
 use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
 use crate::runtime::scheduler::{DeadlineScheduler, TaskPriority};
@@ -352,6 +352,19 @@ impl WidgetRuntime {
 #[inline]
 pub(crate) fn is_shell_expanded(state: &AppState) -> bool {
     state.visual_state == VisualState::Expanded
+}
+
+/// Helper checking whether the Mode Grid overlay is covering expanded widget panels.
+#[inline]
+pub(crate) fn is_mode_grid_visible(state: &AppState) -> bool {
+    is_shell_expanded(state) && state.mode_grid_open
+}
+
+/// Helper checking whether a specific widget's expanded panel is actually visible
+/// (shell expanded, Mode Grid closed, and the widget's tab active).
+#[inline]
+pub(crate) fn is_widget_panel_visible(state: &AppState, tab: PanelTab) -> bool {
+    is_shell_expanded(state) && !is_mode_grid_visible(state) && state.active_tab == tab
 }
 
 /// Helper checking whether a widget can dispatch an event cleanly.

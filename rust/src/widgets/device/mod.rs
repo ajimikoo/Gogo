@@ -4,7 +4,7 @@ use crate::core::model::{AppEvent, AppState, PanelMode, PanelTab, VisualState};
 use crate::runtime::lifecycle::{resolve_lifecycle, LifecycleInput, WidgetLifecycle};
 use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
 use crate::widgets::{
-    is_shell_expanded, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
+    is_widget_panel_visible, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
     WidgetLayoutSpec,
 };
 
@@ -33,7 +33,7 @@ impl IslandWidget for DeviceWidget {
             && !state.fullscreen_suppressed
             && !state.session_locked
             && !state.screen_off;
-        let expanded = is_shell_expanded(state) && state.active_tab == PanelTab::Device;
+        let expanded = is_widget_panel_visible(state, PanelTab::Device);
         let compact = state.visual_state == VisualState::Hud;
         resolve_lifecycle(LifecycleInput {
             enabled,
@@ -106,5 +106,23 @@ mod tests {
             &mut out,
         );
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn mode_grid_hides_device_panel_while_preserving_global_hud() {
+        let widget = DeviceWidget::new();
+        let mut s = AppState {
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Device,
+            ..Default::default()
+        };
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Expanded);
+
+        s.mode_grid_open = true;
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Hidden);
+
+        // Global HUD remains Compact visible regardless of mode_grid_open.
+        s.visual_state = VisualState::Hud;
+        assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Compact);
     }
 }
