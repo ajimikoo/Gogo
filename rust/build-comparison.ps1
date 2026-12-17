@@ -4,7 +4,7 @@ try {
     $env:CARGO_TARGET_DIR = Join-Path $PSScriptRoot "target-r03"
     cargo build --release --locked
     if ($LASTEXITCODE) { throw 'Release build failed' }
-    foreach ($name in 'slint','native') {
+    foreach ($name in 'slint','native','compositor') {
         $dir = New-Item -Force -ItemType Directory "../build/rust-$name"
         Set-Content -LiteralPath (Join-Path $dir renderer.txt) -Value $name -Encoding ascii
         $exe = Join-Path $dir GogoIsland.exe
