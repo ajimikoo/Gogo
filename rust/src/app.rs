@@ -118,6 +118,10 @@ pub fn run() -> Result<(), String> {
     let mut snapshot_dir: Option<std::path::PathBuf> = None;
     let mut perf_audit: Option<std::path::PathBuf> = None;
     let mut idle_timer_test_secs: Option<u64> = None;
+    let mut motion_benchmark = false;
+    let mut benchmark_runs: u32 = 30;
+    let mut benchmark_warmup_secs: u64 = 1;
+    let mut benchmark_report_dir: Option<std::path::PathBuf> = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].to_str() {
@@ -141,6 +145,33 @@ pub fn run() -> Result<(), String> {
                     idle_timer_test_secs = Some(30);
                 }
             }
+            Some("--motion-benchmark") => {
+                motion_benchmark = true;
+            }
+            Some("--runs") => {
+                idx += 1;
+                if let Some(v) = args
+                    .get(idx)
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    benchmark_runs = v.max(1);
+                }
+            }
+            Some("--warmup-secs") => {
+                idx += 1;
+                if let Some(v) = args
+                    .get(idx)
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    benchmark_warmup_secs = v;
+                }
+            }
+            Some("--report-dir") => {
+                idx += 1;
+                benchmark_report_dir = args.get(idx).map(std::path::PathBuf::from);
+            }
             _ => {}
         }
         idx += 1;
@@ -148,7 +179,8 @@ pub fn run() -> Result<(), String> {
     let headless = click_test
         || snapshot_dir.is_some()
         || perf_audit.is_some()
-        || idle_timer_test_secs.is_some();
+        || idle_timer_test_secs.is_some()
+        || motion_benchmark;
     let _guard = if !headless {
         let Some(lock) = SingleInstance::acquire() else {
             return Ok(());
@@ -243,6 +275,10 @@ pub fn run() -> Result<(), String> {
         audit::run_snapshot_suite(&mut app, &dir)
     } else if let Some(out) = perf_audit {
         audit::run_perf_audit(&mut app, &out)
+    } else if motion_benchmark {
+        let dir = benchmark_report_dir
+            .unwrap_or_else(|| std::path::PathBuf::from("motion-benchmark-report"));
+        audit::run_motion_benchmark(&mut app, benchmark_runs, benchmark_warmup_secs, &dir)
     } else if let Some(secs) = idle_timer_test_secs {
         APP.with(|a| a.replace(Some(app)));
         audit::run_idle_timer_test(hwnd, secs)

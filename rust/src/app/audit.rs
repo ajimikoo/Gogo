@@ -453,3 +453,477 @@ pub(super) fn run_idle_timer_test(
     );
     Ok(())
 }
+
+/// Repeatable high-resolution QPC motion benchmark suite (`--motion-benchmark`)
+/// covering all 16 required Sprint R02 scenarios (M01-M16).
+pub(super) fn run_motion_benchmark(
+    app: &mut App,
+    runs: u32,
+    warmup_secs: u64,
+    out_dir: &Path,
+) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+
+    use crate::core::model::VisualState;
+    use crate::runtime::frame_timing::{
+        query_display_timing, query_dwm_cframe_displayed, set_enabled, FrameTimingRecorder,
+        FrameTimingSample, TransitionLatencySample,
+    };
+
+    fs::create_dir_all(out_dir).map_err(|e| format!("create_dir_all failed: {e}"))?;
+    set_enabled(true);
+    metrics::set_enabled(true);
+    metrics::reset();
+
+    let display = query_display_timing(&app.monitor.device_name, app.monitor.dpi_scale);
+    let step_ms_f = display.period_ms.clamp(4.0, 20.0);
+    let step_ms = step_ms_f.round().max(1.0) as u64;
+    let long_frame_us = (display.period_ms * 1.5 * 1000.0) as u64;
+    let budget_us = (display.period_ms * 1000.0) as u64;
+
+    // Optional warmup to stabilize caches and CPU frequency scaling.
+    let warmup_end = Instant::now() + Duration::from_secs(warmup_secs.min(10));
+    let mut sim_now = now();
+    app.sm.handle_event(&SetReducedMotion(false), sim_now);
+    app.sm
+        .handle_event(&SetScale(PanelScale::Standard), sim_now);
+    app.sm.handle_event(&SetLanguage(Language::En), sim_now);
+    while Instant::now() < warmup_end {
+        app.sm.handle_event(&ToggleSimulatedMedia, sim_now);
+        app.sm.handle_event(&PointerHoverChanged(true), sim_now);
+        snap_immediate(app);
+        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+        app.sm.tick(sim_now + 200);
+        snap_immediate(app);
+        sim_now += 250;
+    }
+
+    let mut recorder =
+        FrameTimingRecorder::with_capacity((runs as usize) * 16 * 32, (runs as usize) * 16);
+    let bench_start = Instant::now();
+
+    // Helper that triggers a transition event and steps the motion model at the
+    // active monitor's refresh period while timing real geometry + snapshot +
+    // Slint apply + software raster + UpdateLayeredWindow submission.
+    let mut run_transition =
+        |app: &mut App,
+         scenario: &str,
+         run_idx: u32,
+         sim_now: &mut u64,
+         trigger: &mut dyn FnMut(&mut App, u64),
+         mid_event: Option<(u32, &mut dyn FnMut(&mut App, u64))>| {
+            let input_t = Instant::now();
+            let prev_state = app.sm.state().visual_state;
+            trigger(app, *sim_now);
+            let dispatch_us = input_t.elapsed().as_micros() as u64;
+
+            let g_target = app.geometry();
+            let expanded = g_target.state == VisualState::Expanded;
+            app.motion.retarget(
+                &g_target.metrics,
+                g_target.shape,
+                g_target.visible,
+                expanded && prev_state != g_target.state,
+                !expanded && prev_state != g_target.state,
+                false,
+                app.sm.state().effective_reduced_motion(),
+                *sim_now,
+            );
+            let target_us = input_t.elapsed().as_micros() as u64;
+
+            let mut first_geom_us = 0u64;
+            let mut first_submit_us = 0u64;
+            let mut frames_submitted = 0u32;
+            let mut missed = 0u32;
+            let mut long_frames = 0u32;
+            let mut prev_frame_t: Option<Instant> = None;
+            let start_sim = *sim_now;
+            let mut mid = mid_event;
+
+            for frame_idx in 0..90u32 {
+                if let Some((at_frame, ref mut cb)) = mid {
+                    if frame_idx == at_frame {
+                        let prev_s = app.sm.state().visual_state;
+                        cb(app, *sim_now);
+                        let g2 = app.geometry();
+                        let exp2 = g2.state == VisualState::Expanded;
+                        app.motion.retarget(
+                            &g2.metrics,
+                            g2.shape,
+                            g2.visible,
+                            exp2 && prev_s != g2.state,
+                            !exp2 && prev_s != g2.state,
+                            false,
+                            app.sm.state().effective_reduced_motion(),
+                            *sim_now,
+                        );
+                    }
+                }
+
+                let frame_start = Instant::now();
+                let frame_interval_us = prev_frame_t
+                    .map(|p| frame_start.duration_since(p).as_micros() as u64)
+                    .unwrap_or(0);
+                prev_frame_t = Some(frame_start);
+
+                let geom_t0 = Instant::now();
+                let g = app.geometry();
+                let moving = !app.motion.is_settled(*sim_now);
+                let live_buf = moving.then(|| app.motion.live_contour_geometry(&g, *sim_now));
+                let live = live_buf.as_ref().unwrap_or(&g);
+                let geometry_us = geom_t0.elapsed().as_micros() as u64;
+                if frame_idx == 0 {
+                    first_geom_us = input_t.elapsed().as_micros() as u64;
+                }
+
+                let snap_t0 = Instant::now();
+                let ui = widgets::snapshot_with_target(app.sm.state(), &g, live, *sim_now);
+                let snapshot_us = snap_t0.elapsed().as_micros() as u64;
+
+                let apply_t0 = Instant::now();
+                app.overlay.apply(&ui);
+                let apply_us = apply_t0.elapsed().as_micros() as u64;
+
+                let r = app.overlay.render_now_timed();
+                if frame_idx == 0 {
+                    first_submit_us = input_t.elapsed().as_micros() as u64;
+                }
+                if r.presented {
+                    frames_submitted += 1;
+                }
+
+                let total_cpu_us =
+                    geometry_us + snapshot_us + apply_us + r.raster_us + r.present_us;
+                if total_cpu_us > budget_us {
+                    missed += 1;
+                }
+                if total_cpu_us > long_frame_us {
+                    long_frames += 1;
+                }
+
+                recorder.push_frame(FrameTimingSample {
+                    scenario: scenario.to_string(),
+                    run_idx,
+                    frame_idx,
+                    ts_us: bench_start.elapsed().as_micros() as u64,
+                    frame_interval_us,
+                    geometry_us,
+                    snapshot_us,
+                    apply_us,
+                    raster_us: r.raster_us,
+                    present_us: r.present_us,
+                    total_cpu_us,
+                    rendered: r.rendered,
+                    presented: r.presented,
+                    fast_path_morph: false,
+                    dwm_cframe_displayed: query_dwm_cframe_displayed(),
+                });
+
+                if !moving && frame_idx > 0 {
+                    break;
+                }
+                *sim_now += step_ms;
+            }
+
+            recorder.push_transition(TransitionLatencySample {
+                scenario: scenario.to_string(),
+                run_idx,
+                input_to_dispatch_us: dispatch_us,
+                input_to_target_us: target_us,
+                input_to_first_geometry_us: first_geom_us,
+                input_to_first_submit_us: first_submit_us,
+                animation_duration_ms: (*sim_now - start_sim) as f64,
+                frames_submitted,
+                missed_opportunities: missed,
+                long_frames,
+                settled: app.motion.is_settled(*sim_now),
+            });
+        };
+
+    // Execute all 16 scenarios (M01-M16) for `runs` iterations each.
+    for run_idx in 0..runs {
+        // M01: Idle notch -> Expanded Music
+        app.sm.handle_event(&SetShape(OverlayShape::Notch), sim_now);
+        app.sm.handle_event(&ClearMedia, sim_now);
+        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+        app.sm.tick(sim_now + 200);
+        sim_now += 250;
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M01_idle_notch_to_expanded_music",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&ToggleSimulatedMedia, t);
+                a.sm.handle_event(&PointerHoverChanged(true), t);
+            },
+            None,
+        );
+
+        // M02: Expanded Music -> Compact
+        run_transition(
+            app,
+            "M02_expanded_music_to_compact",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&PointerHoverChanged(false), t);
+                a.sm.tick(t + 90);
+            },
+            None,
+        );
+
+        // M03: Idle capsule -> Expanded Music
+        app.sm
+            .handle_event(&SetShape(OverlayShape::Capsule), sim_now);
+        app.sm.handle_event(&ClearMedia, sim_now);
+        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+        app.sm.tick(sim_now + 200);
+        sim_now += 250;
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M03_idle_capsule_to_expanded_music",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&ToggleSimulatedMedia, t);
+                a.sm.handle_event(&PointerHoverChanged(true), t);
+            },
+            None,
+        );
+
+        // M04: Compact width adjustment (toggle lyrics in compact mode)
+        app.sm.handle_event(&SetShape(OverlayShape::Notch), sim_now);
+        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+        app.sm.tick(sim_now + 200);
+        sim_now += 250;
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M04_compact_width_adjustment",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&ToggleLyricsClicked, t);
+            },
+            None,
+        );
+
+        // M05: Music -> Lyrics (expanded)
+        if app.sm.state().config.lyrics_enabled {
+            app.sm.handle_event(&ToggleLyricsClicked, sim_now);
+        }
+        app.sm.handle_event(&PointerHoverChanged(true), sim_now);
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M05_music_to_lyrics",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&ToggleLyricsClicked, t);
+            },
+            None,
+        );
+
+        // M06: Lyrics -> Music
+        run_transition(
+            app,
+            "M06_lyrics_to_music",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&ToggleLyricsClicked, t);
+            },
+            None,
+        );
+
+        // M07: Music -> Device
+        run_transition(
+            app,
+            "M07_music_to_device",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&SelectMode(PanelMode::Device), t);
+            },
+            None,
+        );
+
+        // M08: Music -> Focus
+        app.sm.handle_event(&SelectMode(PanelMode::Music), sim_now);
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M08_music_to_focus",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&SelectMode(PanelMode::Focus), t);
+            },
+            None,
+        );
+
+        // M09: Mode Grid open & close
+        run_transition(
+            app,
+            "M09_mode_grid_open_close",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&ToggleModeGrid, t);
+            },
+            Some((4, &mut |a, t| {
+                a.sm.handle_event(&ToggleModeGrid, t);
+            })),
+        );
+
+        // M10: Rapid hover reversals
+        app.sm.handle_event(&SelectMode(PanelMode::Music), sim_now);
+        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+        app.sm.tick(sim_now + 200);
+        sim_now += 250;
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M10_rapid_hover_reversals",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&PointerHoverChanged(true), t);
+            },
+            Some((3, &mut |a, t| {
+                a.sm.handle_event(&PointerHoverChanged(false), t);
+                a.sm.tick(t + 90);
+            })),
+        );
+
+        // M11: Playback update during animation
+        run_transition(
+            app,
+            "M11_playback_update_during_animation",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&PointerHoverChanged(true), t);
+            },
+            Some((4, &mut |a, t| {
+                a.sm.handle_event(&PlaybackTick1s, t);
+            })),
+        );
+
+        // M12: Album cover replacement
+        let hash_val = 0x1000_0000_u64 + run_idx as u64;
+        run_transition(
+            app,
+            "M12_album_cover_replacement",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                if let Some(mut tr) = a.sm.state().playlist.first().cloned() {
+                    let c = ((run_idx * 37) % 255) as u8;
+                    tr.cover_w = 64;
+                    tr.cover_h = 64;
+                    tr.cover_hash = hash_val;
+                    tr.cover_rgba = [c, 120, 210, 255].repeat(64 * 64).into();
+                    a.sm.handle_event(
+                        &RealMediaUpdated {
+                            media: Some(tr),
+                            sessions: Vec::new(),
+                        },
+                        t,
+                    );
+                }
+            },
+            None,
+        );
+
+        // M13: Stopwatch running behind Mode Grid (verify 0 visual redraws once settled)
+        app.sm.handle_event(&SelectMode(PanelMode::Focus), sim_now);
+        app.sm.handle_event(&TimeSelectStopwatch(true), sim_now);
+        if !app.sm.state().stopwatch.running {
+            app.sm.handle_event(&StopwatchToggle, sim_now);
+        }
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M13_stopwatch_behind_mode_grid",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(&ToggleModeGrid, t);
+            },
+            None,
+        );
+        app.sm.handle_event(&ToggleModeGrid, sim_now);
+        app.sm.handle_event(&StopwatchReset, sim_now);
+
+        // M14: Background timer completion
+        app.sm.handle_event(&TimerSetMinutes(1), sim_now);
+        app.sm.handle_event(&TimerToggle, sim_now);
+        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+        app.sm.tick(sim_now + 200);
+        sim_now += 250;
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M14_background_timer_completion",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.tick(t + 65_000);
+            },
+            None,
+        );
+        app.sm.handle_event(&TimerReset, sim_now);
+
+        // M15: Volume HUD interruption
+        app.sm.handle_event(&ClearMedia, sim_now);
+        app.sm.handle_event(&PointerHoverChanged(false), sim_now);
+        app.sm.tick(sim_now + 200);
+        sim_now += 250;
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M15_volume_hud_interruption",
+            run_idx,
+            &mut sim_now,
+            &mut |a, t| {
+                a.sm.handle_event(
+                    &RealDeviceUpdated {
+                        device: DeviceStatus {
+                            audio_available: true,
+                            volume_pct: ((run_idx * 7 + 30) % 100) as i32,
+                            muted: false,
+                            output_name: "Speakers (Realtek)".into(),
+                            ..DeviceStatus::default()
+                        },
+                        suppress_hud: false,
+                    },
+                    t,
+                );
+            },
+            None,
+        );
+
+        // M16: Idle after repeated animation cycles
+        app.sm.tick(sim_now + 2_500);
+        sim_now += 2_600;
+        snap_immediate(app);
+        run_transition(
+            app,
+            "M16_idle_after_repeated_cycles",
+            run_idx,
+            &mut sim_now,
+            &mut |_a, _t| {},
+            None,
+        );
+    }
+
+    let report = recorder.build_report(display, runs, warmup_secs);
+    recorder.write_reports(&report, out_dir)?;
+    set_enabled(false);
+    Ok(())
+}

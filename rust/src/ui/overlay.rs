@@ -253,6 +253,15 @@ unsafe extern "system" fn overlay_wndproc(
     }
 }
 
+/// QPC-measured software rasterization and Win32 presentation durations for a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderStepTiming {
+    pub rendered: bool,
+    pub presented: bool,
+    pub raster_us: u64,
+    pub present_us: u64,
+}
+
 /// Owns the layered overlay window and its Slint software-rendered component.
 pub struct OverlayHost {
     hwnd: HWND,
@@ -813,8 +822,13 @@ impl OverlayHost {
     ///
     /// Returns `true` when a frame was rendered and presented.
     pub fn render_now(&mut self) -> bool {
+        self.render_now_timed().presented
+    }
+
+    /// Render and present a frame while returning QPC-timed raster & present durations.
+    pub fn render_now_timed(&mut self) -> RenderStepTiming {
         if self.px_w <= 0 || self.px_h <= 0 || !self.surface.is_valid() {
-            return false;
+            return RenderStepTiming::default();
         }
         let px_w = self.px_w as usize;
         let expected = px_w.saturating_mul(self.px_h as usize);
@@ -823,6 +837,7 @@ impl OverlayHost {
         let bits_ptr = self.surface.bits as *mut BgraPremultipliedPixel;
         let mut rendered = false;
         let mut empty_region = false;
+        let raster_start = std::time::Instant::now();
         window.draw_if_needed(|renderer| {
             // SAFETY: `self.surface.is_valid()` guarantees `bits_ptr` points to a
             // valid, exclusive DIBSection buffer of `expected` 32-bpp BGRA pixels
@@ -833,22 +848,40 @@ impl OverlayHost {
             empty_region = box_size.width == 0 || box_size.height == 0;
             rendered = true;
         });
+        let raster_us = raster_start.elapsed().as_micros() as u64;
         if !rendered {
-            return false;
+            return RenderStepTiming::default();
         }
         metrics::record_actual_render();
         if empty_region && self.has_presented {
-            return false;
+            return RenderStepTiming {
+                rendered: true,
+                presented: false,
+                raster_us,
+                present_us: 0,
+            };
         }
 
+        let present_start = std::time::Instant::now();
         if let Err(err) = self.present() {
             // Presentation errors (e.g. session teardown) must not panic the UI thread.
             let _ = err;
-            return false;
+            return RenderStepTiming {
+                rendered: true,
+                presented: false,
+                raster_us,
+                present_us: present_start.elapsed().as_micros() as u64,
+            };
         }
+        let present_us = present_start.elapsed().as_micros() as u64;
         metrics::record_present_call();
         self.has_presented = true;
-        true
+        RenderStepTiming {
+            rendered: true,
+            presented: true,
+            raster_us,
+            present_us,
+        }
     }
 
     /// Show the overlay without activating it or stealing foreground focus.
