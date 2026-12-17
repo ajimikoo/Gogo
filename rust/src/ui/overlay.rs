@@ -316,6 +316,7 @@ pub struct OverlayHost {
     cover_key: Option<(u32, u32, u64)>,
     cover_lru: Vec<((u32, u32, u64), slint::Image)>,
     last_applied: Option<UiState>,
+    last_submitted_geom: Option<(f32, f32, f32, f32)>,
 }
 
 impl OverlayHost {
@@ -356,6 +357,7 @@ impl OverlayHost {
             cover_key: None,
             cover_lru: Vec::with_capacity(COVER_LRU_CAP),
             last_applied: None,
+            last_submitted_geom: None,
         };
 
         // Show the component once so Slint attaches it to our software window
@@ -975,12 +977,25 @@ impl OverlayHost {
         let present_us = present_start.elapsed().as_micros() as u64;
         metrics::record_present_call();
         self.has_presented = true;
+        if let Some(ref applied) = self.last_applied {
+            self.last_submitted_geom = Some((
+                applied.body_x,
+                applied.body_y,
+                applied.body_w,
+                applied.body_h,
+            ));
+        }
         RenderStepTiming {
             rendered: true,
             presented: true,
             raster_us,
             present_us,
         }
+    }
+
+    /// Last shell body geometry `(x, y, w, h)` in DIPs actually submitted by `present()`.
+    pub fn last_submitted_geometry(&self) -> Option<(f32, f32, f32, f32)> {
+        self.last_submitted_geom
     }
 
     /// Show the overlay without activating it or stealing foreground focus.

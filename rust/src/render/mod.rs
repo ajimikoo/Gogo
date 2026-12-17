@@ -179,6 +179,12 @@ impl Backend {
             Self::Native(b) => b.copy_bgra_pixels(),
         }
     }
+    pub fn last_submitted_geometry(&self) -> Option<(f32, f32, f32, f32)> {
+        match self {
+            Self::Software(b) => b.last_submitted_geometry(),
+            Self::Native(b) => b.last_submitted_geometry(),
+        }
+    }
 }
 #[test]
 fn explicit_native_never_falls_back() {

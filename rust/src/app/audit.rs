@@ -525,6 +525,142 @@ fn lyrics_fixture_resets_after_grid() {
         assert_eq!(sm.state().stopwatch.running, id == 13);
     }
 }
+
+struct TransitionCheck {
+    ready: bool,
+    outcome: bool,
+    interrupted: bool,
+    intermediate_event: bool,
+    settled: bool,
+    required: bool,
+    frames_submitted: u32,
+    post_interrupt_submissions: u32,
+    target_geom_changed: bool,
+    moved: bool,
+    intermediate_submit: bool,
+    motion_target_w: f32,
+    motion_target_h: f32,
+    expected_w: f32,
+    expected_h: f32,
+    expected_body: (f32, f32, f32, f32),
+    submitted_geom: Option<(f32, f32, f32, f32)>,
+}
+
+fn validate_transition_submission(c: TransitionCheck) -> bool {
+    let geom_ok = if c.frames_submitted > 0 {
+        match c.submitted_geom {
+            Some((sx, sy, sw, sh)) => {
+                (sx - c.expected_body.0).abs() <= 1.0
+                    && (sy - c.expected_body.1).abs() <= 1.0
+                    && (sw - c.expected_body.2).abs() <= 1.0
+                    && (sh - c.expected_body.3).abs() <= 1.0
+            }
+            None => false,
+        }
+    } else {
+        true
+    };
+    c.ready
+        && c.outcome
+        && (!c.interrupted || (c.intermediate_event && c.post_interrupt_submissions > 0))
+        && c.settled
+        && (!c.required || c.frames_submitted > 0)
+        && (!c.target_geom_changed || (c.moved && c.intermediate_submit))
+        && (c.motion_target_w - c.expected_w).abs() < 0.01
+        && (c.motion_target_h - c.expected_h).abs() < 0.01
+        && geom_ok
+}
+
+#[test]
+fn motion_validation_rejects_missing_post_interrupt_submission_and_stale_geometry() {
+    let base = TransitionCheck {
+        ready: true,
+        outcome: true,
+        interrupted: true,
+        intermediate_event: true,
+        settled: true,
+        required: true,
+        frames_submitted: 5,
+        post_interrupt_submissions: 2,
+        target_geom_changed: true,
+        moved: true,
+        intermediate_submit: true,
+        motion_target_w: 360.0,
+        motion_target_h: 180.0,
+        expected_w: 360.0,
+        expected_h: 180.0,
+        expected_body: (10.0, 0.0, 360.0, 180.0),
+        submitted_geom: Some((10.0, 0.0, 360.0, 180.0)),
+    };
+    assert!(validate_transition_submission(TransitionCheck {
+        ready: base.ready,
+        outcome: base.outcome,
+        interrupted: base.interrupted,
+        intermediate_event: base.intermediate_event,
+        settled: base.settled,
+        required: base.required,
+        frames_submitted: base.frames_submitted,
+        post_interrupt_submissions: base.post_interrupt_submissions,
+        target_geom_changed: base.target_geom_changed,
+        moved: base.moved,
+        intermediate_submit: base.intermediate_submit,
+        motion_target_w: base.motion_target_w,
+        motion_target_h: base.motion_target_h,
+        expected_w: base.expected_w,
+        expected_h: base.expected_h,
+        expected_body: base.expected_body,
+        submitted_geom: base.submitted_geom,
+    }));
+
+    // Negative: renderer stopped submitting after interruption (e.g. M10/M11 bug).
+    assert!(!validate_transition_submission(TransitionCheck {
+        post_interrupt_submissions: 0,
+        ..base
+    }));
+
+    // Negative: renderer reported stale final geometry that disagrees with target by > 1 DIP.
+    assert!(!validate_transition_submission(TransitionCheck {
+        ready: true,
+        outcome: true,
+        interrupted: false,
+        intermediate_event: false,
+        settled: true,
+        required: true,
+        frames_submitted: 4,
+        post_interrupt_submissions: 0,
+        target_geom_changed: true,
+        moved: true,
+        intermediate_submit: true,
+        motion_target_w: 360.0,
+        motion_target_h: 180.0,
+        expected_w: 360.0,
+        expected_h: 180.0,
+        expected_body: (10.0, 0.0, 360.0, 180.0),
+        submitted_geom: Some((10.0, 0.0, 220.0, 44.0)),
+    }));
+
+    // Non-visual scenarios (M14, M16) remain valid with zero submissions.
+    assert!(validate_transition_submission(TransitionCheck {
+        ready: true,
+        outcome: true,
+        interrupted: false,
+        intermediate_event: false,
+        settled: true,
+        required: false,
+        frames_submitted: 0,
+        post_interrupt_submissions: 0,
+        target_geom_changed: false,
+        moved: false,
+        intermediate_submit: false,
+        motion_target_w: 196.0,
+        motion_target_h: 36.0,
+        expected_w: 196.0,
+        expected_h: 36.0,
+        expected_body: (20.0, 0.0, 196.0, 36.0),
+        submitted_geom: None,
+    }));
+}
+
 /// Repeatable high-resolution QPC motion benchmark suite (`--motion-benchmark`)
 /// covering all 16 required Sprint R02 scenarios (M01-M16).
 pub(super) fn run_motion_benchmark(
@@ -642,6 +778,8 @@ pub(super) fn run_motion_benchmark(
             let mut interrupted = false;
             let mut intermediate_event = false;
             let mut frames_submitted = 0u32;
+            let mut pre_interrupt_submissions = 0u32;
+            let mut post_interrupt_submissions = 0u32;
             let mut overruns = 0u32;
             let mut long_frames = 0u32;
             let mut prev_frame_t: Option<Instant> = None;
@@ -722,6 +860,11 @@ pub(super) fn run_motion_benchmark(
                     intermediate_submit |= moving && live.local_body != start.local_body;
                     first_submit_us.get_or_insert_with(|| input_t.elapsed().as_micros() as u64);
                     frames_submitted += 1;
+                    if interrupted {
+                        post_interrupt_submissions += 1;
+                    } else {
+                        pre_interrupt_submissions += 1;
+                    }
                 }
 
                 let total_cpu_us =
@@ -791,16 +934,36 @@ pub(super) fn run_motion_benchmark(
                 16 => end.visual_state == VisualState::Idle && frames_submitted == 0,
                 _ => false,
             };
-            let valid = ready
-                && outcome
-                && (!interrupted || intermediate_event)
-                && app.motion.is_settled(*sim_now)
-                && (!required || frames_submitted > 0)
-                && (g_target.local_body == start.local_body || (moved && intermediate_submit))
-                && (app.motion.target_width() - app.geometry().metrics.width).abs() < 0.01
-                && (app.motion.target_height() - app.geometry().metrics.height).abs() < 0.01;
+            let final_g = app.geometry();
+            let submitted_geom = app.overlay.last_submitted_geometry();
+            let valid = validate_transition_submission(TransitionCheck {
+                ready,
+                outcome,
+                interrupted,
+                intermediate_event,
+                settled: app.motion.is_settled(*sim_now),
+                required,
+                frames_submitted,
+                post_interrupt_submissions,
+                target_geom_changed: g_target.local_body != start.local_body,
+                moved,
+                intermediate_submit,
+                motion_target_w: app.motion.target_width(),
+                motion_target_h: app.motion.target_height(),
+                expected_w: final_g.metrics.width,
+                expected_h: final_g.metrics.height,
+                expected_body: (
+                    final_g.local_body.x,
+                    final_g.local_body.y,
+                    final_g.local_body.width,
+                    final_g.local_body.height,
+                ),
+                submitted_geom,
+            });
             if !valid {
-                eprintln!("{scenario} ready={ready} outcome={outcome} moved={moved} submissions={frames_submitted}");
+                eprintln!(
+                    "{scenario} ready={ready} outcome={outcome} moved={moved} pre={pre_interrupt_submissions} post={post_interrupt_submissions} total={frames_submitted} submitted_geom={submitted_geom:?}"
+                );
             }
             recorder.push_transition(TransitionLatencySample {
                 valid,
