@@ -1,7 +1,8 @@
 //! Device bridge: WASAPI output volume/mute, battery, brightness (worker thread).
 
 use std::ffi::c_void;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,7 @@ use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,
 };
-use windows::Win32::Foundation::{POINT, PROPERTYKEY};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, POINT, PROPERTYKEY};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
@@ -26,9 +27,11 @@ use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, STGM_READ,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_LPWSTR;
 
 use crate::core::model::DeviceStatus;
+use crate::runtime::metrics;
 
 const CLSID_MM_DEVICE_ENUMERATOR: GUID = GUID::from_u128(0xbcde0395_e52f_467c_8e3d_c4579291692e);
 const PKEY_DEVICE_FRIENDLY_NAME_FMTID: GUID =
@@ -40,11 +43,84 @@ const REBIND_FALLBACK_NO_NOTIFY: Duration = Duration::from_secs(5);
 const POWER_FALLBACK_WITH_BRIGHTNESS: Duration = Duration::from_secs(10);
 const POWER_FALLBACK_POWER_ONLY: Duration = Duration::from_secs(30);
 
+/// Auto-reset Win32 event handle used to wake the device worker without locks.
+struct WakeEvent(HANDLE);
+
+unsafe impl Send for WakeEvent {}
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    fn new() -> Self {
+        let handle = unsafe { CreateEventW(None, false, false, None) }.unwrap_or(HANDLE::default());
+        Self(handle)
+    }
+
+    fn signal(&self) {
+        if !self.0.is_invalid() && !self.0 .0.is_null() {
+            let _ = unsafe { SetEvent(self.0) };
+        }
+    }
+
+    fn wait_timeout(&self, timeout: Duration) {
+        if self.0.is_invalid() || self.0 .0.is_null() {
+            thread::sleep(timeout.min(Duration::from_millis(250)));
+            return;
+        }
+        let ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
+        unsafe {
+            let _ = WaitForSingleObject(self.0, ms);
+        }
+    }
+}
+
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0 .0.is_null() {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Pure notification health state used to compute deterministic fallback delays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NotificationHealth {
+    enumerator_notify_ok: bool,
+    endpoint_present: bool,
+    volume_available: bool,
+    volume_notify_ok: bool,
+}
+
+impl NotificationHealth {
+    /// Notifications are healthy when endpoint-change callbacks are active and,
+    /// if an audio output endpoint exists, its volume-change callback is also registered.
+    fn is_healthy(self) -> bool {
+        if !self.enumerator_notify_ok {
+            return false;
+        }
+        if !self.endpoint_present {
+            return true;
+        }
+        self.volume_available && self.volume_notify_ok
+    }
+}
+
+fn compute_rebind_fallback_delay(health: NotificationHealth) -> Duration {
+    if health.is_healthy() {
+        REBIND_FALLBACK_WITH_NOTIFY
+    } else {
+        REBIND_FALLBACK_NO_NOTIFY
+    }
+}
+
+fn compute_power_fallback_delay(brightness_supported: bool) -> Duration {
+    if brightness_supported {
+        POWER_FALLBACK_WITH_BRIGHTNESS
+    } else {
+        POWER_FALLBACK_POWER_ONLY
+    }
+}
+
 struct Commands {
-    stopping: bool,
-    req_rebind: bool,
-    req_volume_refresh: bool,
-    req_power: bool,
     req_volume_pct: Option<i32>,
     req_mute_toggles: u32,
 }
@@ -52,14 +128,34 @@ struct Commands {
 struct Shared {
     status: Mutex<DeviceStatus>,
     cmd: Mutex<Commands>,
-    cmd_cv: Condvar,
+    stopping: AtomicBool,
+    dirty_rebind: AtomicBool,
+    dirty_volume: AtomicBool,
+    dirty_power: AtomicBool,
+    wake_event: WakeEvent,
     on_update: Box<dyn Fn() + Send + Sync>,
     worker_tid: Mutex<Option<ThreadId>>,
 }
 
 impl Shared {
     fn signal(&self) {
-        self.cmd_cv.notify_one();
+        self.wake_event.signal();
+    }
+
+    /// Lock-free notification path safe to call from arbitrary WASAPI COM threads.
+    fn notify_volume_changed(&self) {
+        if !self.stopping.load(Ordering::Acquire) {
+            self.dirty_volume.store(true, Ordering::Release);
+            self.signal();
+        }
+    }
+
+    /// Lock-free notification path safe to call from arbitrary WASAPI COM threads.
+    fn notify_endpoint_changed(&self) {
+        if !self.stopping.load(Ordering::Acquire) {
+            self.dirty_rebind.store(true, Ordering::Release);
+            self.signal();
+        }
     }
 
     fn publish_if_changed(&self, local: &mut DeviceStatus, candidate: DeviceStatus) {
@@ -85,14 +181,14 @@ impl DeviceBridge {
         let shared = Arc::new(Shared {
             status: Mutex::new(DeviceStatus::default()),
             cmd: Mutex::new(Commands {
-                stopping: false,
-                req_rebind: true,
-                req_volume_refresh: false,
-                req_power: true,
                 req_volume_pct: None,
                 req_mute_toggles: 0,
             }),
-            cmd_cv: Condvar::new(),
+            stopping: AtomicBool::new(false),
+            dirty_rebind: AtomicBool::new(true),
+            dirty_volume: AtomicBool::new(false),
+            dirty_power: AtomicBool::new(true),
+            wake_event: WakeEvent::new(),
             on_update: Box::new(on_update),
             worker_tid: Mutex::new(None),
         });
@@ -112,28 +208,27 @@ impl DeviceBridge {
     }
 
     pub fn refresh_power_and_brightness(&self) {
-        let mut cmd = self.shared.cmd.lock().unwrap();
-        if cmd.stopping {
+        if self.shared.stopping.load(Ordering::Acquire) {
             return;
         }
-        cmd.req_power = true;
-        drop(cmd);
+        self.shared.dirty_power.store(true, Ordering::Release);
         self.shared.signal();
     }
 
     pub fn refresh_audio_endpoint(&self) {
-        let mut cmd = self.shared.cmd.lock().unwrap();
-        if cmd.stopping {
+        if self.shared.stopping.load(Ordering::Acquire) {
             return;
         }
-        cmd.req_rebind = true;
-        drop(cmd);
+        self.shared.dirty_rebind.store(true, Ordering::Release);
         self.shared.signal();
     }
 
     pub fn toggle_mute(&self) {
+        if self.shared.stopping.load(Ordering::Acquire) {
+            return;
+        }
         let mut cmd = self.shared.cmd.lock().unwrap();
-        if cmd.stopping {
+        if self.shared.stopping.load(Ordering::Acquire) {
             return;
         }
         cmd.req_mute_toggles = cmd.req_mute_toggles.saturating_add(1);
@@ -142,8 +237,11 @@ impl DeviceBridge {
     }
 
     pub fn set_volume_pct(&self, pct: i32) {
+        if self.shared.stopping.load(Ordering::Acquire) {
+            return;
+        }
         let mut cmd = self.shared.cmd.lock().unwrap();
-        if cmd.stopping {
+        if self.shared.stopping.load(Ordering::Acquire) {
             return;
         }
         cmd.req_volume_pct = Some(pct.clamp(0, 100));
@@ -152,16 +250,16 @@ impl DeviceBridge {
     }
 
     pub fn stop(&self) {
+        self.shared.stopping.store(true, Ordering::Release);
+        self.shared.dirty_rebind.store(false, Ordering::Release);
+        self.shared.dirty_volume.store(false, Ordering::Release);
+        self.shared.dirty_power.store(false, Ordering::Release);
         {
             let mut cmd = self.shared.cmd.lock().unwrap();
-            cmd.stopping = true;
-            cmd.req_rebind = false;
-            cmd.req_volume_refresh = false;
-            cmd.req_power = false;
             cmd.req_volume_pct = None;
             cmd.req_mute_toggles = 0;
         }
-        self.shared.cmd_cv.notify_all();
+        self.shared.signal();
         self.join_worker();
     }
 
@@ -216,13 +314,7 @@ implement_decl! {
 impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
     fn OnNotify(&self, _pnotify: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
         if let Some(shared) = self.shared.upgrade() {
-            if let Ok(mut cmd) = shared.cmd.lock() {
-                if !cmd.stopping {
-                    cmd.req_volume_refresh = true;
-                    drop(cmd);
-                    shared.signal();
-                }
-            }
+            shared.notify_volume_changed();
         }
         Ok(())
     }
@@ -276,13 +368,7 @@ impl IMMNotificationClient_Impl for EndpointNotifyCallback_Impl {
 impl EndpointNotifyCallback {
     fn trigger_rebind(&self) {
         if let Some(shared) = self.shared.upgrade() {
-            if let Ok(mut cmd) = shared.cmd.lock() {
-                if !cmd.stopping {
-                    cmd.req_rebind = true;
-                    drop(cmd);
-                    shared.signal();
-                }
-            }
+            shared.notify_endpoint_changed();
         }
     }
 }
@@ -326,8 +412,13 @@ impl EndpointHandles {
         self.enumerator = None;
     }
 
-    fn notifications_active(&self) -> bool {
-        self.enumerator_notify.is_some() && (self.volume.is_none() || self.volume_notify.is_some())
+    fn notification_health(&self) -> NotificationHealth {
+        NotificationHealth {
+            enumerator_notify_ok: self.enumerator_notify.is_some(),
+            endpoint_present: self.endpoint.is_some(),
+            volume_available: self.volume.is_some(),
+            volume_notify_ok: self.volume_notify.is_some(),
+        }
     }
 
     fn rebind(&mut self) -> DeviceStatus {
@@ -344,15 +435,15 @@ impl EndpointHandles {
                 )
                 .ok()
             };
-            if let Some(enumerator) = self.enumerator.as_ref() {
-                if self.enumerator_notify.is_none() {
-                    let cb: IMMNotificationClient = EndpointNotifyCallback {
-                        shared: self.shared.clone(),
-                    }
-                    .into();
-                    if unsafe { enumerator.RegisterEndpointNotificationCallback(&cb) }.is_ok() {
-                        self.enumerator_notify = Some(cb);
-                    }
+        }
+        if let Some(enumerator) = self.enumerator.as_ref() {
+            if self.enumerator_notify.is_none() {
+                let cb: IMMNotificationClient = EndpointNotifyCallback {
+                    shared: self.shared.clone(),
+                }
+                .into();
+                if unsafe { enumerator.RegisterEndpointNotificationCallback(&cb) }.is_ok() {
+                    self.enumerator_notify = Some(cb);
                 }
             }
         }
@@ -487,26 +578,10 @@ fn worker_body(shared: &Arc<Shared>) {
     let mut next_power = Instant::now();
 
     loop {
-        let rebind_interval = if handles.notifications_active() {
-            REBIND_FALLBACK_WITH_NOTIFY
-        } else {
-            REBIND_FALLBACK_NO_NOTIFY
-        };
-        let power_interval = if local.brightness_supported {
-            POWER_FALLBACK_WITH_BRIGHTNESS
-        } else {
-            POWER_FALLBACK_POWER_ONLY
-        };
-        let pending = wait_for_work(
-            shared,
-            &mut next_rebind,
-            &mut next_power,
-            rebind_interval,
-            power_interval,
-        );
-        let Some(pending) = pending else {
+        let Some(pending) = wait_for_work(shared, next_rebind, next_power) else {
             break;
         };
+        metrics::record_worker_wakeup();
 
         let mut candidate = local.clone();
 
@@ -516,6 +591,9 @@ fn worker_body(shared: &Arc<Shared>) {
             candidate.volume_pct = fresh.volume_pct;
             candidate.muted = fresh.muted;
             candidate.output_name = fresh.output_name;
+            // Compute next fallback deadline AFTER rebind determines callback registration status.
+            next_rebind =
+                Instant::now() + compute_rebind_fallback_delay(handles.notification_health());
         } else if pending.do_volume_refresh {
             if let Some((volume_pct, muted)) = handles.re_read_volume() {
                 candidate.audio_available = true;
@@ -531,6 +609,9 @@ fn worker_body(shared: &Arc<Shared>) {
             candidate.charging = power.charging;
             candidate.brightness_supported = power.brightness_supported;
             candidate.brightness_pct = power.brightness_pct;
+            // Compute next power fallback deadline AFTER brightness capability is known.
+            next_power =
+                Instant::now() + compute_power_fallback_delay(candidate.brightness_supported);
         }
 
         let mut commands_applied = false;
@@ -560,60 +641,58 @@ fn worker_body(shared: &Arc<Shared>) {
     handles.shutdown();
 }
 
-fn wait_for_work(
-    shared: &Arc<Shared>,
-    next_rebind: &mut Instant,
-    next_power: &mut Instant,
-    rebind_interval: Duration,
-    power_interval: Duration,
+fn take_pending_work(
+    shared: &Shared,
+    now: Instant,
+    next_rebind: Instant,
+    next_power: Instant,
 ) -> Option<Pending> {
-    let mut cmd = shared.cmd.lock().unwrap();
+    if shared.stopping.load(Ordering::Acquire) {
+        return None;
+    }
+    let rebind_due = now >= next_rebind;
+    let power_due = now >= next_power;
+    let req_rebind = shared.dirty_rebind.swap(false, Ordering::AcqRel);
+    let req_volume_refresh = shared.dirty_volume.swap(false, Ordering::AcqRel);
+    let req_power = shared.dirty_power.swap(false, Ordering::AcqRel);
+
+    let (volume_pct, mute_toggles) = {
+        let mut cmd = shared.cmd.lock().unwrap();
+        (
+            cmd.req_volume_pct.take(),
+            std::mem::take(&mut cmd.req_mute_toggles),
+        )
+    };
+
+    let do_rebind = req_rebind || rebind_due;
+    let do_volume_refresh = req_volume_refresh;
+    let do_power = req_power || power_due;
+
+    if do_rebind || do_volume_refresh || do_power || volume_pct.is_some() || mute_toggles > 0 {
+        Some(Pending {
+            do_rebind,
+            do_volume_refresh,
+            do_power,
+            volume_pct,
+            mute_toggles,
+        })
+    } else {
+        None
+    }
+}
+
+fn wait_for_work(shared: &Shared, next_rebind: Instant, next_power: Instant) -> Option<Pending> {
     loop {
-        if cmd.stopping {
+        if shared.stopping.load(Ordering::Acquire) {
             return None;
         }
         let now = Instant::now();
-        let rebind_due = now >= *next_rebind;
-        let power_due = now >= *next_power;
-        let has_command = cmd.req_rebind
-            || cmd.req_volume_refresh
-            || cmd.req_power
-            || rebind_due
-            || power_due
-            || cmd.req_volume_pct.is_some()
-            || cmd.req_mute_toggles > 0;
-        if has_command {
-            let do_rebind = cmd.req_rebind || rebind_due;
-            let do_volume_refresh = cmd.req_volume_refresh;
-            let do_power = cmd.req_power || power_due;
-            let volume_pct = cmd.req_volume_pct.take();
-            let mute_toggles = std::mem::take(&mut cmd.req_mute_toggles);
-            cmd.req_rebind = false;
-            cmd.req_volume_refresh = false;
-            cmd.req_power = false;
-            if do_rebind {
-                *next_rebind = now + rebind_interval;
-            }
-            if do_power {
-                *next_power = now + power_interval;
-            }
-            return Some(Pending {
-                do_rebind,
-                do_volume_refresh,
-                do_power,
-                volume_pct,
-                mute_toggles,
-            });
+        if let Some(pending) = take_pending_work(shared, now, next_rebind, next_power) {
+            return Some(pending);
         }
-
-        let sleep_until = if *next_rebind <= *next_power {
-            *next_rebind
-        } else {
-            *next_power
-        };
+        let sleep_until = next_rebind.min(next_power);
         let timeout = sleep_until.saturating_duration_since(Instant::now());
-        let (guard, _) = shared.cmd_cv.wait_timeout(cmd, timeout).unwrap();
-        cmd = guard;
+        shared.wake_event.wait_timeout(timeout);
     }
 }
 
@@ -757,6 +836,125 @@ mod tests {
         sps.BatteryLifePercent = 65;
         sps.ACLineStatus = 0;
         assert_eq!(parse_battery_status(&sps), (true, 65, false));
+    }
+
+    #[test]
+    fn notification_health_and_fallback_delays_cover_failure_missing_endpoint_and_recovery() {
+        // 1. Enumerator callback registration failed -> 5s fallback.
+        let enum_failed = NotificationHealth {
+            enumerator_notify_ok: false,
+            endpoint_present: true,
+            volume_available: true,
+            volume_notify_ok: true,
+        };
+        assert!(!enum_failed.is_healthy());
+        assert_eq!(
+            compute_rebind_fallback_delay(enum_failed),
+            REBIND_FALLBACK_NO_NOTIFY
+        );
+
+        // 2. Endpoint present, volume callback registration failed -> 5s fallback.
+        let vol_cb_failed = NotificationHealth {
+            enumerator_notify_ok: true,
+            endpoint_present: true,
+            volume_available: true,
+            volume_notify_ok: false,
+        };
+        assert!(!vol_cb_failed.is_healthy());
+        assert_eq!(
+            compute_rebind_fallback_delay(vol_cb_failed),
+            REBIND_FALLBACK_NO_NOTIFY
+        );
+
+        // 3. Endpoint present, volume activation failed -> 5s fallback.
+        let vol_missing = NotificationHealth {
+            enumerator_notify_ok: true,
+            endpoint_present: true,
+            volume_available: false,
+            volume_notify_ok: false,
+        };
+        assert!(!vol_missing.is_healthy());
+        assert_eq!(
+            compute_rebind_fallback_delay(vol_missing),
+            REBIND_FALLBACK_NO_NOTIFY
+        );
+
+        // 4. Missing output endpoint while enumerator callback IS active -> 60s fallback
+        // (hot-plug notifications will wake the worker immediately when an endpoint appears).
+        let missing_endpoint = NotificationHealth {
+            enumerator_notify_ok: true,
+            endpoint_present: false,
+            volume_available: false,
+            volume_notify_ok: false,
+        };
+        assert!(missing_endpoint.is_healthy());
+        assert_eq!(
+            compute_rebind_fallback_delay(missing_endpoint),
+            REBIND_FALLBACK_WITH_NOTIFY
+        );
+
+        // 5. Full recovery: enumerator + volume callbacks registered -> 60s fallback.
+        let recovered = NotificationHealth {
+            enumerator_notify_ok: true,
+            endpoint_present: true,
+            volume_available: true,
+            volume_notify_ok: true,
+        };
+        assert!(recovered.is_healthy());
+        assert_eq!(
+            compute_rebind_fallback_delay(recovered),
+            REBIND_FALLBACK_WITH_NOTIFY
+        );
+
+        // Power fallback adjusts after brightness capability is known.
+        assert_eq!(
+            compute_power_fallback_delay(true),
+            POWER_FALLBACK_WITH_BRIGHTNESS
+        );
+        assert_eq!(
+            compute_power_fallback_delay(false),
+            POWER_FALLBACK_POWER_ONLY
+        );
+    }
+
+    #[test]
+    fn com_callback_notifications_are_lock_free_while_cmd_mutex_is_held() {
+        let shared = Arc::new(Shared {
+            status: Mutex::new(DeviceStatus::default()),
+            cmd: Mutex::new(Commands {
+                req_volume_pct: None,
+                req_mute_toggles: 0,
+            }),
+            stopping: AtomicBool::new(false),
+            dirty_rebind: AtomicBool::new(false),
+            dirty_volume: AtomicBool::new(false),
+            dirty_power: AtomicBool::new(false),
+            wake_event: WakeEvent::new(),
+            on_update: Box::new(|| {}),
+            worker_tid: Mutex::new(None),
+        });
+
+        // Hold cmd mutex on the current thread to prove callback helpers never lock it.
+        let _cmd_guard = shared.cmd.lock().unwrap();
+        shared.notify_volume_changed();
+        shared.notify_endpoint_changed();
+        assert!(shared.dirty_volume.load(Ordering::Acquire));
+        assert!(shared.dirty_rebind.load(Ordering::Acquire));
+        drop(_cmd_guard);
+
+        let future = Instant::now() + Duration::from_secs(60);
+        let pending = take_pending_work(&shared, Instant::now(), future, future)
+            .expect("atomic callback flags must produce pending work");
+        assert!(pending.do_rebind);
+        assert!(pending.do_volume_refresh);
+        assert!(!pending.do_power);
+
+        // Once stopping is set, callbacks are ignored cleanly.
+        shared.stopping.store(true, Ordering::Release);
+        shared.notify_volume_changed();
+        shared.notify_endpoint_changed();
+        assert!(!shared.dirty_volume.load(Ordering::Acquire));
+        assert!(!shared.dirty_rebind.load(Ordering::Acquire));
     }
 
     #[test]
