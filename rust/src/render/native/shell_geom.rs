@@ -82,24 +82,45 @@ impl ShellContourPx {
         ]
     }
 
-    /// True if two contours differ by less than 0.05 physical pixels and share style flags.
+    /// Bounding box in physical pixels (including shoulders and 2 px AA pad),
+    /// clamped to `(canvas_w, canvas_h)`.
+    pub(super) fn bounds_rect(
+        self,
+        canvas_w: i32,
+        canvas_h: i32,
+    ) -> windows::Win32::Foundation::RECT {
+        let s = if self.is_notch { self.shoulder } else { 0.0 };
+        let left = (self.x - s - 2.0).floor().max(0.0) as i32;
+        let top = (self.y - 2.0).floor().max(0.0) as i32;
+        let right = (self.x + self.w + s + 2.0).ceil().min(canvas_w as f32) as i32;
+        let bottom = (self.y + self.h + 2.0).ceil().min(canvas_h as f32) as i32;
+        windows::Win32::Foundation::RECT {
+            left: left.min(canvas_w.max(1) - 1),
+            top: top.min(canvas_h.max(1) - 1),
+            right: right.max(left + 1).min(canvas_w.max(1)),
+            bottom: bottom.max(top + 1).min(canvas_h.max(1)),
+        }
+    }
+
+    /// True if two contours differ by less than 0.25 physical pixels and share style flags.
     pub(super) fn approx_eq(self, other: Self) -> bool {
         self.is_notch == other.is_notch
             && self.high_contrast == other.high_contrast
-            && (self.x - other.x).abs() < 0.05
-            && (self.y - other.y).abs() < 0.05
-            && (self.w - other.w).abs() < 0.05
-            && (self.h - other.h).abs() < 0.05
-            && (self.radius - other.radius).abs() < 0.05
-            && (self.shoulder - other.shoulder).abs() < 0.05
+            && (self.x - other.x).abs() < 0.25
+            && (self.y - other.y).abs() < 0.25
+            && (self.w - other.w).abs() < 0.25
+            && (self.h - other.h).abs() < 0.25
+            && (self.radius - other.radius).abs() < 0.25
+            && (self.shoulder - other.shoulder).abs() < 0.25
     }
 }
 
 /// Paints the anti-aliased shell contour onto the active Direct2D device context.
+/// `origin_offset` is `(p.x - dirty_rect.left, p.y - dirty_rect.top)`.
 pub(super) fn paint_shell(
     dc: &ID2D1DeviceContext,
     factory: &ID2D1Factory1,
-    p: POINT,
+    origin_offset: (f32, f32),
     c: ShellContourPx,
 ) -> Result<()> {
     // SAFETY: `dc` is inside an active BeginDraw/EndDraw transaction on the UI thread.
@@ -129,8 +150,8 @@ pub(super) fn paint_shell(
         };
         let fill_brush = dc.CreateSolidColorBrush(&fill_color, None)?;
 
-        let ox = p.x as f32 + c.x;
-        let oy = p.y as f32 + c.y;
+        let ox = origin_offset.0 + c.x;
+        let oy = origin_offset.1 + c.y;
 
         if !c.is_notch || c.shoulder <= 0.5 {
             let rr = D2D1_ROUNDED_RECT {

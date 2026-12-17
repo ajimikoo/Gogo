@@ -15,20 +15,18 @@ pub(super) enum Op {
     ShellPaint = 0,
     ContentClip = 1,
     RegionApply = 2,
-    UiStateClone = 3,
-    SceneBuild = 4,
-    SurfaceCreate = 5,
-    LayerDraw = 6,
-    AnimCreate = 7,
-    LayerSyncTotal = 8,
+    SceneBuild = 3,
+    SurfaceCreate = 4,
+    LayerDraw = 5,
+    AnimCreate = 6,
+    LayerSyncTotal = 7,
 }
 
-const OP_COUNT: usize = 9;
+const OP_COUNT: usize = 8;
 const OP_NAMES: [&str; OP_COUNT] = [
     "shell_paint",
     "content_clip",
     "region_apply",
-    "uistate_clone",
     "scene_build",
     "surface_create",
     "layer_draw",

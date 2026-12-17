@@ -191,6 +191,11 @@ impl Backend {
             Self::Native(b) => b.next_recovery_delay_ms(),
         }
     }
+    pub fn flush_profile(&self) {
+        if let Self::Native(b) = self {
+            b.flush_profile();
+        }
+    }
 }
 #[test]
 fn explicit_native_never_falls_back() {

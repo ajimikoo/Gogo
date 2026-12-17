@@ -1212,6 +1212,7 @@ pub(super) fn run_motion_benchmark(
         );
     }
 
+    app.overlay.flush_profile();
     fs::write(out_dir.join("renderer.txt"), app.overlay.name()).map_err(|e| e.to_string())?;
     let report = recorder.build_report(display, runs, warmup_secs);
     recorder.write_reports(&report, out_dir)?;

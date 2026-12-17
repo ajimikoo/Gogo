@@ -296,6 +296,11 @@ impl Host {
         self.recovery.next_retry_delay_ms(Instant::now())
     }
 
+    /// Exports opt-in native profiler counters if `GOGOISLAND_NATIVE_PROFILE` is set.
+    pub fn flush_profile(&self) {
+        profile::flush_report();
+    }
+
     pub fn set_canvas(&mut self, w: f32, h: f32, dpi: f32) -> std::result::Result<(), String> {
         self.dpi = dpi;
         self.region = None;
@@ -419,10 +424,35 @@ impl Host {
         };
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut p = POINT::default();
-        // SAFETY: one outstanding draw per device, always ended even on paint errors.
-        let dc: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut p)? };
-        let res = shell_geom::paint_shell(&dc, &self.device.d2d_factory, p, contour);
-        drop(dc);
+        let (cw, ch) = self.canvas_px;
+        let (update_rect, origin_offset) = if let Some(prev) = self.last_shell_contour {
+            let r1 = prev.bounds_rect(cw, ch);
+            let r2 = contour.bounds_rect(cw, ch);
+            let union = RECT {
+                left: r1.left.min(r2.left),
+                top: r1.top.min(r2.top),
+                right: r1.right.max(r2.right),
+                bottom: r1.bottom.max(r2.bottom),
+            };
+            // SAFETY: one outstanding draw per device, always ended even on paint errors.
+            let dc: ID2D1DeviceContext = unsafe { interop.BeginDraw(Some(&union), &mut p)? };
+            let off = (
+                p.x as f32 - union.left as f32,
+                p.y as f32 - union.top as f32,
+            );
+            (dc, off)
+        } else {
+            // SAFETY: full surface clear on first paint after creation/resize.
+            let dc: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut p)? };
+            (dc, (p.x as f32, p.y as f32))
+        };
+        let res = shell_geom::paint_shell(
+            &update_rect,
+            &self.device.d2d_factory,
+            origin_offset,
+            contour,
+        );
+        drop(update_rect);
         // SAFETY: pairs the successful BeginDraw above.
         unsafe {
             interop.EndDraw()?;
@@ -507,18 +537,18 @@ impl Host {
             self.region = Some(key);
         }
 
-        // 3. Synchronize retained semantic layers (no blanket container opacity fade!).
+        // 3. Synchronize retained semantic layers (zero UiState::clone, no blanket fade!).
         if self.dirty {
             self.mode_just_changed = self.mode.is_some() && self.mode != Some(mode);
             if self.mode != Some(mode) {
                 self.mode = Some(mode);
             }
-            let t_clone = profile::start();
-            let u_clone = self.state.as_ref().unwrap().clone();
-            profile::finish(Op::UiStateClone, t_clone);
+            let u_owned = self.state.take().unwrap();
             let t_sync = profile::start();
-            changed |= self.sync_layers(u_clone)?;
+            let sync_res = self.sync_layers(&u_owned);
             profile::finish(Op::LayerSyncTotal, t_sync);
+            self.state = Some(u_owned);
+            changed |= sync_res?;
             self.mode_just_changed = false;
         }
 

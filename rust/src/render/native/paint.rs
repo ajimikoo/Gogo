@@ -205,6 +205,7 @@ struct Item {
 pub(super) struct Layer {
     pub id: ElementId,
     pub sprite: SpriteVisual,
+    pub surface: Option<CompositionDrawingSurface>,
     pub offset: Option<Vector3>,
     pub visual_size: Option<Vector2>,
     pub pos_track: Option<animation::Track3>,
@@ -1281,10 +1282,10 @@ impl Scene {
 }
 
 impl Host {
-    pub(super) fn sync_layers(&mut self, u: UiState) -> Result<bool> {
+    pub(super) fn sync_layers(&mut self, u: &UiState) -> Result<bool> {
         let mut changed = false;
         let t_scene = profile::start();
-        let scene = Scene::build(&u);
+        let scene = Scene::build(u);
         profile::finish(Op::SceneBuild, t_scene);
         let origin = (u.canvas_w - u.layout.target_body_w) * 0.5;
         let animate_transitions = !u.reduced_motion && !self.layers.is_empty();
@@ -1329,6 +1330,7 @@ impl Host {
                         Layer {
                             id: item.id,
                             sprite,
+                            surface: None,
                             offset: None,
                             visual_size: None,
                             pos_track: None,
@@ -1372,17 +1374,27 @@ impl Host {
                 if let Some((_, brush)) = cached {
                     crate::runtime::metrics::record_artwork_cache_hit();
                     layer.sprite.SetBrush(brush)?;
+                    layer.surface = None;
                 } else {
-                    let t_surf = profile::start();
-                    let surface = self.device.graphics.CreateDrawingSurface(
-                        windows::Foundation::Size {
-                            Width: desired_surface_size.0 as f32,
-                            Height: desired_surface_size.1 as f32,
-                        },
-                        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                        DirectXAlphaMode::Premultiplied,
-                    )?;
-                    profile::finish(Op::SurfaceCreate, t_surf);
+                    let reuse_surface = !is_new
+                        && image_key.is_none()
+                        && layer.surface.is_some()
+                        && layer.surface_size == desired_surface_size;
+                    let surface = if reuse_surface {
+                        layer.surface.as_ref().unwrap().clone()
+                    } else {
+                        let t_surf = profile::start();
+                        let s = self.device.graphics.CreateDrawingSurface(
+                            windows::Foundation::Size {
+                                Width: desired_surface_size.0 as f32,
+                                Height: desired_surface_size.1 as f32,
+                            },
+                            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                            DirectXAlphaMode::Premultiplied,
+                        )?;
+                        profile::finish(Op::SurfaceCreate, t_surf);
+                        s
+                    };
                     let t_draw = profile::start();
                     let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
                     let mut p = POINT::default();
@@ -1402,15 +1414,20 @@ impl Host {
                         interop.EndDraw()?;
                     }
                     result?;
-                    let brush = self.c.CreateSurfaceBrushWithSurface(&surface)?;
-                    layer.sprite.SetBrush(&brush)?;
-                    profile::finish(Op::LayerDraw, t_draw);
-                    if let Some(key) = image_key {
-                        if self.covers.len() >= 4 {
-                            self.covers.remove(0);
+                    if !reuse_surface {
+                        let brush = self.c.CreateSurfaceBrushWithSurface(&surface)?;
+                        layer.sprite.SetBrush(&brush)?;
+                        if let Some(key) = image_key {
+                            if self.covers.len() >= 4 {
+                                self.covers.remove(0);
+                            }
+                            self.covers.push((key, brush));
+                            layer.surface = None;
+                        } else {
+                            layer.surface = Some(surface);
                         }
-                        self.covers.push((key, brush));
                     }
+                    profile::finish(Op::LayerDraw, t_draw);
                 }
                 layer.ink = item.ink;
                 layer.surface_size = desired_surface_size;
