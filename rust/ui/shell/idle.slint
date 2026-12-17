@@ -1,0 +1,68 @@
+// Idle 120x30 pill: centered Laguna gradient eyes (or clock / live countdown) + optional compact battery.
+
+import { Tokens } from "../foundations/tokens.slint";
+import { LagunaEyes } from "../components/icons.slint";
+
+export component IdlePill inherits Rectangle {
+    in property <float> f: 1.0;
+    in property <float> body-w: 120.0;
+    in property <float> body-h: 30.0;
+    in property <bool> show-mascot: true;
+    in property <bool> show-battery: true;
+    in property <bool> has-battery: false;
+    in property <bool> charging: false;
+    in property <float> battery-ratio: 0.0;
+    in property <float> inset-compact: 9.0;
+    in property <string> clock-text: "00:00";
+
+    width: root.body-w * 1px;
+    height: root.body-h * 1px;
+
+    if root.show-mascot : LagunaEyes {
+        x: (parent.width - self.width) * 0.5;
+        y: (parent.height - self.height) * 0.5;
+        f: root.f;
+    }
+
+    if !root.show-mascot : Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.clock-text;
+        color: Tokens.fg-primary;
+        font-size: 11.5 * root.f * 1px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+
+    if root.show-battery && root.has-battery : Rectangle {
+        x: (root.body-w - root.inset-compact * root.f - 20.0 * root.f) * 1px;
+        y: (root.body-h - 10.0 * root.f) * 0.5 * 1px;
+        width: 20.0 * root.f * 1px;
+        height: 10.0 * root.f * 1px;
+        border-radius: 2.5 * root.f * 1px;
+        border-width: 1px;
+        border-color: Tokens.fg-secondary;
+        background: transparent;
+        Rectangle {
+            x: 1.5 * root.f * 1px;
+            y: 1.5 * root.f * 1px;
+            width: max(1.0 * root.f, 15.5 * root.f * root.battery-ratio) * 1px;
+            height: 5.5 * root.f * 1px;
+            border-radius: 1.0 * root.f * 1px;
+            background: root.charging ? Tokens.focus-amber : Tokens.laguna-top;
+        }
+    }
+    if root.show-battery && root.has-battery : Rectangle {
+        x: (root.body-w - root.inset-compact * root.f - 1.0 * root.f) * 1px;
+        y: (root.body-h - 4.0 * root.f) * 0.5 * 1px;
+        width: 2.0 * root.f * 1px;
+        height: 4.0 * root.f * 1px;
+        border-radius: 1.0 * root.f * 1px;
+        background: Tokens.fg-secondary;
+    }
+}

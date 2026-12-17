@@ -51,8 +51,19 @@ pub(crate) fn ensure_platform() -> Result<(), String> {
 
 /// Create a fresh software window and queue it for the next component `new()`.
 pub(crate) fn new_software_window() -> Result<Rc<MinimalSoftwareWindow>, String> {
+    new_software_window_with_mode(RepaintBufferType::NewBuffer)
+}
+
+/// Create a `ReusedBuffer` software window so Slint only clears and redraws dirty regions.
+pub(crate) fn new_reused_software_window() -> Result<Rc<MinimalSoftwareWindow>, String> {
+    new_software_window_with_mode(RepaintBufferType::ReusedBuffer)
+}
+
+fn new_software_window_with_mode(
+    mode: RepaintBufferType,
+) -> Result<Rc<MinimalSoftwareWindow>, String> {
     ensure_platform()?;
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let window = MinimalSoftwareWindow::new(mode);
     PENDING_WINDOWS.with(|queue| queue.borrow_mut().push_back(window.clone()));
     Ok(window)
 }

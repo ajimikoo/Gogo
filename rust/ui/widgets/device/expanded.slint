@@ -1,0 +1,143 @@
+// Selat-05 Expanded Device panel (392x132 General single-card layout).
+
+import { Tokens, UiRect } from "../../foundations/tokens.slint";
+import { SpeakerGlyph } from "../../components/icons.slint";
+
+export component ExpandedDevicePanel inherits Rectangle {
+    in property <float> f: 1.0;
+    in property <float> mx: 1.0;
+    in property <float> my: 1.0;
+    in property <bool> high-contrast: false;
+    in property <color> accent: #5BEFB1;
+
+    in property <bool> audio-available: false;
+    in property <int> volume-pct: 0;
+    in property <bool> muted: false;
+    in property <string> output-name: "";
+    in property <bool> has-battery: false;
+    in property <int> battery-pct: 0;
+    in property <bool> charging: false;
+    in property <bool> brightness-supported: false;
+    in property <int> brightness-pct: 0;
+    in property <bool> show-battery: true;
+
+    in property <string> volume-text: "0%";
+    in property <string> battery-text: "0%";
+    in property <string> brightness-text: "0%";
+    in property <string> label-volume: "Volume";
+    in property <string> label-battery: "Battery";
+    in property <string> label-charging: "Charging";
+    in property <string> label-brightness: "Brightness";
+    in property <string> label-unavailable: "Unavailable";
+
+    in property <UiRect> mute-rect;
+    in property <UiRect> vol-track-rect;
+
+    property <color> sec-col: root.high-contrast ? #E5E5E5 : Tokens.fg-secondary;
+    property <color> card-bg: root.high-contrast ? #141414 : Tokens.ctrl-bg;
+    property <color> track-col: root.high-contrast ? #404040 : Tokens.track-bg;
+    property <float> vol-ratio: root.audio-available && !root.muted ? clamp(root.volume-pct * 1.0 / 100.0, 0.0, 1.0) : 0.0;
+
+    property <string> meta-line:
+        (root.show-battery && root.has-battery
+            ? (root.brightness-supported
+                ? ("\{root.label-battery} \{root.battery-text}" + (root.charging ? " ↑" : ""))
+                : ("\{root.label-battery}: \{root.battery-text}" + (root.charging ? " · \{root.label-charging}" : "")))
+            : "")
+        + ((root.show-battery && root.has-battery && root.brightness-supported) ? " · " : "")
+        + (root.brightness-supported ? "\{root.label-brightness} \{root.brightness-text}" : "");
+
+    // Single rounded Selat-05 card matching C++ rebuild_device_surfaces (360 x 78 DIP).
+    Rectangle {
+        x: 16.0 * root.f * root.mx * 1px;
+        y: 40.0 * root.f * root.my * 1px;
+        width: parent.width - 32.0 * root.f * root.mx * 1px;
+        height: 80.0 * root.f * root.my * 1px;
+        border-radius: 16.0 * root.f * 1px;
+        background: root.card-bg;
+    }
+
+    // Output name title.
+    Text {
+        x: 30.0 * root.f * root.mx * 1px;
+        y: 49.0 * root.f * root.my * 1px;
+        width: max(40.0 * root.f * 1px, parent.width - 60.0 * root.f * root.mx * 1px - (root.meta-line != "" ? 182.0 * root.f * root.mx * 1px : 0px));
+        height: 20.0 * root.f * root.my * 1px;
+        text: root.output-name != "" ? root.output-name : root.label-volume;
+        color: Tokens.fg-primary;
+        font-size: 13.5 * root.f * 1px;
+        font-weight: 600;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+
+    // Compact secondary status on right of card header (Battery & Brightness).
+    if root.meta-line != "" : Text {
+        x: parent.width - 206.0 * root.f * root.mx * 1px;
+        y: 50.0 * root.f * root.my * 1px;
+        width: 176.0 * root.f * root.mx * 1px;
+        height: 18.0 * root.f * root.my * 1px;
+        text: root.meta-line;
+        color: root.sec-col;
+        font-size: 10.0 * root.f * 1px;
+        font-weight: 400;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+
+    // Mute speaker button (bound directly to OverlayGeometry.device_mute_hit).
+    Rectangle {
+        x: root.mute-rect.x * root.mx * 1px;
+        y: root.mute-rect.y * root.my * 1px;
+        width: root.mute-rect.w * root.mx * 1px;
+        height: root.mute-rect.h * root.my * 1px;
+        SpeakerGlyph {
+            x: (parent.width - self.width) * 0.5;
+            y: (parent.height - self.height) * 0.5;
+            f: root.f;
+            muted: root.muted;
+            tint: root.audio-available
+                ? (root.muted ? Tokens.focus-amber : Tokens.fg-primary)
+                : root.sec-col;
+        }
+    }
+
+    // Volume slider bar (bound directly to OverlayGeometry.device_vol_track).
+    Rectangle {
+        visible: root.audio-available;
+        x: root.vol-track-rect.x * root.mx * 1px;
+        y: root.vol-track-rect.y * root.my * 1px;
+        width: root.vol-track-rect.w * root.mx * 1px;
+        height: root.vol-track-rect.h * root.my * 1px;
+        border-radius: self.height * 0.5;
+        background: root.track-col;
+        Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width * root.vol-ratio;
+            height: parent.height;
+            border-radius: self.height * 0.5;
+            background: root.accent;
+            opacity: root.muted ? 0.45 : 1.0;
+        }
+    }
+
+    // Right tabular volume percentage (or Unavailable).
+    Text {
+        x: parent.width - 78.0 * root.f * root.mx * 1px;
+        y: (root.mute-rect.y + (root.mute-rect.h - 18.0 * root.f) * 0.5) * root.my * 1px;
+        width: 48.0 * root.f * root.mx * 1px;
+        height: 18.0 * root.f * root.my * 1px;
+        text: root.audio-available ? root.volume-text : root.label-unavailable;
+        color: root.sec-col;
+        font-size: 11.5 * root.f * 1px;
+        font-weight: 500;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+}

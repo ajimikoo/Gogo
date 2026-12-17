@@ -1,4 +1,4 @@
-﻿//! Native settings window (Slint software renderer in a standard Win32 window).
+//! Native settings window (Slint software renderer in a standard Win32 window).
 //!
 //! The window is a regular `WS_OVERLAPPEDWINDOW` taskbar window titled
 //! "GogoIsland Settings" hosting a 460x560 logical Slint surface. Slint paints
@@ -14,18 +14,14 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgb
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize};
 use windows::core::w;
-use windows::Win32::Foundation::{
-    HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM,
-};
+use windows::Win32::Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
-    InvalidateRect, SelectObject, UpdateWindow, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
+    InvalidateRect, SelectObject, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT, RGBQUAD, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetDpiForSystem,
-};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
@@ -33,9 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, LoadCursorW,
     RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW,
     GWLP_USERDATA, IDC_ARROW, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNORMAL,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SIZE, WNDCLASSEXW,
-    WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SIZE,
+    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::ui::settings_ui;
@@ -296,11 +292,14 @@ impl PaintSurface {
             bmiColors: [RGBQUAD::default()],
         };
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let bitmap = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+        let bitmap = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+        {
             Ok(bitmap) => bitmap,
             Err(err) => {
                 let _ = DeleteDC(mem_dc);
-                return Err(format!("CreateDIBSection failed for settings window: {err}"));
+                return Err(format!(
+                    "CreateDIBSection failed for settings window: {err}"
+                ));
             }
         };
         if bits.is_null() {
@@ -353,12 +352,20 @@ impl SettingsHostInner {
     fn to_logical(&self, lparam: LPARAM) -> LogicalPosition {
         let x = (lparam.0 & 0xFFFF) as u16 as i16 as f32;
         let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32;
-        let sf = if self.dpi_scale > 0.05 { self.dpi_scale } else { 1.0 };
+        let sf = if self.dpi_scale > 0.05 {
+            self.dpi_scale
+        } else {
+            1.0
+        };
         LogicalPosition::new(x / sf, y / sf)
     }
 
     fn sync_window_size(&mut self, width: i32, height: i32) {
-        let sf = if self.dpi_scale > 0.05 { self.dpi_scale } else { 1.0 };
+        let sf = if self.dpi_scale > 0.05 {
+            self.dpi_scale
+        } else {
+            1.0
+        };
         let logical = LogicalSize::new(width as f32 / sf, height as f32 / sf);
         self.component.window().set_size(logical);
         self.window.request_redraw();
@@ -376,7 +383,12 @@ impl SettingsHostInner {
                 let needed = (w as usize).saturating_mul(h as usize);
                 if recreated || self.render_buffer.len() != needed {
                     self.render_buffer = vec![
-                        PremultipliedRgbaColor { red: 0, green: 0, blue: 0, alpha: 0 };
+                        PremultipliedRgbaColor {
+                            red: 0,
+                            green: 0,
+                            blue: 0,
+                            alpha: 0
+                        };
                         needed
                     ];
                     self.window.request_redraw();
@@ -395,7 +407,12 @@ impl SettingsHostInner {
         let needed = px_w.saturating_mul(height as usize);
         if self.render_buffer.len() != needed {
             self.render_buffer = vec![
-                PremultipliedRgbaColor { red: 0, green: 0, blue: 0, alpha: 0 };
+                PremultipliedRgbaColor {
+                    red: 0,
+                    green: 0,
+                    blue: 0,
+                    alpha: 0
+                };
                 needed
             ];
         }
@@ -404,7 +421,12 @@ impl SettingsHostInner {
         let buffer = &mut self.render_buffer;
         let mut rendered = false;
         window.draw_if_needed(|renderer| {
-            buffer.fill(PremultipliedRgbaColor { red: 0, green: 0, blue: 0, alpha: 0 });
+            buffer.fill(PremultipliedRgbaColor {
+                red: 0,
+                green: 0,
+                blue: 0,
+                alpha: 0,
+            });
             renderer.render(buffer.as_mut_slice(), px_w);
             rendered = true;
         });
@@ -454,13 +476,7 @@ impl SettingsHostInner {
     ///
     /// Returns `true` when the message was consumed (caller should return 0,
     /// or 1 for `WM_ERASEBKGND`); otherwise the caller should call `DefWindowProcW`.
-    pub fn handle_message(
-        &mut self,
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> bool {
+    pub fn handle_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
         self.hwnd = hwnd;
         match msg {
             WM_ERASEBKGND => true,
@@ -613,7 +629,9 @@ fn register_settings_class() -> Result<(), String> {
             if atom == 0 {
                 let err = windows::core::Error::from_thread();
                 if err.code().0 != 0 && err.code().0 & 0xFFFF != 1410 {
-                    return Err(format!("RegisterClassExW(GogoIslandSettings) failed: {err}"));
+                    return Err(format!(
+                        "RegisterClassExW(GogoIslandSettings) failed: {err}"
+                    ));
                 }
             }
             Ok(())
@@ -729,10 +747,7 @@ impl SettingsHost {
                 let raw = slot.get();
                 if raw != 0 {
                     unsafe {
-                        let _ = ShowWindow(
-                            HWND(raw as *mut std::ffi::c_void),
-                            SW_HIDE,
-                        );
+                        let _ = ShowWindow(HWND(raw as *mut std::ffi::c_void), SW_HIDE);
                     }
                 }
             });
@@ -746,7 +761,9 @@ impl SettingsHost {
         let dpi = if dpi == 0 { 96 } else { dpi };
         let dpi_scale = dpi as f32 / 96.0;
 
-        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: dpi_scale });
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: dpi_scale,
+        });
         window.set_size(LogicalSize::new(LOGICAL_WIDTH, LOGICAL_HEIGHT));
 
         let client_w = (LOGICAL_WIDTH * dpi_scale).round().max(1.0) as i32;
@@ -758,7 +775,13 @@ impl SettingsHost {
             bottom: client_h,
         };
         let _ = unsafe {
-            AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0), dpi)
+            AdjustWindowRectExForDpi(
+                &mut frame,
+                WS_OVERLAPPEDWINDOW,
+                false,
+                WINDOW_EX_STYLE(0),
+                dpi,
+            )
         };
         let win_w = (frame.right - frame.left).max(1);
         let win_h = (frame.bottom - frame.top).max(1);
@@ -774,13 +797,18 @@ impl SettingsHost {
         }
         .is_ok();
         if !work_ok || work.right <= work.left || work.bottom <= work.top {
-            work = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+            work = RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            };
         }
         let x = work.left + ((work.right - work.left) - win_w) / 2;
         let y = work.top + ((work.bottom - work.top) - win_h) / 2;
 
-        let hmodule: HMODULE =
-            unsafe { GetModuleHandleW(None) }.map_err(|err| format!("GetModuleHandleW failed: {err}"))?;
+        let hmodule: HMODULE = unsafe { GetModuleHandleW(None) }
+            .map_err(|err| format!("GetModuleHandleW failed: {err}"))?;
         let hinstance = HINSTANCE(hmodule.0);
 
         let mut inner = Box::new(SettingsHostInner {
@@ -904,13 +932,7 @@ impl SettingsHost {
     /// Dispatch a Win32 message directly to the host (for custom message loops).
     ///
     /// Returns `true` when the message was handled here.
-    pub fn handle_message(
-        &mut self,
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> bool {
+    pub fn handle_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
         self.inner.handle_message(hwnd, msg, wparam, lparam)
     }
 }
@@ -954,13 +976,17 @@ mod smoke_tests {
         let (w, h) = host.inner.sync_surface().expect("surface");
         assert_eq!(w, (460.0 * host.inner.dpi_scale).round() as i32);
         assert!(host.inner.render_into_dib(w, h));
-        assert!(alpha_at(&host.inner, 20, 100) > 200, "card background should be opaque");
+        assert!(
+            alpha_at(&host.inner, 20, 100) > 200,
+            "card background should be opaque"
+        );
 
         // Click the "Capsule" segment in the Shape row: card x 18..442, segmented x about 170..428, half right.
         let sf = host.inner.dpi_scale;
         let lx = 400.0 * sf;
         let ly = 72.0 * sf + 6.0 * sf + 16.0 * sf;
-        let lp = LPARAM((((ly as i32) as u32 & 0xFFFF) << 16 | ((lx as i32) as u32 & 0xFFFF)) as isize);
+        let lp =
+            LPARAM((((ly as i32) as u32 & 0xFFFF) << 16 | ((lx as i32) as u32 & 0xFFFF)) as isize);
         let hwnd = host.hwnd();
         assert!(host.handle_message(hwnd, WM_LBUTTONDOWN, WPARAM(1), lp));
         assert!(host.handle_message(hwnd, WM_LBUTTONUP, WPARAM(0), lp));
@@ -968,13 +994,20 @@ mod smoke_tests {
         // Click the Close button: x 342..442, y 520..550.
         let cx = 390.0 * sf;
         let cy = 535.0 * sf;
-        let cp = LPARAM((((cy as i32) as u32 & 0xFFFF) << 16 | ((cx as i32) as u32 & 0xFFFF)) as isize);
+        let cp =
+            LPARAM((((cy as i32) as u32 & 0xFFFF) << 16 | ((cx as i32) as u32 & 0xFFFF)) as isize);
         assert!(host.handle_message(hwnd, WM_LBUTTONDOWN, WPARAM(1), cp));
         assert!(host.handle_message(hwnd, WM_LBUTTONUP, WPARAM(0), cp));
 
         let got = actions.borrow().clone();
         eprintln!("settings actions: {got:?}");
-        assert!(got.contains(&SettingsAction::SetShape(1)), "expected SetShape(1) in {got:?}");
-        assert!(got.contains(&SettingsAction::Close), "expected Close in {got:?}");
+        assert!(
+            got.contains(&SettingsAction::SetShape(1)),
+            "expected SetShape(1) in {got:?}"
+        );
+        assert!(
+            got.contains(&SettingsAction::Close),
+            "expected Close in {got:?}"
+        );
     }
 }

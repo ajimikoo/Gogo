@@ -3,6 +3,7 @@
 pub mod overlay;
 pub mod settings_window;
 mod slint_platform;
+pub mod snapshot;
 pub mod view_model;
 
 pub mod island_ui {

@@ -5,7 +5,10 @@ fn main() {
     let island_out = out_dir.join("island_ui.rs");
     slint_build::compile_with_output_path("ui/island.slint", &island_out, config.clone())
         .expect("compile ui/island.slint");
-    println!("cargo:rustc-env=GOGO_ISLAND_SLINT_RS={}", island_out.display());
+    println!(
+        "cargo:rustc-env=GOGO_ISLAND_SLINT_RS={}",
+        island_out.display()
+    );
 
     let settings_out = out_dir.join("settings_ui.rs");
     slint_build::compile_with_output_path("ui/settings.slint", &settings_out, config)

@@ -1,0 +1,18 @@
+// 5-bar waveform matching core::layout::WAVE_*_DIP constants.
+
+import { Tokens } from "../foundations/tokens.slint";
+
+export component WaveBars inherits Rectangle {
+    in property <float> f: 1.0;
+    in property <bool> active: true;
+    in property <color> tint: Tokens.laguna-top;
+
+    width: 19.0 * root.f * 1px;
+    height: 14.0 * root.f * 1px;
+
+    Rectangle { x: 0.0 * root.f * 1px; y: 3.5 * root.f * 1px; width: 2.2 * root.f * 1px; height: 7.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : Tokens.fg-secondary; opacity: root.active ? 1.0 : 0.55; }
+    Rectangle { x: 4.2 * root.f * 1px; y: 1.5 * root.f * 1px; width: 2.2 * root.f * 1px; height: 11.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : Tokens.fg-secondary; opacity: root.active ? 1.0 : 0.55; }
+    Rectangle { x: 8.4 * root.f * 1px; y: 0.0 * root.f * 1px; width: 2.2 * root.f * 1px; height: 14.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : Tokens.fg-secondary; opacity: root.active ? 1.0 : 0.55; }
+    Rectangle { x: 12.6 * root.f * 1px; y: 2.5 * root.f * 1px; width: 2.2 * root.f * 1px; height: 9.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : Tokens.fg-secondary; opacity: root.active ? 1.0 : 0.55; }
+    Rectangle { x: 16.8 * root.f * 1px; y: 4.5 * root.f * 1px; width: 2.2 * root.f * 1px; height: 5.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : Tokens.fg-secondary; opacity: root.active ? 1.0 : 0.55; }
+}

@@ -5,22 +5,25 @@
 //! that may need a redraw. Nothing in this module touches Win32 or Slint.
 
 use crate::core::i18n::UiStrings;
+use std::sync::Arc;
 
 /// Decoded cover art for the current track (non-premultiplied RGBA8, row-major).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CoverImage {
     pub w: u32,
     pub h: u32,
-    pub rgba8: Vec<u8>,
+    pub hash: u64,
+    pub rgba8: Arc<[u8]>,
 }
 
 impl CoverImage {
     pub fn is_valid(&self) -> bool {
         self.w > 0
             && self.h > 0
-            && self.rgba8.len() == (self.w as usize)
-                .saturating_mul(self.h as usize)
-                .saturating_mul(4)
+            && self.rgba8.len()
+                == (self.w as usize)
+                    .saturating_mul(self.h as usize)
+                    .saturating_mul(4)
     }
 }
 
@@ -31,6 +34,157 @@ impl CoverImage {
 pub struct HudView {
     pub kind: i32,
     pub value_pct: i32,
+}
+
+/// Layout rectangle relative to the island body (`(x, y)` in body-local DIPs at target scale).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl UiRect {
+    pub fn from_body_rel(
+        rect: crate::core::layout::RectDip,
+        body: crate::core::layout::RectDip,
+    ) -> Self {
+        Self {
+            x: rect.x - body.x,
+            y: rect.y - body.y,
+            w: rect.width,
+            h: rect.height,
+        }
+    }
+}
+
+/// Complete Single-Source-of-Truth layout snapshot derived from `OverlayGeometry`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiLayout {
+    pub target_body_w: f32,
+    pub target_body_h: f32,
+    pub ui_scale: f32,
+    pub header_mode: UiRect,
+    pub header_eyes: UiRect,
+    pub header_clock: UiRect,
+    pub header_pin: UiRect,
+    pub header_settings: UiRect,
+    pub cover: UiRect,
+    pub badge: UiRect,
+    pub session_prev: UiRect,
+    pub session_next: UiRect,
+    pub title: UiRect,
+    pub subtitle_y: f32,
+    pub lyric_box: UiRect,
+    pub time_elapsed_x: f32,
+    pub time_duration_x: f32,
+    pub time_w: f32,
+    pub time_y: f32,
+    pub seek_track: UiRect,
+    pub music_vol_mute: UiRect,
+    pub music_vol_track: UiRect,
+    pub lyric_btn: UiRect,
+    pub prev_btn: UiRect,
+    pub play_btn: UiRect,
+    pub next_btn: UiRect,
+    pub music_vol_btn: UiRect,
+    pub device_mute: UiRect,
+    pub device_vol_track: UiRect,
+    pub time_subtab_timer: UiRect,
+    pub time_subtab_stopwatch: UiRect,
+    pub timer_display: UiRect,
+    pub timer_minus: UiRect,
+    pub timer_toggle: UiRect,
+    pub timer_plus: UiRect,
+    pub timer_reset: UiRect,
+    pub stopwatch_toggle: UiRect,
+    pub stopwatch_reset: UiRect,
+}
+
+impl Default for UiLayout {
+    fn default() -> Self {
+        let state = crate::core::model::AppState::default();
+        let geom = crate::core::layout::compute_geometry_for_state(
+            &state,
+            crate::core::layout::WorkAreaDip::default(),
+            1.0,
+        );
+        Self::from_geometry(&geom, 1.0)
+    }
+}
+
+impl UiLayout {
+    pub fn from_geometry(g: &crate::core::layout::OverlayGeometry, ui_scale: f32) -> Self {
+        let b = g.local_body;
+        let f = if ui_scale.is_finite() && ui_scale > 0.1 {
+            ui_scale
+        } else {
+            1.0
+        };
+        let rel = |r| UiRect::from_body_rel(r, b);
+        Self {
+            target_body_w: b.width.max(1.0),
+            target_body_h: b.height.max(1.0),
+            ui_scale: f,
+            header_mode: rel(g.header_mode_hit),
+            header_eyes: rel(g.header_eyes_rect),
+            header_clock: rel(g.header_clock_rect),
+            header_pin: rel(g.header_pin_hit),
+            header_settings: rel(g.header_settings_hit),
+            cover: UiRect {
+                x: g.cover_x - b.x,
+                y: g.cover_y - b.y,
+                w: g.cover_size,
+                h: g.cover_size,
+            },
+            badge: rel(g.badge_rect),
+            session_prev: rel(g.session_prev_hit),
+            session_next: rel(g.session_next_hit),
+            title: UiRect {
+                x: g.title_x - b.x,
+                y: g.title_y - b.y,
+                w: g.title_w,
+                h: g.title_h,
+            },
+            subtitle_y: (g.title_y - b.y) + 21.0 * f,
+            lyric_box: rel(g.lyric_rect),
+            time_elapsed_x: g.time_elapsed_x - b.x,
+            time_duration_x: g.time_duration_x - b.x,
+            time_w: 40.0 * f,
+            time_y: g.time_y - b.y,
+            seek_track: rel(g.seek_track),
+            music_vol_mute: rel(g.music_vol_mute_hit),
+            music_vol_track: rel(g.music_vol_track),
+            lyric_btn: rel(g.lyric_hit),
+            prev_btn: rel(g.prev_hit),
+            play_btn: rel(g.play_hit),
+            next_btn: rel(g.next_hit),
+            music_vol_btn: rel(g.music_vol_hit),
+            device_mute: rel(g.device_mute_hit),
+            device_vol_track: rel(g.device_vol_track),
+            time_subtab_timer: rel(g.time_subtab_timer),
+            time_subtab_stopwatch: rel(g.time_subtab_stopwatch),
+            timer_display: rel(g.timer_display_rect),
+            timer_minus: rel(g.timer_minus),
+            timer_toggle: rel(g.timer_toggle),
+            timer_plus: rel(g.timer_plus),
+            timer_reset: rel(g.timer_reset),
+            stopwatch_toggle: rel(g.stopwatch_toggle),
+            stopwatch_reset: rel(g.stopwatch_reset),
+        }
+    }
+}
+
+/// Mode Grid item projected to Slint `GridModeItem`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridModeView {
+    pub kind: i32,
+    pub name: String,
+    pub accent: (u8, u8, u8),
+    pub selected: bool,
+    pub focused: bool,
+    pub rect: UiRect,
 }
 
 /// Localized strings displayed by the overlay.
@@ -71,6 +225,7 @@ pub struct UiLabels {
     pub hud_brightness: String,
     pub pin: String,
     pub settings: String,
+    pub all_modes_title: String,
 }
 
 impl UiLabels {
@@ -108,6 +263,7 @@ impl UiLabels {
             hud_brightness: "Kecerahan".into(),
             pin: "Sematkan".into(),
             settings: "Pengaturan".into(),
+            all_modes_title: "Semua mode".into(),
         }
     }
 
@@ -145,6 +301,7 @@ impl UiLabels {
             hud_brightness: "Brightness".into(),
             pin: "Pin".into(),
             settings: "Settings".into(),
+            all_modes_title: "All modes".into(),
         }
     }
 
@@ -187,6 +344,7 @@ impl UiLabels {
             hud_brightness: s.hud_brightness.into(),
             pin: s.pin.into(),
             settings: s.settings.into(),
+            all_modes_title: s.all_modes_title.into(),
         }
     }
 }
@@ -224,9 +382,16 @@ pub mod visual_state {
 /// canvas (`canvas_w` x `canvas_h`), matching `core::layout::OverlayGeometry`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
+    pub layout: UiLayout,
     pub focus: crate::core::layout::RectDip,
+    pub high_contrast: bool,
     pub pinned: bool,
     pub multi_session: bool,
+    pub mode_grid_open: bool,
+    pub active_mode_name: String,
+    pub active_mode_accent: (u8, u8, u8),
+    pub grid_items: Vec<GridModeView>,
+    pub music_volume_open: bool,
     pub visible: bool,
     /// 0 Hidden, 1 Idle, 2 CompactMusic, 3 Expanded, 4 Hud.
     pub visual_state: i32,
@@ -250,6 +415,10 @@ pub struct UiState {
     pub has_media: bool,
     pub title: String,
     pub artist: String,
+    pub source_app: String,
+    /// 0 = audio note, 1 = Spotify, 2 = video/browser
+    pub source_badge_kind: i32,
+    pub cover_seed: u32,
     pub playing: bool,
     pub position_sec: u32,
     pub duration_sec: u32,
@@ -258,7 +427,9 @@ pub struct UiState {
     pub can_prev: bool,
     pub can_seek: bool,
     pub cover: Option<CoverImage>,
+    pub lyrics_prev_line: String,
     pub lyrics_line: String,
+    pub lyrics_next_line: String,
     pub lyrics_enabled: bool,
     /// One of the values in [`lyric_status`].
     pub lyrics_status: i32,
@@ -298,10 +469,17 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            layout: UiLayout::default(),
             visible: false,
             focus: Default::default(),
+            high_contrast: false,
             pinned: false,
             multi_session: false,
+            mode_grid_open: false,
+            active_mode_name: "Musik".into(),
+            active_mode_accent: (0xFF, 0x95, 0x85),
+            grid_items: Vec::new(),
+            music_volume_open: false,
             visual_state: visual_state::HIDDEN,
             shape: 0,
             active_tab: 0,
@@ -318,6 +496,9 @@ impl Default for UiState {
             has_media: false,
             title: String::new(),
             artist: String::new(),
+            source_app: String::new(),
+            source_badge_kind: 0,
+            cover_seed: 1,
             playing: false,
             position_sec: 0,
             duration_sec: 0,
@@ -326,7 +507,9 @@ impl Default for UiState {
             can_prev: false,
             can_seek: false,
             cover: None,
+            lyrics_prev_line: String::new(),
             lyrics_line: String::new(),
+            lyrics_next_line: String::new(),
             lyrics_enabled: false,
             lyrics_status: lyric_status::DISABLED,
             lyrics_panel_open: false,
@@ -383,9 +566,7 @@ impl UiState {
             && self.active_tab == 0
             && self.has_media
             && (self.lyrics_panel_open
-                || (self.lyrics_enabled
-                    && self.body_w > 0.0
-                    && self.body_h / self.body_w > 0.54))
+                || (self.lyrics_enabled && self.body_w > 0.0 && self.body_h / self.body_w > 0.54))
     }
 }
 
@@ -398,6 +579,29 @@ pub fn format_media_time(total_sec: u32) -> String {
         format!("{hr}:{min:02}:{sec:02}")
     } else {
         format!("{min}:{sec:02}")
+    }
+}
+
+/// Format remaining duration as `−M:SS` using true minus sign `U+2212`.
+pub fn format_remaining_time(position_sec: u32, duration_sec: u32) -> String {
+    let rem = duration_sec.saturating_sub(position_sec);
+    format!("\u{2212}{}", format_media_time(rem))
+}
+
+/// Classify source app string into badge glyph kind (`0 = audio`, `1 = Spotify`, `2 = video/browser`).
+pub fn classify_source_badge(source_app: &str) -> i32 {
+    let lower = source_app.to_ascii_lowercase();
+    if lower.contains("spotify") {
+        1
+    } else if [
+        "youtube", "chrome", "edge", "firefox", "brave", "opera", "vlc", "mpv",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        2
+    } else {
+        0
     }
 }
 
@@ -424,9 +628,19 @@ mod tests {
 
     #[test]
     fn cover_validation() {
-        let c = CoverImage { w: 2, h: 2, rgba8: vec![0; 16] };
+        let c = CoverImage {
+            w: 2,
+            h: 2,
+            hash: 7,
+            rgba8: vec![0; 16].into(),
+        };
         assert!(c.is_valid());
-        let bad = CoverImage { w: 2, h: 2, rgba8: vec![0; 15] };
+        let bad = CoverImage {
+            w: 2,
+            h: 2,
+            hash: 7,
+            rgba8: vec![0; 15].into(),
+        };
         assert!(!bad.is_valid());
         let zero = CoverImage::default();
         assert!(!zero.is_valid());

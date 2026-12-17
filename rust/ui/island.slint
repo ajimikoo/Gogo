@@ -1,127 +1,20 @@
-﻿// GogoIsland overlay surface (purely presentational, software rendered).
+﻿// GogoIsland Dynamic Island composition root (purely presentational, software rendered).
 //
-// The app controller computes spring geometry and hit testing in `core::layout`.
-// This file only maps a `UiState` snapshot to pixels: no timers, no animations,
-// no touch areas. All coordinates are logical surface DIPs; the root fills the
-// fixed canvas and keeps everything outside the island fully transparent.
+// All layout coordinates and hit targets originate from `shell::geometry` (`OverlayGeometry`).
+// Modules are split by responsibility into foundations/, components/, shell/, and widgets/.
 
-component WaveBars inherits Rectangle {
-    in property <float> f: 1.0;
-    in property <bool> active: true;
-    in property <color> tint: #05CEEC;
+import { GridModeItem, Tokens, UiRect } from "foundations/tokens.slint";
+import { IslandSurface } from "components/surface.slint";
+import { IslandHeader } from "shell/header.slint";
+import { ModeGridPanel } from "shell/mode_grid.slint";
+import { IdlePill } from "shell/idle.slint";
+import { HudPill } from "shell/hud.slint";
+import { CompactMusicPill } from "widgets/music/compact.slint";
+import { ExpandedMusicPanel } from "widgets/music/expanded.slint";
+import { ExpandedTimePanel } from "widgets/time/expanded.slint";
+import { ExpandedDevicePanel } from "widgets/device/expanded.slint";
 
-    width: 19.0 * root.f * 1px;
-    height: 14.0 * root.f * 1px;
-
-    Rectangle { x: 0.0 * root.f * 1px; y: 3.5 * root.f * 1px; width: 2.2 * root.f * 1px; height: 7.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : #B3C1D6; opacity: root.active ? 1.0 : 0.55; }
-    Rectangle { x: 4.2 * root.f * 1px; y: 1.5 * root.f * 1px; width: 2.2 * root.f * 1px; height: 11.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : #B3C1D6; opacity: root.active ? 1.0 : 0.55; }
-    Rectangle { x: 8.4 * root.f * 1px; y: 0.0 * root.f * 1px; width: 2.2 * root.f * 1px; height: 14.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : #B3C1D6; opacity: root.active ? 1.0 : 0.55; }
-    Rectangle { x: 12.6 * root.f * 1px; y: 2.5 * root.f * 1px; width: 2.2 * root.f * 1px; height: 9.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : #B3C1D6; opacity: root.active ? 1.0 : 0.55; }
-    Rectangle { x: 16.8 * root.f * 1px; y: 4.5 * root.f * 1px; width: 2.2 * root.f * 1px; height: 5.0 * root.f * 1px; border-radius: 1.1 * root.f * 1px; background: root.active ? root.tint : #B3C1D6; opacity: root.active ? 1.0 : 0.55; }
-}
-
-component TabPill inherits Rectangle {
-    in property <string> label: "";
-    in property <bool> active: false;
-    in property <float> f: 1.0;
-    in property <float> pill-w: 46.0;
-    in property <color> accent: #05CEEC;
-
-    width: root.pill-w * root.f * 1px;
-    height: 22.0 * root.f * 1px;
-    border-radius: self.height * 0.5;
-    background: root.active ? #1A2231 : transparent;
-    border-width: root.active ? 1px : 0px;
-    border-color: root.active ? root.accent.transparentize(0.55) : transparent;
-    Text {
-        x: 0px; y: 0px;
-        width: parent.width;
-        height: parent.height;
-        text: root.label;
-        color: root.active ? #F5F5F7 : #B3C1D6;
-        font-size: 10.5 * root.f * 1px;
-        font-weight: root.active ? 600 : 400;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-        wrap: no-wrap;
-    }
-}
-
-component ActionButton inherits Rectangle {
-    in property <string> label: "";
-    in property <float> f: 1.0;
-    in property <float> btn-w: 60.0;
-    in property <float> btn-h: 30.0;
-    in property <float> font-scale: 10.5;
-    in property <bool> primary: false;
-    in property <color> accent: #05CEEC;
-
-    width: root.btn-w * root.f * 1px;
-    height: root.btn-h * root.f * 1px;
-    border-radius: self.height * 0.5;
-    background: root.primary ? root.accent : #1A2231;
-    Text {
-        x: 0px; y: 0px;
-        width: parent.width;
-        height: parent.height;
-        text: root.label;
-        color: root.primary ? #06121A : #F5F5F7;
-        font-size: root.font-scale * root.f * 1px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-        wrap: no-wrap;
-    }
-}
-
-component SpeakerGlyph inherits Path {
-    in property <float> f: 1.0;
-    in property <color> tint: #F5F5F7;
-
-    width: 10.0 * root.f * 1px;
-    height: 11.0 * root.f * 1px;
-    fill: root.tint;
-    MoveTo { x: 0.0; y: 3.0; }
-    LineTo { x: 2.6; y: 3.0; }
-    LineTo { x: 6.0; y: 0.0; }
-    LineTo { x: 6.0; y: 11.0; }
-    LineTo { x: 2.6; y: 8.0; }
-    LineTo { x: 0.0; y: 8.0; }
-    Close {}
-}
-
-component SunGlyph inherits Rectangle {
-    in property <float> f: 1.0;
-    in property <color> tint: #FFB45C;
-
-    width: 14.0 * root.f * 1px;
-    height: 14.0 * root.f * 1px;
-    Rectangle {
-        x: 4.0 * root.f * 1px;
-        y: 4.0 * root.f * 1px;
-        width: 6.0 * root.f * 1px;
-        height: 6.0 * root.f * 1px;
-        border-radius: 3.0 * root.f * 1px;
-        background: root.tint;
-    }
-    Path {
-        x: 0px; y: 0px;
-        width: 14.0 * root.f * 1px;
-        height: 14.0 * root.f * 1px;
-        stroke: root.tint;
-        stroke-width: 1.5 * root.f * 1px;
-        MoveTo { x: 7.0; y: 0.5; } LineTo { x: 7.0; y: 2.6; }
-        MoveTo { x: 7.0; y: 11.4; } LineTo { x: 7.0; y: 13.5; }
-        MoveTo { x: 0.5; y: 7.0; } LineTo { x: 2.6; y: 7.0; }
-        MoveTo { x: 11.4; y: 7.0; } LineTo { x: 13.5; y: 7.0; }
-        MoveTo { x: 2.4; y: 2.4; } LineTo { x: 3.9; y: 3.9; }
-        MoveTo { x: 10.1; y: 10.1; } LineTo { x: 11.6; y: 11.6; }
-        MoveTo { x: 11.6; y: 2.4; } LineTo { x: 10.1; y: 3.9; }
-        MoveTo { x: 3.9; y: 10.1; } LineTo { x: 2.4; y: 11.6; }
-    }
-}
+export { UiRect, GridModeItem }
 
 export component IslandWindow inherits Window {
     width: root.canvas-w * 1px;
@@ -131,13 +24,21 @@ export component IslandWindow inherits Window {
     default-font-size: 12px;
 
     in property <bool> overlay-visible: false;
-    in property <bool> pinned;
-    in property <bool> multi-session;
+    in property <bool> high-contrast: false;
+    in property <bool> pinned: false;
+    in property <bool> multi-session: false;
+    in property <bool> mode-grid-open: false;
+    in property <bool> music-volume-open: false;
+    in property <string> active-mode-name: "Musik";
+    in property <string> all-modes-label: "Semua mode";
+    in property <color> mode-accent: #FF9585;
+    in property <[GridModeItem]> grid-items: [];
+
     in property <string> lyrics-label;
-    in property <float> focus-x;
-    in property <float> focus-y;
-    in property <float> focus-w;
-    in property <float> focus-h;
+    in property <float> focus-x: 0.0;
+    in property <float> focus-y: 0.0;
+    in property <float> focus-w: 0.0;
+    in property <float> focus-h: 0.0;
     in property <int> visual-state: 0;
     in property <int> shape: 0;
     in property <int> active-tab: 0;
@@ -148,14 +49,56 @@ export component IslandWindow inherits Window {
     in property <float> body-y: 28.0;
     in property <float> body-w: 392.0;
     in property <float> body-h: 182.0;
+    in property <float> target-body-w: 392.0;
+    in property <float> target-body-h: 182.0;
+    in property <float> ui-scale: 1.0;
     in property <float> corner-radius: 28.0;
     in property <float> shoulder: 16.0;
     in property <float> top-gap: 0.0;
-    in property <color> accent: #05CEEC;
+    in property <color> accent: #FF9585;
 
+    // Canonical SSoT layout bounds from OverlayGeometry.
+    in property <UiRect> rect-header-mode;
+    in property <UiRect> rect-header-eyes;
+    in property <UiRect> rect-header-clock;
+    in property <UiRect> rect-header-pin;
+    in property <UiRect> rect-header-settings;
+    in property <UiRect> rect-cover;
+    in property <UiRect> rect-badge;
+    in property <UiRect> rect-session-prev;
+    in property <UiRect> rect-session-next;
+    in property <UiRect> rect-title;
+    in property <float> subtitle-y: 66.0;
+    in property <UiRect> rect-lyric-box;
+    in property <float> time-elapsed-x: 16.0;
+    in property <float> time-duration-x: 336.0;
+    in property <float> time-w: 40.0;
+    in property <float> time-y: 112.0;
+    in property <UiRect> rect-seek-track;
+    in property <UiRect> rect-music-vol-mute;
+    in property <UiRect> rect-music-vol-track;
+    in property <UiRect> rect-lyric-btn;
+    in property <UiRect> rect-prev-btn;
+    in property <UiRect> rect-play-btn;
+    in property <UiRect> rect-next-btn;
+    in property <UiRect> rect-music-vol-btn;
+    in property <UiRect> rect-device-mute;
+    in property <UiRect> rect-device-vol-track;
+    in property <UiRect> rect-time-subtab-timer;
+    in property <UiRect> rect-time-subtab-stopwatch;
+    in property <UiRect> rect-timer-minus;
+    in property <UiRect> rect-timer-toggle;
+    in property <UiRect> rect-timer-plus;
+    in property <UiRect> rect-timer-reset;
+    in property <UiRect> rect-stopwatch-toggle;
+    in property <UiRect> rect-stopwatch-reset;
+
+    // Media.
     in property <bool> has-media: false;
     in property <string> track-title: "";
     in property <string> track-artist: "";
+    in property <int> source-badge-kind: 0;
+    in property <int> cover-seed: 1;
     in property <bool> playing: false;
     in property <int> position-sec: 0;
     in property <int> duration-sec: 0;
@@ -166,12 +109,15 @@ export component IslandWindow inherits Window {
     in property <bool> has-cover: false;
     in property <image> cover;
     in property <bool> lyrics-enabled: false;
+    in property <string> lyrics-prev-line: "";
     in property <string> lyrics-text: "";
+    in property <string> lyrics-next-line: "";
     in property <bool> lyrics-open: false;
     in property <bool> simulated: false;
     in property <string> elapsed-text: "0:00";
-    in property <string> duration-text: "0:00";
+    in property <string> duration-text: "−0:00";
 
+    // Time.
     in property <bool> time-show-stopwatch: false;
     in property <string> timer-text: "25:00";
     in property <bool> timer-running: false;
@@ -181,6 +127,7 @@ export component IslandWindow inherits Window {
     in property <string> stopwatch-text: "00:00.0";
     in property <bool> stopwatch-running: false;
 
+    // Device.
     in property <bool> audio-available: false;
     in property <int> volume-pct: 0;
     in property <bool> muted: false;
@@ -194,16 +141,16 @@ export component IslandWindow inherits Window {
     in property <string> battery-text: "0%";
     in property <string> brightness-text: "0%";
 
+    // Idle & HUD.
     in property <string> clock-text: "00:00";
     in property <bool> show-mascot: true;
     in property <bool> show-battery: true;
-
     in property <int> hud-kind: 0;
     in property <int> hud-value: 0;
     in property <string> hud-label: "";
     in property <string> hud-value-text: "0%";
 
-    // Localized labels (ID by default; controller swaps to EN via i18n).
+    // Localized labels.
     in property <string> tab-music: "Musik";
     in property <string> tab-time: "Waktu";
     in property <string> tab-device: "Perangkat";
@@ -225,1201 +172,233 @@ export component IslandWindow inherits Window {
     in property <string> label-device-unavailable: "Tidak tersedia";
     in property <string> label-device-output: "Output";
 
-    // Derived geometry and ratios.
     property <bool> notch: root.shape == 0;
-    property <float> sf: root.visual-state == 3 ? (root.body-w / 392.0) : min(1.15, root.visual-state == 4 ? (root.body-h / 48.0) : (root.body-h / 30.0));
-    property <float> progress: root.duration-sec > 0 ? clamp(root.position-sec * 1.0 / root.duration-sec, 0.0, 1.0) : 0.0;
-    property <float> vol-ratio: root.audio-available && !root.muted ? clamp(root.volume-pct * 1.0 / 100.0, 0.0, 1.0) : 0.0;
-    property <float> bright-ratio: root.brightness-supported ? clamp(root.brightness-pct * 1.0 / 100.0, 0.0, 1.0) : 0.0;
-    property <float> battery-ratio: clamp(root.battery-pct * 1.0 / 100.0, 0.0, 1.0);
-    property <float> hud-ratio: root.hud-kind == 1 ? 0.0 : clamp(root.hud-value * 1.0 / 100.0, 0.0, 1.0);
-    property <color> hud-tint: root.hud-kind == 2 ? #FFB45C : root.accent;
-    property <float> inset-compact: root.notch ? 9.0 : 10.0;
-    property <float> music-title-w: root.body-w - 124.0 * root.sf;
-    property <float> seek-track-w: root.body-w - 120.0 * root.sf;
-    property <float> seek-cy: root.body-h - 60.0 * root.sf;
-    property <float> device-card-w: root.body-w - 32.0 * root.sf;
-    property <float> device-track-w: root.device-card-w - 138.0 * root.sf;
+    property <float> mx: (root.visual-state == 3 && root.target-body-w > 1.0)
+        ? clamp(root.body-w / root.target-body-w, 0.25, 1.25)
+        : 1.0;
+    property <float> my: (root.visual-state == 3 && root.target-body-h > 1.0)
+        ? clamp(root.body-h / root.target-body-h, 0.2, 1.25)
+        : 1.0;
+    property <float> sf: root.visual-state == 3
+        ? (root.ui-scale * root.mx)
+        : (root.visual-state == 4 ? (root.ui-scale * min(1.1, root.body-h / max(1.0, 48.0 * root.ui-scale))) : (root.ui-scale * min(1.1, root.body-h / max(1.0, 30.0 * root.ui-scale))));
+    property <color> surface-col: root.high-contrast ? Tokens.surface-hc-bg : Tokens.surface-bg;
 
-    // Soft layered shadow (no blur assumed; stacked translucent rounded rects).
-    Rectangle {
-        visible: root.overlay-visible && root.visual-state > 0;
-        x: (root.body-x - 8.0 * root.sf) * 1px;
-        y: (root.body-y + 5.0 * root.sf) * 1px;
-        width: (root.body-w + 16.0 * root.sf) * 1px;
-        height: (root.body-h + 10.0 * root.sf) * 1px;
-        border-radius: (root.corner-radius + 8.0 * root.sf) * 1px;
-        background: #000000;
-        opacity: 0.07;
-    }
-    Rectangle {
-        visible: root.overlay-visible && root.visual-state > 0;
-        x: (root.body-x - 4.0 * root.sf) * 1px;
-        y: (root.body-y + 3.0 * root.sf) * 1px;
-        width: (root.body-w + 8.0 * root.sf) * 1px;
-        height: (root.body-h + 5.0 * root.sf) * 1px;
-        border-radius: (root.corner-radius + 4.0 * root.sf) * 1px;
-        background: #000000;
-        opacity: 0.16;
-    }
+    IslandSurface {
+        x: 0px; y: 0px;
+        width: parent.width;
+        height: parent.height;
+        surface-visible: root.overlay-visible;
+        visual-state: root.visual-state;
+        notch: root.notch;
+        high-contrast: root.high-contrast;
+        f: root.sf;
+        body-x: root.body-x;
+        body-y: root.body-y;
+        body-w: root.body-w;
+        body-h: root.body-h;
+        corner-radius: root.corner-radius;
+        shoulder: root.shoulder;
+        show-focus: root.visual-state == 3;
+        focus-x: root.focus-x * root.mx;
+        focus-y: root.focus-y * root.my;
+        focus-w: root.focus-w * root.mx;
+        focus-h: root.focus-h * root.my;
 
-    // Concave Notch shoulders (mirrors core::layout::point_in_surface_contour).
-    Path {
-        visible: root.overlay-visible && root.visual-state > 0 && root.notch && root.shoulder > 0.5;
-        x: (root.body-x - root.shoulder) * 1px;
-        y: root.body-y * 1px;
-        width: root.shoulder * 1px;
-        height: root.shoulder * 1px;
-        fill: #000000;
-        MoveTo { x: 0.0; y: 0.0; }
-        LineTo { x: root.shoulder; y: 0.0; }
-        LineTo { x: root.shoulder; y: root.shoulder; }
-        ArcTo { radius-x: root.shoulder; radius-y: root.shoulder; large-arc: false; sweep: false; x: 0.0; y: 0.0; }
-        Close {}
-    }
-    Path {
-        visible: root.overlay-visible && root.visual-state > 0 && root.notch && root.shoulder > 0.5;
-        x: (root.body-x + root.body-w) * 1px;
-        y: root.body-y * 1px;
-        width: root.shoulder * 1px;
-        height: root.shoulder * 1px;
-        fill: #000000;
-        MoveTo { x: 0.0; y: 0.0; }
-        LineTo { x: root.shoulder; y: 0.0; }
-        ArcTo { radius-x: root.shoulder; radius-y: root.shoulder; large-arc: false; sweep: false; x: 0.0; y: root.shoulder; }
-        Close {}
-    }
-
-    // Main surface body, clipped to its rounded contour.
-    Rectangle {
-        visible: root.overlay-visible && root.visual-state > 0;
-        x: root.body-x * 1px;
-        y: root.body-y * 1px;
-        width: root.body-w * 1px;
-        height: root.body-h * 1px;
-        background: #000000;
-        clip: true;
-        border-top-left-radius: root.notch ? 0px : root.corner-radius * 1px;
-        border-top-right-radius: root.notch ? 0px : root.corner-radius * 1px;
-        border-bottom-left-radius: root.corner-radius * 1px;
-        border-bottom-right-radius: root.corner-radius * 1px;
-
-        // Idle: Gogo eyes (or clock) + optional battery.
-        Rectangle {
-            visible: root.visual-state == 1;
-            x: 0px; y: 0px;
-            width: root.body-w * 1px;
-            height: root.body-h * 1px;
-
-            Rectangle {
-                visible: root.show-mascot;
-                x: ((root.body-w - 12.0 * root.sf) * 0.5) * 1px;
-                y: ((root.body-h - 9.0 * root.sf) * 0.5) * 1px;
-                width: 4.0 * root.sf * 1px;
-                height: 9.0 * root.sf * 1px;
-                border-radius: 2.0 * root.sf * 1px;
-                background: @linear-gradient(180deg, #05CEEC, #214DFF);
-            }
-            Rectangle {
-                visible: root.show-mascot;
-                x: (((root.body-w - 12.0 * root.sf) * 0.5) + 8.0 * root.sf) * 1px;
-                y: ((root.body-h - 9.0 * root.sf) * 0.5) * 1px;
-                width: 4.0 * root.sf * 1px;
-                height: 9.0 * root.sf * 1px;
-                border-radius: 2.0 * root.sf * 1px;
-                background: @linear-gradient(180deg, #05CEEC, #214DFF);
-            }
-            Text {
-                visible: !root.show-mascot;
-                x: 0px; y: 0px;
-                width: root.body-w * 1px;
-                height: root.body-h * 1px;
-                text: root.clock-text;
-                color: #F5F5F7;
-                font-size: 12.0 * root.sf * 1px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-            // Battery outline + fill inside idle pill.
-            Rectangle {
-                visible: root.show-battery && root.has-battery;
-                x: (root.body-w - root.inset-compact - 20.0 * root.sf) * 1px;
-                y: ((root.body-h - 10.0 * root.sf) * 0.5) * 1px;
-                width: 20.0 * root.sf * 1px;
-                height: 10.0 * root.sf * 1px;
-                border-radius: 2.5 * root.sf * 1px;
-                border-width: 1px;
-                border-color: #B3C1D6;
-                background: transparent;
-                Rectangle {
-                    x: 1.0 * root.sf * 1px;
-                    y: 1.0 * root.sf * 1px;
-                    width: (16.0 * root.sf * root.battery-ratio) * 1px;
-                    height: 6.0 * root.sf * 1px;
-                    border-radius: 1.0 * root.sf * 1px;
-                    background: root.charging ? #FFB45C : #05CEEC;
-                }
-            }
-            Rectangle {
-                visible: root.show-battery && root.has-battery;
-                x: (root.body-w - root.inset-compact - 1.0 * root.sf) * 1px;
-                y: ((root.body-h - 4.0 * root.sf) * 0.5) * 1px;
-                width: 2.0 * root.sf * 1px;
-                height: 4.0 * root.sf * 1px;
-                border-radius: 1.0 * root.sf * 1px;
-                background: #B3C1D6;
-            }
+        if root.visual-state == 1 : IdlePill {
+            f: root.sf;
+            body-w: root.body-w;
+            body-h: root.body-h;
+            show-mascot: root.show-mascot;
+            show-battery: root.show-battery;
+            has-battery: root.has-battery;
+            charging: root.charging;
+            battery-ratio: clamp(root.battery-pct * 1.0 / 100.0, 0.0, 1.0);
+            inset-compact: root.notch ? 9.0 : 10.0;
+            clock-text: root.clock-text;
         }
 
-        // Compact music pill.
-        Rectangle {
-            visible: root.visual-state == 2;
+        if root.visual-state == 2 : CompactMusicPill {
+            f: root.sf;
+            body-w: root.body-w;
+            body-h: root.body-h;
+            notch: root.notch;
+            playing: root.playing;
+            has-cover: root.has-cover;
+            cover: root.cover;
+            cover-seed: root.cover-seed;
+            accent: root.accent;
+            track-title: root.track-title;
+            lyrics-enabled: root.lyrics-enabled;
+            lyrics-text: root.lyrics-text;
+        }
+
+        if root.visual-state == 3 : Rectangle {
             x: 0px; y: 0px;
             width: root.body-w * 1px;
             height: root.body-h * 1px;
+            opacity: clamp((root.body-h - 46.0 * root.ui-scale) / (58.0 * root.ui-scale), 0.0, 1.0);
 
-            Rectangle {
-                x: root.inset-compact * root.sf * 1px;
-                y: ((root.body-h - 22.0 * root.sf) * 0.5) * 1px;
-                width: 22.0 * root.sf * 1px;
-                height: 22.0 * root.sf * 1px;
-                border-radius: (root.notch ? 6.0 : 9.0) * root.sf * 1px;
-                clip: true;
-                background: @linear-gradient(135deg, root.accent, #1A2231);
-                if root.has-cover : Image {
-                    x: 0px; y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    source: root.cover;
-                    image-fit: ImageFit.cover;
-                }
-                Text {
-                    visible: !root.has-cover;
-                    x: 0px; y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    text: "â™ª";
-                    color: #F5F5F7;
-                    font-size: 11.0 * root.sf * 1px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                Rectangle {
-                    visible: root.simulated;
-                    x: parent.width - (7.0 * root.sf) * 1px;
-                    y: (-1.0 * root.sf) * 1px;
-                    width: 7.0 * root.sf * 1px;
-                    height: 7.0 * root.sf * 1px;
-                    border-radius: 3.5 * root.sf * 1px;
-                    background: root.accent;
-                    border-width: 1px;
-                    border-color: #000000;
-                }
-            }
-
-            property <float> title-x: (root.inset-compact + 22.0 + 7.0) * root.sf;
-            property <float> title-w: root.body-w - (root.inset-compact + 22.0 + 7.0) * root.sf - root.inset-compact * root.sf - 19.0 * root.sf - 6.0 * root.sf;
-            property <bool> show-lyric: root.lyrics-enabled && root.lyrics-text != "";
-
-            Text {
-                visible: !parent.show-lyric;
-                x: parent.title-x * 1px;
-                y: ((root.body-h - 18.0 * root.sf) * 0.5) * 1px;
-                width: parent.title-w * 1px;
-                height: 18.0 * root.sf * 1px;
-                text: root.track-title;
-                color: #F5F5F7;
-                font-size: 11.0 * root.sf * 1px;
-                font-weight: 600;
-                horizontal-alignment: left;
-                vertical-alignment: center;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-            Text {
-                visible: parent.show-lyric;
-                x: parent.title-x * 1px;
-                y: ((root.body-h * 0.5) - 8.0 * root.sf) * 1px;
-                width: parent.title-w * 1px;
-                height: 13.0 * root.sf * 1px;
-                text: root.track-title;
-                color: #F5F5F7;
-                font-size: 10.0 * root.sf * 1px;
-                font-weight: 600;
-                horizontal-alignment: left;
-                vertical-alignment: center;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-            Text {
-                visible: parent.show-lyric;
-                x: parent.title-x * 1px;
-                y: ((root.body-h * 0.5) + 3.0 * root.sf) * 1px;
-                width: parent.title-w * 1px;
-                height: 11.0 * root.sf * 1px;
-                text: root.lyrics-text;
-                color: #B3C1D6;
-                font-size: 8.5 * root.sf * 1px;
-                horizontal-alignment: left;
-                vertical-alignment: center;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-
-            WaveBars {
-                x: (root.body-w - root.inset-compact * root.sf - 19.0 * root.sf) * 1px;
-                y: ((root.body-h - 14.0 * root.sf) * 0.5) * 1px;
+            IslandHeader {
+                x: 0px; y: 0px;
+                width: parent.width;
+                height: parent.height;
                 f: root.sf;
-                active: root.playing;
-                tint: root.accent;
-            }
-        }
-
-        // Expanded panel (392 DIP logical layout scaled by `sf`).
-        Rectangle {
-            visible: root.visual-state == 3;
-            x: 0px; y: 0px;
-            width: root.body-w * 1px;
-            height: root.body-h * 1px;
-
-            // Header: 3 tabs on the left, Gogo eyes centered, clock + pin + settings right.
-            if root.pinned : Rectangle {
-                x: 327 * root.sf * 1px; y: 3 * root.sf * 1px;
-                width: 24 * root.sf * 1px; height: self.width;
-                border-radius: self.width / 2; background: root.accent.transparentize(0.6);
-            }
-            TabPill { x: 16.0 * root.sf * 1px; y: 4.0 * root.sf * 1px; f: root.sf; pill-w: 46.0; label: root.tab-music; active: root.active-tab == 0; accent: root.accent; }
-            TabPill { x: 65.0 * root.sf * 1px; y: 4.0 * root.sf * 1px; f: root.sf; pill-w: 46.0; label: root.tab-time; active: root.active-tab == 1; accent: root.accent; }
-            TabPill { x: 114.0 * root.sf * 1px; y: 4.0 * root.sf * 1px; f: root.sf; pill-w: 64.0; label: root.tab-device; active: root.active-tab == 2; accent: root.accent; }
-
-            Rectangle {
-                x: ((root.body-w - 10.0 * root.sf) * 0.5) * 1px;
-                y: 10.5 * root.sf * 1px;
-                width: 4.0 * root.sf * 1px;
-                height: 9.0 * root.sf * 1px;
-                border-radius: 2.0 * root.sf * 1px;
-                background: @linear-gradient(180deg, #05CEEC, #214DFF);
-            }
-            Rectangle {
-                x: ((root.body-w - 10.0 * root.sf) * 0.5 + 6.0 * root.sf) * 1px;
-                y: 10.5 * root.sf * 1px;
-                width: 4.0 * root.sf * 1px;
-                height: 9.0 * root.sf * 1px;
-                border-radius: 2.0 * root.sf * 1px;
-                background: @linear-gradient(180deg, #05CEEC, #214DFF);
+                mx: root.mx;
+                my: root.my;
+                high-contrast: root.high-contrast;
+                mode-grid-open: root.mode-grid-open;
+                pinned: root.pinned;
+                active-mode-name: root.active-mode-name;
+                all-modes-label: root.all-modes-label;
+                mode-accent: root.mode-accent;
+                clock-text: root.clock-text;
+                mode-rect: root.rect-header-mode;
+                eyes-rect: root.rect-header-eyes;
+                clock-rect: root.rect-header-clock;
+                pin-rect: root.rect-header-pin;
+                settings-rect: root.rect-header-settings;
             }
 
-            Text {
-                x: (root.body-w - 112.0 * root.sf) * 1px;
-                y: 6.0 * root.sf * 1px;
-                width: 42.0 * root.sf * 1px;
-                height: 18.0 * root.sf * 1px;
-                text: root.clock-text;
-                color: #F5F5F7;
-                font-size: 11.0 * root.sf * 1px;
-                font-weight: 600;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-
-            // Pin glyph.
-            Rectangle {
-                x: (root.body-w - 56.0 * root.sf) * 1px;
-                y: 8.0 * root.sf * 1px;
-                width: 6.0 * root.sf * 1px;
-                height: 6.0 * root.sf * 1px;
-                border-radius: 3.0 * root.sf * 1px;
-                background: #B3C1D6;
-            }
-            Rectangle {
-                x: (root.body-w - 53.8 * root.sf) * 1px;
-                y: 13.5 * root.sf * 1px;
-                width: 1.6 * root.sf * 1px;
-                height: 6.0 * root.sf * 1px;
-                border-radius: 0.8 * root.sf * 1px;
-                background: #B3C1D6;
-            }
-
-            // Settings gear glyph.
-            Rectangle {
-                x: (root.body-w - 31.0 * root.sf) * 1px;
-                y: 9.0 * root.sf * 1px;
-                width: 12.0 * root.sf * 1px;
-                height: 12.0 * root.sf * 1px;
-                border-radius: 6.0 * root.sf * 1px;
-                border-width: 1.5 * root.sf * 1px;
-                border-color: #B3C1D6;
-                background: transparent;
-            }
-            Rectangle {
-                x: (root.body-w - 27.0 * root.sf) * 1px;
-                y: 13.0 * root.sf * 1px;
-                width: 4.0 * root.sf * 1px;
-                height: 4.0 * root.sf * 1px;
-                border-radius: 2.0 * root.sf * 1px;
-                background: #B3C1D6;
-            }
-            Rectangle { x: (root.body-w - 25.75 * root.sf) * 1px; y: 7.0 * root.sf * 1px; width: 1.5 * root.sf * 1px; height: 3.5 * root.sf * 1px; border-radius: 0.75 * root.sf * 1px; background: #B3C1D6; }
-            Rectangle { x: (root.body-w - 25.75 * root.sf) * 1px; y: 19.5 * root.sf * 1px; width: 1.5 * root.sf * 1px; height: 3.5 * root.sf * 1px; border-radius: 0.75 * root.sf * 1px; background: #B3C1D6; }
-            Rectangle { x: (root.body-w - 32.5 * root.sf) * 1px; y: 14.25 * root.sf * 1px; width: 3.5 * root.sf * 1px; height: 1.5 * root.sf * 1px; border-radius: 0.75 * root.sf * 1px; background: #B3C1D6; }
-            Rectangle { x: (root.body-w - 20.0 * root.sf) * 1px; y: 14.25 * root.sf * 1px; width: 3.5 * root.sf * 1px; height: 1.5 * root.sf * 1px; border-radius: 0.75 * root.sf * 1px; background: #B3C1D6; }
-
-            // ---- Music tab ----
-            Rectangle {
-                visible: root.active-tab == 0;
+            if root.mode-grid-open : ModeGridPanel {
                 x: 0px; y: 0px;
                 width: parent.width;
                 height: parent.height;
-
-                Rectangle {
-                    visible: root.has-media;
-                    x: 0px; y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-
-                    // Cover art / placeholder.
-                    Rectangle {
-                        x: 16.0 * root.sf * 1px;
-                        y: 36.0 * root.sf * 1px;
-                        width: 54.0 * root.sf * 1px;
-                        height: 54.0 * root.sf * 1px;
-                        border-radius: 12.0 * root.sf * 1px;
-                        clip: true;
-                        background: @linear-gradient(135deg, root.accent, #1A2231);
-                        if root.has-cover : Image {
-                            x: 0px; y: 0px;
-                            width: parent.width;
-                            height: parent.height;
-                            source: root.cover;
-                            image-fit: ImageFit.cover;
-                        }
-                        Text {
-                            visible: !root.has-cover;
-                            x: 0px; y: 0px;
-                            width: parent.width;
-                            height: parent.height;
-                            text: "â™ª";
-                            color: #F5F5F7;
-                            font-size: 26.0 * root.sf * 1px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    Text {
-                        x: 82.0 * root.sf * 1px;
-                        y: 37.5 * root.sf * 1px;
-                        width: root.music-title-w * 1px;
-                        height: 21.0 * root.sf * 1px;
-                        text: root.track-title;
-                        color: #F5F5F7;
-                        font-size: 14.5 * root.sf * 1px;
-                        font-weight: 600;
-                        horizontal-alignment: left;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        wrap: no-wrap;
-                    }
-                    Text {
-                        x: 82.0 * root.sf * 1px;
-                        y: 58.0 * root.sf * 1px;
-                        width: (root.music-title-w - (root.simulated ? 88.0 * root.sf : 0.0)) * 1px;
-                        height: 15.0 * root.sf * 1px;
-                        text: root.track-artist;
-                        color: #B3C1D6;
-                        font-size: 11.5 * root.sf * 1px;
-                        horizontal-alignment: left;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        wrap: no-wrap;
-                    }
-                    if root.simulated : Rectangle {
-                        x: (82.0 * root.sf + root.music-title-w - 84.0 * root.sf) * 1px;
-                        y: 59.0 * root.sf * 1px;
-                        width: 84.0 * root.sf * 1px;
-                        height: 14.0 * root.sf * 1px;
-                        border-radius: 7.0 * root.sf * 1px;
-                        background: root.accent;
-                        Text {
-                            x: 0px; y: 0px;
-                            width: parent.width;
-                            height: parent.height;
-                            text: root.simulated-badge;
-                            color: #06121A;
-                            font-size: 8.0 * root.sf * 1px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            wrap: no-wrap;
-                        }
-                    }
-
-                    WaveBars {
-                        x: (root.body-w - 16.0 * root.sf - 19.0 * root.sf) * 1px;
-                        y: 37.0 * root.sf * 1px;
-                        f: root.sf;
-                        active: root.playing;
-                        tint: root.accent;
-                    }
-
-                    // Wide lyrics area (392 x 244 variant).
-                    Rectangle {
-                        visible: root.lyrics-open && root.lyrics-enabled && root.lyrics-text != "";
-                        x: 16.0 * root.sf * 1px;
-                        y: 96.0 * root.sf * 1px;
-                        width: (root.body-w - 32.0 * root.sf) * 1px;
-                        height: (root.body-h - 168.0 * root.sf) * 1px;
-                        Rectangle {
-                            x: parent.width * 0.5 - (11.0 * root.sf) * 1px;
-                            y: 1.0 * root.sf * 1px;
-                            width: 22.0 * root.sf * 1px;
-                            height: 2.0 * root.sf * 1px;
-                            border-radius: 1.0 * root.sf * 1px;
-                            background: root.accent;
-                            opacity: 0.85;
-                        }
-                        Text {
-                            x: 8.0 * root.sf * 1px;
-                            y: 7.0 * root.sf * 1px;
-                            width: parent.width - (16.0 * root.sf) * 1px;
-                            height: parent.height - (11.0 * root.sf) * 1px;
-                            text: root.lyrics-text;
-                            color: #F5F5F7;
-                            font-size: 15.5 * root.sf * 1px;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                            max-lines: 2;
-                            overflow: elide;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                    // Single-line lyric above the seek row in the compact 182 DIP music panel.
-                    Text {
-                        visible: !root.lyrics-open && root.lyrics-enabled && root.lyrics-text != "";
-                        x: 16.0 * root.sf * 1px;
-                        y: 91.0 * root.sf * 1px;
-                        width: (root.body-w - 32.0 * root.sf) * 1px;
-                        height: 14.0 * root.sf * 1px;
-                        text: root.lyrics-text;
-                        color: #B3C1D6;
-                        font-size: 10.0 * root.sf * 1px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        wrap: no-wrap;
-                    }
-
-                    // Seek row.
-                    Text {
-                        x: 16.0 * root.sf * 1px;
-                        y: (root.body-h - 68.0 * root.sf) * 1px;
-                        width: 38.0 * root.sf * 1px;
-                        height: 14.0 * root.sf * 1px;
-                        text: root.elapsed-text;
-                        color: #B3C1D6;
-                        font-size: 9.5 * root.sf * 1px;
-                        horizontal-alignment: left;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        wrap: no-wrap;
-                    }
-                    Text {
-                        x: (root.body-w - 54.0 * root.sf) * 1px;
-                        y: (root.body-h - 68.0 * root.sf) * 1px;
-                        width: 38.0 * root.sf * 1px;
-                        height: 14.0 * root.sf * 1px;
-                        text: root.duration-text;
-                        color: #B3C1D6;
-                        font-size: 9.5 * root.sf * 1px;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        wrap: no-wrap;
-                    }
-                    Rectangle {
-                        x: 60.0 * root.sf * 1px;
-                        y: (root.seek-cy - 1.5 * root.sf) * 1px;
-                        width: root.seek-track-w * 1px;
-                        height: 3.0 * root.sf * 1px;
-                        border-radius: 1.5 * root.sf * 1px;
-                        background: #1A2231;
-                    }
-                    Rectangle {
-                        x: 60.0 * root.sf * 1px;
-                        y: (root.seek-cy - 1.5 * root.sf) * 1px;
-                        width: (root.seek-track-w * root.progress) * 1px;
-                        height: 3.0 * root.sf * 1px;
-                        border-radius: 1.5 * root.sf * 1px;
-                        background: root.accent;
-                        opacity: root.can-seek ? 1.0 : 0.6;
-                    }
-                    Rectangle {
-                        visible: root.duration-sec > 0;
-                        x: (60.0 * root.sf + clamp(root.seek-track-w * root.progress - 3.5 * root.sf, 0.0, root.seek-track-w - 7.0 * root.sf)) * 1px;
-                        y: (root.seek-cy - 3.5 * root.sf) * 1px;
-                        width: 7.0 * root.sf * 1px;
-                        height: 7.0 * root.sf * 1px;
-                        border-radius: 3.5 * root.sf * 1px;
-                        background: #F5F5F7;
-                        opacity: root.can-seek ? 1.0 : 0.6;
-                    }
-
-                    // Transport controls.
-                    TabPill {
-                        x: 16 * root.sf * 1px; y: (root.body-h - 36 * root.sf) * 1px;
-                        f: root.sf; pill-w: 68; label: root.lyrics-label;
-                        active: root.lyrics-enabled; accent: root.accent;
-                    }
-                    if root.multi-session : TabPill {
-                        x: 306 * root.sf * 1px; y: (root.body-h - 36 * root.sf) * 1px;
-                        f: root.sf; pill-w: 70; label: "⇄"; active: true; accent: root.accent;
-                    }
-                    Path {
-                        x: (root.body-w * 0.5 - 57.0 * root.sf) * 1px;
-                        y: (root.body-h - 31.0 * root.sf) * 1px;
-                        width: 14.0 * root.sf * 1px;
-                        height: 12.0 * root.sf * 1px;
-                        fill: #F5F5F7;
-                        opacity: root.can-prev ? 1.0 : 0.35;
-                        MoveTo { x: 14.0; y: 0.0; } LineTo { x: 6.0; y: 6.0; } LineTo { x: 14.0; y: 12.0; } Close {}
-                        MoveTo { x: 7.0; y: 0.0; } LineTo { x: 0.0; y: 6.0; } LineTo { x: 7.0; y: 12.0; } Close {}
-                    }
-                    Rectangle {
-                        x: (root.body-w * 0.5 - 17.0 * root.sf) * 1px;
-                        y: (root.body-h - 42.0 * root.sf) * 1px;
-                        width: 34.0 * root.sf * 1px;
-                        height: 34.0 * root.sf * 1px;
-                        border-radius: 17.0 * root.sf * 1px;
-                        background: root.accent;
-                        opacity: root.can-play-pause ? 1.0 : 0.4;
-                        if root.playing : Rectangle {
-                            x: parent.width * 0.5 - (5.0 * root.sf) * 1px;
-                            y: parent.height * 0.5 - (5.5 * root.sf) * 1px;
-                            width: 3.2 * root.sf * 1px;
-                            height: 11.0 * root.sf * 1px;
-                            border-radius: 1.6 * root.sf * 1px;
-                            background: #06121A;
-                        }
-                        if root.playing : Rectangle {
-                            x: parent.width * 0.5 + (1.8 * root.sf) * 1px;
-                            y: parent.height * 0.5 - (5.5 * root.sf) * 1px;
-                            width: 3.2 * root.sf * 1px;
-                            height: 11.0 * root.sf * 1px;
-                            border-radius: 1.6 * root.sf * 1px;
-                            background: #06121A;
-                        }
-                        if !root.playing : Path {
-                            x: parent.width * 0.5 - (3.5 * root.sf) * 1px;
-                            y: parent.height * 0.5 - (6.5 * root.sf) * 1px;
-                            width: 10.0 * root.sf * 1px;
-                            height: 13.0 * root.sf * 1px;
-                            fill: #06121A;
-                            MoveTo { x: 0.0; y: 0.0; }
-                            LineTo { x: 10.0; y: 6.5; }
-                            LineTo { x: 0.0; y: 13.0; }
-                            Close {}
-                        }
-                    }
-                    Path {
-                        x: (root.body-w * 0.5 + 43.0 * root.sf) * 1px;
-                        y: (root.body-h - 31.0 * root.sf) * 1px;
-                        width: 14.0 * root.sf * 1px;
-                        height: 12.0 * root.sf * 1px;
-                        fill: #F5F5F7;
-                        opacity: root.can-next ? 1.0 : 0.35;
-                        MoveTo { x: 0.0; y: 0.0; } LineTo { x: 8.0; y: 6.0; } LineTo { x: 0.0; y: 12.0; } Close {}
-                        MoveTo { x: 7.0; y: 0.0; } LineTo { x: 14.0; y: 6.0; } LineTo { x: 7.0; y: 12.0; } Close {}
-                    }
-                }
-
-                // No media placeholder.
-                Rectangle {
-                    visible: !root.has-media;
-                    x: 0px; y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    Rectangle {
-                        x: ((root.body-w - 48.0 * root.sf) * 0.5) * 1px;
-                        y: 52.0 * root.sf * 1px;
-                        width: 48.0 * root.sf * 1px;
-                        height: 48.0 * root.sf * 1px;
-                        border-radius: 14.0 * root.sf * 1px;
-                        background: #1A2231;
-                        border-width: 1px;
-                        border-color: root.accent.transparentize(0.7);
-                        Text {
-                            x: 0px; y: 0px;
-                            width: parent.width;
-                            height: parent.height;
-                            text: "â™ª";
-                            color: root.accent;
-                            font-size: 22.0 * root.sf * 1px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                    Text {
-                        x: 32.0 * root.sf * 1px;
-                        y: 108.0 * root.sf * 1px;
-                        width: (root.body-w - 64.0 * root.sf) * 1px;
-                        height: 32.0 * root.sf * 1px;
-                        text: root.no-media-prompt;
-                        color: #B3C1D6;
-                        font-size: 12.0 * root.sf * 1px;
-                        wrap: word-wrap;
-                        max-lines: 2;
-                        overflow: elide;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
+                f: root.sf;
+                mx: root.mx;
+                my: root.my;
+                high-contrast: root.high-contrast;
+                items: root.grid-items;
             }
 
-            // ---- Time tab (Timer / Stopwatch) ----
-            Rectangle {
-                visible: root.active-tab == 1;
+            if !root.mode-grid-open && root.active-tab == 0 : ExpandedMusicPanel {
                 x: 0px; y: 0px;
                 width: parent.width;
                 height: parent.height;
-
-                TabPill { x: 16.0 * root.sf * 1px; y: 34.0 * root.sf * 1px; f: root.sf; pill-w: 92.0; label: root.time-subtab-timer; active: !root.time-show-stopwatch; accent: root.accent; }
-                TabPill { x: 112.0 * root.sf * 1px; y: 34.0 * root.sf * 1px; f: root.sf; pill-w: 92.0; label: root.time-subtab-stopwatch; active: root.time-show-stopwatch; accent: root.accent; }
-
-                // Timer.
-                Rectangle {
-                    visible: !root.time-show-stopwatch;
-                    x: 0px; y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-
-                    Rectangle {
-                        visible: root.timer-finished;
-                        x: 0px; y: 0px;
-                        width: parent.width;
-                        height: parent.height;
-                        Text {
-                            x: 16.0 * root.sf * 1px;
-                            y: 58.0 * root.sf * 1px;
-                            width: (root.body-w - 32.0 * root.sf) * 1px;
-                            height: 32.0 * root.sf * 1px;
-                            text: root.label-timer-finished;
-                            color: #FFB45C;
-                            font-size: 19.0 * root.sf * 1px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            wrap: no-wrap;
-                        }
-                        ActionButton {
-                            x: (root.body-w * 0.5 - 88.0 * root.sf) * 1px;
-                            y: (root.body-h - 38.0 * root.sf) * 1px;
-                            f: root.sf;
-                            btn-w: 82.0;
-                            btn-h: 28.0;
-                            font-scale: 10.5;
-                            label: root.label-timer-done;
-                            primary: true;
-                            accent: root.accent;
-                        }
-                        ActionButton {
-                            x: (root.body-w * 0.5 + 6.0 * root.sf) * 1px;
-                            y: (root.body-h - 38.0 * root.sf) * 1px;
-                            f: root.sf;
-                            btn-w: 82.0;
-                            btn-h: 28.0;
-                            font-scale: 10.5;
-                            label: root.label-timer-again;
-                            primary: false;
-                            accent: root.accent;
-                        }
-                    }
-
-                    Rectangle {
-                        visible: !root.timer-finished;
-                        x: 0px; y: 0px;
-                        width: parent.width;
-                        height: parent.height;
-                        Text {
-                            x: 16.0 * root.sf * 1px;
-                            y: 57.0 * root.sf * 1px;
-                            width: (root.body-w - 32.0 * root.sf) * 1px;
-                            height: 34.0 * root.sf * 1px;
-                            text: root.timer-text;
-                            color: #F5F5F7;
-                            font-size: 29.0 * root.sf * 1px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            wrap: no-wrap;
-                        }
-                        Text {
-                            x: (root.body-w - 82.0 * root.sf) * 1px;
-                            y: 58.0 * root.sf * 1px;
-                            width: 66.0 * root.sf * 1px;
-                            height: 13.0 * root.sf * 1px;
-                            text: root.timer-minutes-text;
-                            color: #B3C1D6;
-                            font-size: 9.0 * root.sf * 1px;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            wrap: no-wrap;
-                        }
-                        ActionButton {
-                            visible: !root.timer-running;
-                            x: (root.body-w * 0.5 - 62.0 * root.sf) * 1px;
-                            y: (root.body-h - 38.0 * root.sf) * 1px;
-                            f: root.sf;
-                            btn-w: 26.0;
-                            btn-h: 28.0;
-                            font-scale: 15.0;
-                            label: "-";
-                            primary: false;
-                            accent: root.accent;
-                        }
-                        ActionButton {
-                            x: (root.body-w * 0.5 - 32.0 * root.sf) * 1px;
-                            y: (root.body-h - 38.0 * root.sf) * 1px;
-                            f: root.sf;
-                            btn-w: 64.0;
-                            btn-h: 28.0;
-                            font-scale: 10.5;
-                            label: root.timer-running ? root.label-timer-pause : root.label-timer-start;
-                            primary: true;
-                            accent: root.accent;
-                        }
-                        ActionButton {
-                            visible: !root.timer-running;
-                            x: (root.body-w * 0.5 + 34.0 * root.sf) * 1px;
-                            y: (root.body-h - 38.0 * root.sf) * 1px;
-                            f: root.sf;
-                            btn-w: 26.0;
-                            btn-h: 28.0;
-                            font-scale: 15.0;
-                            label: "+";
-                            primary: false;
-                            accent: root.accent;
-                        }
-                        ActionButton {
-                            x: (root.body-w - 68.0 * root.sf) * 1px;
-                            y: (root.body-h - 38.0 * root.sf) * 1px;
-                            f: root.sf;
-                            btn-w: 52.0;
-                            btn-h: 28.0;
-                            font-scale: 10.0;
-                            label: root.label-timer-reset;
-                            primary: false;
-                            accent: root.accent;
-                        }
-                    }
-                }
-
-                // Stopwatch.
-                Rectangle {
-                    visible: root.time-show-stopwatch;
-                    x: 0px; y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    Text {
-                        x: 16.0 * root.sf * 1px;
-                        y: 57.0 * root.sf * 1px;
-                        width: (root.body-w - 32.0 * root.sf) * 1px;
-                        height: 34.0 * root.sf * 1px;
-                        text: root.stopwatch-text;
-                        color: #F5F5F7;
-                        font-size: 29.0 * root.sf * 1px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        wrap: no-wrap;
-                    }
-                    ActionButton {
-                        x: (root.body-w * 0.5 - 32.0 * root.sf) * 1px;
-                        y: (root.body-h - 38.0 * root.sf) * 1px;
-                        f: root.sf;
-                        btn-w: 64.0;
-                        btn-h: 28.0;
-                        font-scale: 10.5;
-                        label: root.stopwatch-running ? root.label-timer-pause : root.label-timer-start;
-                        primary: true;
-                        accent: root.accent;
-                    }
-                    ActionButton {
-                        x: (root.body-w - 68.0 * root.sf) * 1px;
-                        y: (root.body-h - 38.0 * root.sf) * 1px;
-                        f: root.sf;
-                        btn-w: 52.0;
-                        btn-h: 28.0;
-                        font-scale: 10.0;
-                        label: root.label-timer-reset;
-                        primary: false;
-                        accent: root.accent;
-                    }
-                }
+                f: root.sf;
+                mx: root.mx;
+                my: root.my;
+                high-contrast: root.high-contrast;
+                surface-col: root.surface-col;
+                accent: root.accent;
+                has-media: root.has-media;
+                multi-session: root.multi-session;
+                music-volume-open: root.music-volume-open;
+                track-title: root.track-title;
+                track-artist: root.track-artist;
+                source-badge-kind: root.source-badge-kind;
+                cover-seed: root.cover-seed;
+                has-cover: root.has-cover;
+                cover: root.cover;
+                playing: root.playing;
+                position-sec: root.position-sec;
+                duration-sec: root.duration-sec;
+                can-play-pause: root.can-play-pause;
+                can-prev: root.can-prev;
+                can-next: root.can-next;
+                can-seek: root.can-seek;
+                elapsed-text: root.elapsed-text;
+                remaining-text: root.duration-text;
+                no-media-prompt: root.no-media-prompt;
+                lyrics-enabled: root.lyrics-enabled;
+                lyrics-open: root.lyrics-open;
+                lyrics-prev-line: root.lyrics-prev-line;
+                lyrics-line: root.lyrics-text;
+                lyrics-next-line: root.lyrics-next-line;
+                audio-available: root.audio-available;
+                muted: root.muted;
+                vol-ratio: root.audio-available && !root.muted ? clamp(root.volume-pct * 1.0 / 100.0, 0.0, 1.0) : 0.0;
+                volume-text: root.volume-text;
+                cover-rect: root.rect-cover;
+                badge-rect: root.rect-badge;
+                session-prev-rect: root.rect-session-prev;
+                session-next-rect: root.rect-session-next;
+                title-rect: root.rect-title;
+                subtitle-y: root.subtitle-y;
+                lyric-box-rect: root.rect-lyric-box;
+                time-elapsed-x: root.time-elapsed-x;
+                time-duration-x: root.time-duration-x;
+                time-w: root.time-w;
+                time-y: root.time-y;
+                seek-track-rect: root.rect-seek-track;
+                music-vol-mute-rect: root.rect-music-vol-mute;
+                music-vol-track-rect: root.rect-music-vol-track;
+                lyric-btn-rect: root.rect-lyric-btn;
+                prev-btn-rect: root.rect-prev-btn;
+                play-btn-rect: root.rect-play-btn;
+                next-btn-rect: root.rect-next-btn;
+                music-vol-btn-rect: root.rect-music-vol-btn;
             }
 
-            // ---- Device tab ----
-            Rectangle {
-                visible: root.active-tab == 2;
+            if !root.mode-grid-open && root.active-tab == 1 : ExpandedTimePanel {
                 x: 0px; y: 0px;
                 width: parent.width;
                 height: parent.height;
+                f: root.sf;
+                mx: root.mx;
+                my: root.my;
+                high-contrast: root.high-contrast;
+                accent: root.accent;
+                show-stopwatch: root.time-show-stopwatch;
+                subtab-timer-label: root.time-subtab-timer;
+                subtab-stopwatch-label: root.time-subtab-stopwatch;
+                timer-text: root.timer-text;
+                timer-running: root.timer-running;
+                timer-finished: root.timer-finished;
+                timer-minutes-text: root.timer-minutes-text;
+                stopwatch-text: root.stopwatch-text;
+                stopwatch-running: root.stopwatch-running;
+                label-finished: root.label-timer-finished;
+                subtab-timer-rect: root.rect-time-subtab-timer;
+                subtab-stopwatch-rect: root.rect-time-subtab-stopwatch;
+                timer-minus-rect: root.rect-timer-minus;
+                timer-toggle-rect: root.rect-timer-toggle;
+                timer-plus-rect: root.rect-timer-plus;
+                timer-reset-rect: root.rect-timer-reset;
+                stopwatch-toggle-rect: root.rect-stopwatch-toggle;
+                stopwatch-reset-rect: root.rect-stopwatch-reset;
+            }
 
-                Rectangle {
-                    x: 16.0 * root.sf * 1px;
-                    y: 34.0 * root.sf * 1px;
-                    width: root.device-card-w * 1px;
-                    height: (root.body-h - 42.0 * root.sf) * 1px;
-                    border-radius: 14.0 * root.sf * 1px;
-                    background: #111824;
-                    border-width: 1px;
-                    border-color: #232D40;
-                }
-
-                // Volume row.
-                if root.audio-available : SpeakerGlyph {
-                    x: 27.0 * root.sf * 1px;
-                    y: 45.5 * root.sf * 1px;
-                    f: root.sf;
-                    tint: root.muted ? #FFB45C : #F5F5F7;
-                }
-                Text {
-                    visible: root.audio-available;
-                    x: 54.0 * root.sf * 1px;
-                    y: 41.0 * root.sf * 1px;
-                    width: 60.0 * root.sf * 1px;
-                    height: 20.0 * root.sf * 1px;
-                    text: root.muted ? root.label-device-muted : root.label-device-volume;
-                    color: root.muted ? #FFB45C : #B3C1D6;
-                    font-size: 10.5 * root.sf * 1px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-                Rectangle {
-                    visible: root.audio-available;
-                    x: 112.0 * root.sf * 1px;
-                    y: 49.5 * root.sf * 1px;
-                    width: root.device-track-w * 1px;
-                    height: 4.0 * root.sf * 1px;
-                    border-radius: 2.0 * root.sf * 1px;
-                    background: #263044;
-                }
-                Rectangle {
-                    visible: root.audio-available;
-                    x: 112.0 * root.sf * 1px;
-                    y: 49.5 * root.sf * 1px;
-                    width: (root.device-track-w * root.vol-ratio) * 1px;
-                    height: 4.0 * root.sf * 1px;
-                    border-radius: 2.0 * root.sf * 1px;
-                    background: root.accent;
-                    opacity: root.muted ? 0.4 : 1.0;
-                }
-                Rectangle {
-                    visible: root.audio-available;
-                    x: (112.0 * root.sf + clamp(root.device-track-w * root.vol-ratio - 4.5 * root.sf, 0.0, root.device-track-w - 9.0 * root.sf)) * 1px;
-                    y: 47.0 * root.sf * 1px;
-                    width: 9.0 * root.sf * 1px;
-                    height: 9.0 * root.sf * 1px;
-                    border-radius: 4.5 * root.sf * 1px;
-                    background: #F5F5F7;
-                    opacity: root.muted ? 0.55 : 1.0;
-                }
-                Text {
-                    visible: root.audio-available;
-                    x: (root.device-card-w - 26.0 * root.sf) * 1px;
-                    y: 41.0 * root.sf * 1px;
-                    width: 34.0 * root.sf * 1px;
-                    height: 20.0 * root.sf * 1px;
-                    text: root.volume-text;
-                    color: #B3C1D6;
-                    font-size: 10.0 * root.sf * 1px;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                    opacity: root.muted ? 0.45 : 1.0;
-                }
-                Text {
-                    visible: !root.audio-available;
-                    x: 28.0 * root.sf * 1px;
-                    y: 41.0 * root.sf * 1px;
-                    width: (root.device-card-w - 40.0 * root.sf) * 1px;
-                    height: 20.0 * root.sf * 1px;
-                    text: "\{root.label-device-volume}: \{root.label-device-unavailable}";
-                    color: #B3C1D6;
-                    font-size: 10.5 * root.sf * 1px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-
-                // Battery row.
-                if root.has-battery : Rectangle {
-                    x: 28.0 * root.sf * 1px;
-                    y: 69.0 * root.sf * 1px;
-                    width: 18.0 * root.sf * 1px;
-                    height: 10.0 * root.sf * 1px;
-                    border-radius: 2.5 * root.sf * 1px;
-                    border-width: 1px;
-                    border-color: #B3C1D6;
-                    background: transparent;
-                    Rectangle {
-                        x: 1.0 * root.sf * 1px;
-                        y: 1.0 * root.sf * 1px;
-                        width: (14.0 * root.sf * root.battery-ratio) * 1px;
-                        height: 8.0 * root.sf * 1px;
-                        border-radius: 1.5 * root.sf * 1px;
-                        background: root.charging ? #FFB45C : #05CEEC;
-                    }
-                }
-                if root.has-battery : Rectangle {
-                    x: 46.0 * root.sf * 1px;
-                    y: 72.0 * root.sf * 1px;
-                    width: 2.0 * root.sf * 1px;
-                    height: 4.0 * root.sf * 1px;
-                    border-radius: 1.0 * root.sf * 1px;
-                    background: #B3C1D6;
-                }
-                Text {
-                    visible: root.has-battery;
-                    x: 54.0 * root.sf * 1px;
-                    y: 65.0 * root.sf * 1px;
-                    width: 58.0 * root.sf * 1px;
-                    height: 18.0 * root.sf * 1px;
-                    text: root.label-device-battery;
-                    color: #B3C1D6;
-                    font-size: 10.0 * root.sf * 1px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-                Text {
-                    visible: root.has-battery;
-                    x: 112.0 * root.sf * 1px;
-                    y: 65.0 * root.sf * 1px;
-                    width: 40.0 * root.sf * 1px;
-                    height: 18.0 * root.sf * 1px;
-                    text: root.battery-text;
-                    color: #F5F5F7;
-                    font-size: 10.0 * root.sf * 1px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-                Text {
-                    visible: root.has-battery && root.charging;
-                    x: 154.0 * root.sf * 1px;
-                    y: 65.0 * root.sf * 1px;
-                    width: (root.device-card-w - 166.0 * root.sf) * 1px;
-                    height: 18.0 * root.sf * 1px;
-                    text: root.label-device-charging;
-                    color: #FFB45C;
-                    font-size: 9.5 * root.sf * 1px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-                Text {
-                    visible: !root.has-battery;
-                    x: 28.0 * root.sf * 1px;
-                    y: 65.0 * root.sf * 1px;
-                    width: (root.device-card-w - 40.0 * root.sf) * 1px;
-                    height: 18.0 * root.sf * 1px;
-                    text: "\{root.label-device-battery}: \{root.label-device-unavailable}";
-                    color: #B3C1D6;
-                    font-size: 10.0 * root.sf * 1px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-
-                // Brightness row.
-                SunGlyph {
-                    x: 30.0 * root.sf * 1px;
-                    y: 88.0 * root.sf * 1px;
-                    f: root.sf;
-                    tint: root.brightness-supported ? #FFB45C : #B3C1D6;
-                    opacity: root.brightness-supported ? 1.0 : 0.4;
-                }
-                Text {
-                    x: 54.0 * root.sf * 1px;
-                    y: 86.0 * root.sf * 1px;
-                    width: 60.0 * root.sf * 1px;
-                    height: 18.0 * root.sf * 1px;
-                    text: root.label-device-brightness;
-                    color: #B3C1D6;
-                    font-size: 10.0 * root.sf * 1px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-                Rectangle {
-                    visible: root.brightness-supported;
-                    x: 112.0 * root.sf * 1px;
-                    y: 93.0 * root.sf * 1px;
-                    width: root.device-track-w * 1px;
-                    height: 4.0 * root.sf * 1px;
-                    border-radius: 2.0 * root.sf * 1px;
-                    background: #263044;
-                }
-                Rectangle {
-                    visible: root.brightness-supported;
-                    x: 112.0 * root.sf * 1px;
-                    y: 93.0 * root.sf * 1px;
-                    width: (root.device-track-w * root.bright-ratio) * 1px;
-                    height: 4.0 * root.sf * 1px;
-                    border-radius: 2.0 * root.sf * 1px;
-                    background: #FFB45C;
-                }
-                Rectangle {
-                    visible: root.brightness-supported;
-                    x: (112.0 * root.sf + clamp(root.device-track-w * root.bright-ratio - 4.0 * root.sf, 0.0, root.device-track-w - 8.0 * root.sf)) * 1px;
-                    y: 91.0 * root.sf * 1px;
-                    width: 8.0 * root.sf * 1px;
-                    height: 8.0 * root.sf * 1px;
-                    border-radius: 4.0 * root.sf * 1px;
-                    background: #F5F5F7;
-                }
-                Text {
-                    visible: root.brightness-supported;
-                    x: (root.device-card-w - 26.0 * root.sf) * 1px;
-                    y: 86.0 * root.sf * 1px;
-                    width: 34.0 * root.sf * 1px;
-                    height: 18.0 * root.sf * 1px;
-                    text: root.brightness-text;
-                    color: #B3C1D6;
-                    font-size: 10.0 * root.sf * 1px;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-                Text {
-                    visible: !root.brightness-supported;
-                    x: 112.0 * root.sf * 1px;
-                    y: 86.0 * root.sf * 1px;
-                    width: (root.device-card-w - 124.0 * root.sf) * 1px;
-                    height: 18.0 * root.sf * 1px;
-                    text: root.label-device-unavailable;
-                    color: #B3C1D6;
-                    font-size: 9.5 * root.sf * 1px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-                Text {
-                    visible: root.output-name != "";
-                    x: 28.0 * root.sf * 1px;
-                    y: 108.0 * root.sf * 1px;
-                    width: (root.device-card-w - 40.0 * root.sf) * 1px;
-                    height: 14.0 * root.sf * 1px;
-                    text: "\{root.label-device-output}: \{root.output-name}";
-                    color: #B3C1D6;
-                    font-size: 9.0 * root.sf * 1px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                    opacity: 0.8;
-                }
+            if !root.mode-grid-open && root.active-tab == 2 : ExpandedDevicePanel {
+                x: 0px; y: 0px;
+                width: parent.width;
+                height: parent.height;
+                f: root.sf;
+                mx: root.mx;
+                my: root.my;
+                high-contrast: root.high-contrast;
+                accent: root.accent;
+                audio-available: root.audio-available;
+                volume-pct: root.volume-pct;
+                muted: root.muted;
+                output-name: root.output-name;
+                has-battery: root.has-battery;
+                battery-pct: root.battery-pct;
+                charging: root.charging;
+                brightness-supported: root.brightness-supported;
+                brightness-pct: root.brightness-pct;
+                show-battery: root.show-battery;
+                volume-text: root.volume-text;
+                battery-text: root.battery-text;
+                brightness-text: root.brightness-text;
+                label-volume: root.label-device-volume;
+                label-battery: root.label-device-battery;
+                label-charging: root.label-device-charging;
+                label-brightness: root.label-device-brightness;
+                label-unavailable: root.label-device-unavailable;
+                mute-rect: root.rect-device-mute;
+                vol-track-rect: root.rect-device-vol-track;
             }
         }
 
-        if root.visual-state == 3 && root.focus-w > 0 : Rectangle {
-            x: root.focus-x * root.sf * 1px; y: root.focus-y * root.sf * 1px;
-            width: root.focus-w * root.sf * 1px; height: root.focus-h * root.sf * 1px;
-            border-width: 1px; border-radius: 9px; border-color: #ffffff;
-        }
-        // HUD pill (244 x 48 logical, scaled by body height).
-        Rectangle {
-            visible: root.visual-state == 4;
-            x: 0px; y: 0px;
-            width: root.body-w * 1px;
-            height: root.body-h * 1px;
-
-            Rectangle {
-                x: 11.0 * root.sf * 1px;
-                y: ((root.body-h - 26.0 * root.sf) * 0.5) * 1px;
-                width: 26.0 * root.sf * 1px;
-                height: 26.0 * root.sf * 1px;
-                border-radius: 13.0 * root.sf * 1px;
-                background: #1A2231;
-                if root.hud-kind != 2 : SpeakerGlyph {
-                    x: 8.0 * root.sf * 1px;
-                    y: 7.5 * root.sf * 1px;
-                    f: root.sf;
-                    tint: root.hud-kind == 1 ? #FFB45C : #F5F5F7;
-                }
-                if root.hud-kind == 2 : SunGlyph {
-                    x: 6.0 * root.sf * 1px;
-                    y: 6.0 * root.sf * 1px;
-                    f: root.sf;
-                    tint: #FFB45C;
-                }
-            }
-            Text {
-                x: 46.0 * root.sf * 1px;
-                y: 9.0 * root.sf * 1px;
-                width: (root.body-w - 110.0 * root.sf) * 1px;
-                height: 16.0 * root.sf * 1px;
-                text: root.hud-label;
-                color: #F5F5F7;
-                font-size: 12.0 * root.sf * 1px;
-                font-weight: 600;
-                horizontal-alignment: left;
-                vertical-alignment: center;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-            Text {
-                x: (root.body-w - 64.0 * root.sf) * 1px;
-                y: 9.0 * root.sf * 1px;
-                width: 48.0 * root.sf * 1px;
-                height: 16.0 * root.sf * 1px;
-                text: root.hud-value-text;
-                color: root.hud-tint;
-                font-size: 12.5 * root.sf * 1px;
-                font-weight: 700;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-            Rectangle {
-                x: 46.0 * root.sf * 1px;
-                y: ((root.body-h - 20.0 * root.sf) * 0.5 + 3.0 * root.sf) * 1px;
-                width: (root.body-w - 62.0 * root.sf) * 1px;
-                height: 5.0 * root.sf * 1px;
-                border-radius: 2.5 * root.sf * 1px;
-                background: #1A2231;
-            }
-            Rectangle {
-                x: 46.0 * root.sf * 1px;
-                y: ((root.body-h - 20.0 * root.sf) * 0.5 + 3.0 * root.sf) * 1px;
-                width: ((root.body-w - 62.0 * root.sf) * root.hud-ratio) * 1px;
-                height: 5.0 * root.sf * 1px;
-                border-radius: 2.5 * root.sf * 1px;
-                background: root.hud-tint;
-            }
+        if root.visual-state == 4 : HudPill {
+            f: root.sf;
+            body-w: root.body-w;
+            body-h: root.body-h;
+            hud-kind: root.hud-kind;
+            hud-value: root.hud-value;
+            hud-value-text: root.hud-value-text;
+            accent: root.accent;
         }
     }
 }

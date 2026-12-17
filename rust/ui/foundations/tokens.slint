@@ -1,0 +1,37 @@
+// Selat-05 visual design tokens and shared geometry structs.
+
+export struct UiRect {
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+}
+
+export struct GridModeItem {
+    kind: int,
+    name: string,
+    accent: color,
+    selected: bool,
+    focused: bool,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+}
+
+export global Tokens {
+    out property <color> surface-bg: #030305;
+    out property <color> surface-hc-bg: #000000;
+    out property <color> ctrl-bg: #ffffff1a;       // rgba(255, 255, 255, 0.10)
+    out property <color> ctrl-hover-bg: #ffffff26; // rgba(255, 255, 255, 0.15)
+    out property <color> track-bg: #ffffff24;      // rgba(255, 255, 255, 0.14)
+    out property <color> fg-primary: #FFFFFF;
+    out property <color> fg-secondary: #ACAAB5;
+    out property <color> fg-dim: #75747B;
+    out property <color> laguna-top: #05CEEC;
+    out property <color> laguna-bottom: #214DFF;
+    out property <color> spotify-green: #25DF71;
+    out property <color> focus-amber: #FFAC42;
+    out property <color> device-mint: #5BEFB1;
+    out property <color> focus-ring: #FFFFFF;
+}

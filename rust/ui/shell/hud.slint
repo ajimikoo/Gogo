@@ -1,0 +1,68 @@
+// HUD 244x48 pill (Volume / Mute / Brightness).
+
+import { Tokens } from "../foundations/tokens.slint";
+import { SpeakerGlyph, SunGlyph } from "../components/icons.slint";
+
+export component HudPill inherits Rectangle {
+    in property <float> f: 1.0;
+    in property <float> body-w: 244.0;
+    in property <float> body-h: 48.0;
+    in property <int> hud-kind: 0;
+    in property <int> hud-value: 0;
+    in property <string> hud-value-text: "0%";
+    in property <color> accent: #05CEEC;
+
+    property <float> ratio: root.hud-kind == 1 ? 0.0 : clamp(root.hud-value * 1.0 / 100.0, 0.0, 1.0);
+    property <color> tint: root.hud-kind == 2 ? Tokens.focus-amber : (root.hud-kind == 1 ? Tokens.focus-amber : Tokens.laguna-top);
+    property <float> bar-x: 42.0 * root.f;
+    property <float> bar-w: max(40.0 * root.f, root.body-w - 96.0 * root.f);
+
+    width: root.body-w * 1px;
+    height: root.body-h * 1px;
+
+    if root.hud-kind != 2 : SpeakerGlyph {
+        x: 16.0 * root.f * 1px;
+        y: (root.body-h - 15.0 * root.f) * 0.5 * 1px;
+        f: root.f * 0.92;
+        muted: root.hud-kind == 1;
+        tint: root.hud-kind == 1 ? Tokens.focus-amber : Tokens.fg-primary;
+    }
+    if root.hud-kind == 2 : SunGlyph {
+        x: 16.0 * root.f * 1px;
+        y: (root.body-h - 15.0 * root.f) * 0.5 * 1px;
+        f: root.f * 0.92;
+        tint: Tokens.focus-amber;
+    }
+
+    Rectangle {
+        x: root.bar-x * 1px;
+        y: (root.body-h - 5.5 * root.f) * 0.5 * 1px;
+        width: root.bar-w * 1px;
+        height: 5.5 * root.f * 1px;
+        border-radius: 2.75 * root.f * 1px;
+        background: Tokens.track-bg;
+    }
+    Rectangle {
+        x: root.bar-x * 1px;
+        y: (root.body-h - 5.5 * root.f) * 0.5 * 1px;
+        width: (root.bar-w * root.ratio) * 1px;
+        height: 5.5 * root.f * 1px;
+        border-radius: 2.75 * root.f * 1px;
+        background: root.tint;
+    }
+
+    Text {
+        x: (root.body-w - 50.0 * root.f) * 1px;
+        y: (root.body-h - 18.0 * root.f) * 0.5 * 1px;
+        width: 36.0 * root.f * 1px;
+        height: 18.0 * root.f * 1px;
+        text: root.hud-value-text;
+        color: Tokens.fg-primary;
+        font-size: 11.5 * root.f * 1px;
+        font-weight: 500;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+}

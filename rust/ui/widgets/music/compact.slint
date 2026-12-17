@@ -1,0 +1,68 @@
+// Compact Music & Compact Lyrics pill (single clean line between cover and waveform).
+
+import { Tokens } from "../../foundations/tokens.slint";
+import { WaveBars } from "../../components/wave_bars.slint";
+import { CoverArtwork } from "cover.slint";
+
+export component CompactMusicPill inherits Rectangle {
+    in property <float> f: 1.0;
+    in property <float> body-w: 192.0;
+    in property <float> body-h: 30.0;
+    in property <bool> notch: true;
+    in property <bool> playing: false;
+    in property <bool> has-cover: false;
+    in property <image> cover;
+    in property <int> cover-seed: 1;
+    in property <color> accent: #FF9585;
+    in property <string> track-title: "";
+    in property <bool> lyrics-enabled: false;
+    in property <string> lyrics-text: "";
+
+    property <float> inset: (root.notch ? 9.0 : 10.0) * root.f;
+    property <float> cover-s: 22.0 * root.f;
+    property <float> cover-r: (root.notch ? 6.0 : 9.0) * root.f;
+    property <float> text-x: root.inset + root.cover-s + 8.0 * root.f;
+    property <float> wave-x: root.body-w - root.inset - 19.0 * root.f;
+    property <float> text-w: max(20.0, root.wave-x - 8.0 * root.f - root.text-x);
+    property <string> compact-text: (root.lyrics-enabled && root.lyrics-text != "")
+        ? root.lyrics-text
+        : root.track-title;
+
+    width: root.body-w * 1px;
+    height: root.body-h * 1px;
+
+    CoverArtwork {
+        x: root.inset * 1px;
+        y: (root.body-h - root.cover-s) * 0.5 * 1px;
+        width: root.cover-s * 1px;
+        height: root.cover-s * 1px;
+        has-cover: root.has-cover;
+        cover: root.cover;
+        cover-seed: root.cover-seed;
+        accent: root.accent;
+        radius: root.cover-r;
+    }
+
+    Text {
+        x: root.text-x * 1px;
+        y: (root.body-h - 20.0 * root.f) * 0.5 * 1px;
+        width: root.text-w * 1px;
+        height: 20.0 * root.f * 1px;
+        text: root.compact-text;
+        color: Tokens.fg-primary;
+        font-size: 12.2 * root.f * 1px;
+        font-weight: 600;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+
+    WaveBars {
+        x: root.wave-x * 1px;
+        y: (root.body-h - 14.0 * root.f) * 0.5 * 1px;
+        f: root.f;
+        active: root.playing;
+        tint: root.accent;
+    }
+}
