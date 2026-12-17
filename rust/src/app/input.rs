@@ -181,13 +181,10 @@ impl App {
         metrics::record_scheduler_wakeup();
         for task in due {
             metrics::record_scheduler_task_executed();
-            let task_id = task.key;
-            match task_id {
-                FRAME | GUARD => {
-                    if task_id == FRAME {
-                        self.draw();
-                    }
-                    if self.collapsing || task_id == GUARD {
+            match task.key {
+                TaskKey::Shell(ShellTaskId::Frame) => {
+                    self.draw();
+                    if self.collapsing {
                         let (x, y) = cursor_pos();
                         let inside = self.inside(x, y);
                         if !self.sm.state().panel_pinned {
@@ -195,14 +192,30 @@ impl App {
                         }
                     }
                 }
-                PLAYBACK => self.dispatch(PlaybackTick1s),
-                WATCH => {
-                    self.draw();
+                TaskKey::Shell(ShellTaskId::Guard) => {
+                    let (x, y) = cursor_pos();
+                    let inside = self.inside(x, y);
+                    if !self.sm.state().panel_pinned {
+                        self.hover(inside);
+                    }
                 }
-                CLOCK => self.dispatch(clock()),
-                LYRIC => self.dispatch(LyricTick),
-                DEADLINE => self.dispatch(TickTimers),
-                _ => {}
+                TaskKey::Shell(ShellTaskId::Clock) => self.dispatch(clock()),
+                TaskKey::Shell(ShellTaskId::StateMachineDeadline) => self.dispatch(TickTimers),
+                TaskKey::Widget {
+                    widget_id,
+                    local_id,
+                } => {
+                    let action =
+                        self.widgets
+                            .dispatch_due_task(widget_id, local_id, self.sm.state(), t);
+                    match action {
+                        Some(WidgetTaskAction::Dispatch(ev)) => self.dispatch(ev),
+                        Some(WidgetTaskAction::Redraw) => {
+                            self.draw();
+                        }
+                        Some(WidgetTaskAction::Handled) | None => {}
+                    }
+                }
             }
         }
         self.schedule();

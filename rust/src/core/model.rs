@@ -560,7 +560,7 @@ impl AppState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
     SetShape(OverlayShape),
     SetScale(PanelScale),

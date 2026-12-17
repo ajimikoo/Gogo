@@ -1,4 +1,4 @@
-//! Time (Waktu) widget domain module: monotonic Timer + Stopwatch (R01-A / R01-B).
+//! Time (Waktu) widget domain module: monotonic Timer + Stopwatch (R01-A / R01-B / R01.1).
 
 use crate::core::model::{AppEvent, AppState, PanelMode, PanelTab, VisualState};
 use crate::runtime::lifecycle::{resolve_lifecycle, LifecycleInput, WidgetLifecycle};
@@ -6,13 +6,17 @@ use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
 use crate::runtime::scheduler::TaskPriority;
 use crate::widgets::{
     is_shell_expanded, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
-    WidgetLayoutSpec, TASK_DEADLINE, TASK_WATCH,
+    WidgetLayoutSpec, WidgetScheduleEntry, WidgetTaskAction,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TimeWidget;
 
 impl TimeWidget {
+    pub const LOCAL_WATCH: u16 = 1;
+    pub const LOCAL_TIMER_COMPLETION: u16 = 2;
+    pub const LOCAL_TIMER_TICK: u16 = 3;
+
     pub const fn new() -> Self {
         Self
     }
@@ -97,7 +101,7 @@ impl IslandWidget for TimeWidget {
         lifecycle: WidgetLifecycle,
         now_ms: u64,
         _ctx: ScheduleContext,
-        out: &mut Vec<(usize, u64, TaskPriority)>,
+        out: &mut Vec<WidgetScheduleEntry>,
     ) {
         if lifecycle == WidgetLifecycle::Disabled {
             return;
@@ -113,21 +117,47 @@ impl IslandWidget for TimeWidget {
             && (state.time_subtab_stopwatch || (!expanded && !state.timer.running));
 
         if watch_visible {
-            out.push((TASK_WATCH, now_ms + 100, TaskPriority::Visual));
+            out.push(WidgetScheduleEntry::periodic_hint(
+                Self::LOCAL_WATCH,
+                now_ms + 100,
+                TaskPriority::Visual,
+            ));
         }
 
         if state.timer.running {
             let remaining = state.timer.remaining_at(now_ms);
             // Monotonic timer completion deadline is ALWAYS scheduled even when Hidden/Background
             // so background timers complete accurately on time without polling per second.
-            let completion = now_ms + remaining;
-            out.push((TASK_DEADLINE, completion, TaskPriority::Background));
+            out.push(WidgetScheduleEntry::new(
+                Self::LOCAL_TIMER_COMPLETION,
+                now_ms + remaining,
+                TaskPriority::Background,
+            ));
 
             // Per-second UI digit redraw tick is only scheduled when the timer readout is visible.
             if visible && !watch_visible {
                 let next_sec_tick = now_ms + 1 + remaining.saturating_sub(1) % 1000;
-                out.push((TASK_DEADLINE, next_sec_tick, TaskPriority::Visual));
+                out.push(WidgetScheduleEntry::new(
+                    Self::LOCAL_TIMER_TICK,
+                    next_sec_tick,
+                    TaskPriority::Visual,
+                ));
             }
+        }
+    }
+
+    fn on_scheduled_task(
+        &mut self,
+        local_id: u16,
+        _state: &AppState,
+        _now_ms: u64,
+    ) -> Option<WidgetTaskAction> {
+        match local_id {
+            Self::LOCAL_WATCH => Some(WidgetTaskAction::Redraw),
+            Self::LOCAL_TIMER_COMPLETION | Self::LOCAL_TIMER_TICK => {
+                Some(WidgetTaskAction::Dispatch(AppEvent::TickTimers))
+            }
+            _ => None,
         }
     }
 
@@ -152,7 +182,7 @@ mod tests {
 
     #[test]
     fn background_timer_schedules_only_completion_deadline_without_per_second_ticks() {
-        let widget = TimeWidget::new();
+        let mut widget = TimeWidget::new();
         let mut s = AppState::default();
         s.timer.running = true;
         s.timer.configured_sec = 60;
@@ -169,7 +199,18 @@ mod tests {
             ScheduleContext::default(),
             &mut out,
         );
-        assert_eq!(out, vec![(TASK_DEADLINE, 61_000, TaskPriority::Background)]);
+        assert_eq!(
+            out,
+            vec![WidgetScheduleEntry::new(
+                TimeWidget::LOCAL_TIMER_COMPLETION,
+                61_000,
+                TaskPriority::Background
+            )]
+        );
+        assert_eq!(
+            widget.on_scheduled_task(TimeWidget::LOCAL_TIMER_COMPLETION, &s, 61_000),
+            Some(WidgetTaskAction::Dispatch(AppEvent::TickTimers))
+        );
     }
 
     #[test]
@@ -198,7 +239,7 @@ mod tests {
 
     #[test]
     fn expanded_stopwatch_schedules_visual_watch_ticks() {
-        let widget = TimeWidget::new();
+        let mut widget = TimeWidget::new();
         let mut s = AppState::default();
         s.stopwatch.running = true;
         s.stopwatch.anchor_mono_ms = 1_000;
@@ -214,6 +255,17 @@ mod tests {
             ScheduleContext::default(),
             &mut out,
         );
-        assert_eq!(out, vec![(TASK_WATCH, 1_100, TaskPriority::Visual)]);
+        assert_eq!(
+            out,
+            vec![WidgetScheduleEntry::periodic_hint(
+                TimeWidget::LOCAL_WATCH,
+                1_100,
+                TaskPriority::Visual
+            )]
+        );
+        assert_eq!(
+            widget.on_scheduled_task(TimeWidget::LOCAL_WATCH, &s, 1_100),
+            Some(WidgetTaskAction::Redraw)
+        );
     }
 }

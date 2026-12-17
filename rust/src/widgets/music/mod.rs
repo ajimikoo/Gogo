@@ -1,4 +1,4 @@
-//! Music widget domain module (R01-A / R01-B).
+//! Music widget domain module (R01-A / R01-B / R01.1).
 
 use crate::core::model::{AppEvent, AppState, MediaTrack, PanelMode, PanelTab, VisualState};
 use crate::runtime::lifecycle::{resolve_lifecycle, LifecycleInput, WidgetLifecycle};
@@ -6,7 +6,7 @@ use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
 use crate::runtime::scheduler::TaskPriority;
 use crate::widgets::{
     is_shell_expanded, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
-    WidgetLayoutSpec, TASK_LYRIC, TASK_PLAYBACK,
+    WidgetLayoutSpec, WidgetScheduleEntry, WidgetTaskAction,
 };
 
 pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 192.0;
@@ -21,6 +21,9 @@ pub const EXPANDED_MUSIC_LYRICS_HEIGHT_DIP: f32 = 244.0;
 pub struct MusicWidget;
 
 impl MusicWidget {
+    pub const LOCAL_PLAYBACK: u16 = 1;
+    pub const LOCAL_LYRIC: u16 = 2;
+
     pub const fn new() -> Self {
         Self
     }
@@ -125,7 +128,7 @@ impl IslandWidget for MusicWidget {
         lifecycle: WidgetLifecycle,
         now_ms: u64,
         _ctx: ScheduleContext,
-        out: &mut Vec<(usize, u64, TaskPriority)>,
+        out: &mut Vec<WidgetScheduleEntry>,
     ) {
         if !matches!(
             lifecycle,
@@ -142,17 +145,34 @@ impl IslandWidget for MusicWidget {
         };
 
         if lifecycle == WidgetLifecycle::Expanded {
-            out.push((TASK_PLAYBACK, now_ms + 1000, TaskPriority::Background));
+            out.push(WidgetScheduleEntry::periodic_hint(
+                Self::LOCAL_PLAYBACK,
+                now_ms + 1000,
+                TaskPriority::Background,
+            ));
         }
         if state.config.lyrics_enabled {
             let pos = project_position_ms(media, now_ms);
             if let Some(next_line) = state.lyrics.lines.iter().find(|l| l.time_ms as u64 > pos) {
-                out.push((
-                    TASK_LYRIC,
+                out.push(WidgetScheduleEntry::new(
+                    Self::LOCAL_LYRIC,
                     now_ms + next_line.time_ms as u64 - pos + 8,
                     TaskPriority::Visual,
                 ));
             }
+        }
+    }
+
+    fn on_scheduled_task(
+        &mut self,
+        local_id: u16,
+        _state: &AppState,
+        _now_ms: u64,
+    ) -> Option<WidgetTaskAction> {
+        match local_id {
+            Self::LOCAL_PLAYBACK => Some(WidgetTaskAction::Dispatch(AppEvent::PlaybackTick1s)),
+            Self::LOCAL_LYRIC => Some(WidgetTaskAction::Dispatch(AppEvent::LyricTick)),
+            _ => None,
         }
     }
 
@@ -210,7 +230,7 @@ mod tests {
 
     #[test]
     fn hidden_music_does_not_schedule_ui_ticks() {
-        let widget = MusicWidget::new();
+        let mut widget = MusicWidget::new();
         let mut s = AppState::default();
         let mut track = s.playlist[0].clone();
         track.playing = true;
@@ -247,8 +267,18 @@ mod tests {
             ScheduleContext::default(),
             &mut out,
         );
-        assert!(out.iter().any(|(id, _, _)| *id == TASK_PLAYBACK));
-        assert!(out.iter().any(|(id, _, _)| *id == TASK_LYRIC));
+        assert!(out
+            .iter()
+            .any(|e| e.local_id == MusicWidget::LOCAL_PLAYBACK));
+        assert!(out.iter().any(|e| e.local_id == MusicWidget::LOCAL_LYRIC));
+        assert_eq!(
+            widget.on_scheduled_task(MusicWidget::LOCAL_PLAYBACK, &s, 2_000),
+            Some(WidgetTaskAction::Dispatch(AppEvent::PlaybackTick1s))
+        );
+        assert_eq!(
+            widget.on_scheduled_task(MusicWidget::LOCAL_LYRIC, &s, 6_000),
+            Some(WidgetTaskAction::Dispatch(AppEvent::LyricTick))
+        );
     }
 
     #[test]

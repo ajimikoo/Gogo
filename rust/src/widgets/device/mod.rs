@@ -3,7 +3,6 @@
 use crate::core::model::{AppEvent, AppState, PanelMode, PanelTab, VisualState};
 use crate::runtime::lifecycle::{resolve_lifecycle, LifecycleInput, WidgetLifecycle};
 use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
-use crate::runtime::scheduler::TaskPriority;
 use crate::widgets::{
     is_shell_expanded, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
     WidgetLayoutSpec,
@@ -70,7 +69,7 @@ impl IslandWidget for DeviceWidget {
         _lifecycle: WidgetLifecycle,
         _now_ms: u64,
         _ctx: ScheduleContext,
-        _out: &mut Vec<(usize, u64, TaskPriority)>,
+        _out: &mut Vec<crate::widgets::WidgetScheduleEntry>,
     ) {
         // Event-driven via Core Audio COM callbacks & Win32 power broadcast notifications.
     }

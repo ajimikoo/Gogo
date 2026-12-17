@@ -22,8 +22,8 @@ use crate::{
     shell::interaction::{focus_rect, slider_event, step_focus, zone_activation_event},
     ui::*,
     widgets::{
-        task_priority, BuiltInWidgets, ScheduleContext, SCHEDULER_TIMER_ID, TASK_CLOCK,
-        TASK_DEADLINE, TASK_FRAME, TASK_GUARD, TASK_LYRIC, TASK_PLAYBACK, TASK_WATCH,
+        shell_task_priority, ScheduleContext, ShellTaskId, TaskKey, WidgetRuntime,
+        WidgetTaskAction, SCHEDULER_TIMER_ID,
     },
 };
 use std::{
@@ -53,13 +53,6 @@ const DEVICE: u32 = WM_APP + 23;
 const LYRICS: u32 = WM_APP + 24;
 const FOREGROUND: u32 = WM_APP + 20;
 const SETTINGS: u32 = WM_APP + 25;
-const FRAME: usize = TASK_FRAME;
-const DEADLINE: usize = TASK_DEADLINE;
-const GUARD: usize = TASK_GUARD;
-const CLOCK: usize = TASK_CLOCK;
-const PLAYBACK: usize = TASK_PLAYBACK;
-const LYRIC: usize = TASK_LYRIC;
-const WATCH: usize = TASK_WATCH;
 const SCHEDULER_TIMER: usize = SCHEDULER_TIMER_ID;
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
@@ -94,7 +87,7 @@ struct App {
     sm: StateMachine,
     motion: ShellMotionModel,
     monitor: MonitorInfo,
-    widgets: BuiltInWidgets,
+    widgets: WidgetRuntime,
     services: Option<ServiceBundle>,
     settings: Option<SettingsHost>,
     overlay: OverlayHost,
@@ -106,7 +99,7 @@ struct App {
     suppress_until: u64,
     summon: u32,
     collapsing: bool,
-    scheduler: DeadlineScheduler<usize>,
+    scheduler: DeadlineScheduler<TaskKey>,
     native_timer: NativeTimerState,
     native_timer_enabled: bool,
 }
@@ -152,8 +145,10 @@ pub fn run() -> Result<(), String> {
         }
         idx += 1;
     }
-    let headless =
-        click_test || snapshot_dir.is_some() || perf_audit.is_some() || idle_timer_test_secs.is_some();
+    let headless = click_test
+        || snapshot_dir.is_some()
+        || perf_audit.is_some()
+        || idle_timer_test_secs.is_some();
     let _guard = if !headless {
         let Some(lock) = SingleInstance::acquire() else {
             return Ok(());
@@ -219,7 +214,7 @@ pub fn run() -> Result<(), String> {
         sm: StateMachine::new(s),
         motion: Default::default(),
         monitor,
-        widgets: BuiltInWidgets::new(),
+        widgets: WidgetRuntime::production(),
         services,
         overlay,
         previous: HWND::default(),
@@ -371,16 +366,19 @@ impl App {
         } else if self.services.is_some() && !self.overlay.is_shown() {
             self.overlay.show_overlay();
         }
-        self.arm(FRAME, moving.then_some(t + 10));
+        self.arm_shell(ShellTaskId::Frame, moving.then_some(t + 10));
         ok
     }
-    fn arm(&mut self, id: usize, at: Option<u64>) {
+    fn arm_shell(&mut self, id: ShellTaskId, at: Option<u64>) {
         if !self.native_timer_enabled {
             return;
         }
+        let key = TaskKey::Shell(id);
         let changed = match at {
-            Some(deadline) => self.scheduler.schedule(id, deadline, task_priority(id)),
-            None => self.scheduler.cancel(id),
+            Some(deadline) => self
+                .scheduler
+                .schedule(key, deadline, shell_task_priority(id)),
+            None => self.scheduler.cancel(key),
         };
         if changed {
             self.rearm_scheduler(false);
@@ -418,6 +416,9 @@ impl App {
         }
     }
     fn schedule(&mut self) {
+        if !self.native_timer_enabled {
+            return;
+        }
         let t = now();
         let s = self.sm.state();
         let expanded = s.visual_state == VisualState::Expanded;
@@ -427,25 +428,32 @@ impl App {
             next_clock_ms: None,
             state_machine_deadline_ms: self.sm.next_deadline_ms(),
         };
-        let widget_tasks = self.widgets.collect_schedule(s, t, ctx);
-        for (id, at, _prio) in widget_tasks {
-            if matches!(id, PLAYBACK | WATCH)
-                && at.is_some()
-                && self.scheduler.deadline_ms(id).is_some()
-            {
-                continue;
-            }
-            self.arm(id, at);
+        let mut changed = self.widgets.sync_schedules(s, t, ctx, &mut self.scheduler);
+        let clock_key = TaskKey::Shell(ShellTaskId::Clock);
+        changed |= match clock.then(|| {
+            let lt = unsafe { GetLocalTime() };
+            t + 60000 - lt.wSecond as u64 * 1000 - lt.wMilliseconds as u64
+        }) {
+            Some(deadline) => self.scheduler.schedule(
+                clock_key,
+                deadline,
+                shell_task_priority(ShellTaskId::Clock),
+            ),
+            None => self.scheduler.cancel(clock_key),
+        };
+        let guard_key = TaskKey::Shell(ShellTaskId::Guard);
+        if !guard || self.scheduler.deadline_ms(guard_key).is_none() {
+            changed |= match guard.then_some(t + 40) {
+                Some(deadline) => self.scheduler.schedule(
+                    guard_key,
+                    deadline,
+                    shell_task_priority(ShellTaskId::Guard),
+                ),
+                None => self.scheduler.cancel(guard_key),
+            };
         }
-        self.arm(
-            CLOCK,
-            clock.then(|| {
-                let lt = unsafe { GetLocalTime() };
-                t + 60000 - lt.wSecond as u64 * 1000 - lt.wMilliseconds as u64
-            }),
-        );
-        if !guard || self.scheduler.deadline_ms(GUARD).is_none() {
-            self.arm(GUARD, guard.then_some(t + 40));
+        if changed {
+            self.rearm_scheduler(false);
         }
     }
     fn hotkey(&self) {
