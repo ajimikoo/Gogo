@@ -1,11 +1,13 @@
-//! UI-thread desktop target. The HWND region is also the input boundary.
+//! UI-thread desktop target with antialiased Direct2D shell geometry,
+//! retained semantic shared-element layers, and hardened resource recovery.
 use crate::ui::{
     overlay::{create_overlay_window, RenderStepTiming},
     UiState,
 };
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::{
-    core::{Interface, Result, HSTRING},
+    core::{w, Interface, Result, HSTRING},
     System::DispatcherQueueController,
     Win32::{
         Foundation::*,
@@ -18,17 +20,32 @@ use windows::{
 mod animation;
 pub(crate) mod capture;
 mod paint;
+mod recovery;
 mod shell_geom;
-use paint::Layer;
+use paint::{Layer, TextAlign, TextFormatKey};
+use recovery::RecoveryController;
 use shell_geom::ShellContourPx;
 use windows_numerics::{Vector2, Vector3};
+
+/// Balanced WinRT STA guard. Dropped last so `RoUninitialize` runs after
+/// `DispatcherGuard` has initiated queue shutdown.
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
-        // SAFETY: balanced on the same thread after releasing the dispatcher.
+        // SAFETY: balanced on the same UI thread after releasing the dispatcher.
         unsafe { RoUninitialize() }
     }
 }
+
+/// Deterministic ownership guard for `DispatcherQueueController`.
+/// Guarantees `ShutdownQueueAsync` runs even if `Host::attach()` fails mid-construction.
+struct DispatcherGuard(DispatcherQueueController);
+impl Drop for DispatcherGuard {
+    fn drop(&mut self) {
+        let _shutdown = self.0.ShutdownQueueAsync();
+    }
+}
+
 struct Window(HWND);
 impl Drop for Window {
     fn drop(&mut self) {
@@ -38,12 +55,16 @@ impl Drop for Window {
         }
     }
 }
+
 struct Device {
     graphics: CompositionGraphicsDevice,
     d3d: ID3D11Device,
     d2d_factory: ID2D1Factory1,
+    round_stroke: ID2D1StrokeStyle,
     write: IDWriteFactory,
+    text_formats: HashMap<TextFormatKey, IDWriteTextFormat>,
 }
+
 impl Device {
     fn new(c: &Compositor) -> Result<Self> {
         // SAFETY: all COM outputs use typed local storage. D2D retains the DXGI device.
@@ -64,17 +85,95 @@ impl Device {
             let dx: IDXGIDevice = d3d.cast()?;
             let d2 = D2D1CreateDevice(&dx, None)?;
             let d2d_factory: ID2D1Factory1 = d2.GetFactory()?.cast()?;
+            let round_stroke = ID2D1Factory::CreateStrokeStyle(
+                &d2d_factory,
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 4.0,
+                    dashStyle: D2D1_DASH_STYLE_SOLID,
+                    dashOffset: 0.0,
+                },
+                None,
+            )?;
             let graphics = c.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&d2)?;
             let write = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             Ok(Self {
                 graphics,
                 d3d,
                 d2d_factory,
+                round_stroke,
                 write,
+                text_formats: HashMap::with_capacity(24),
             })
         }
     }
+
+    pub(super) fn get_or_create_text_format(
+        &mut self,
+        size_px: f32,
+        weight: u16,
+        align: TextAlign,
+        wrap: bool,
+    ) -> Result<IDWriteTextFormat> {
+        let key = TextFormatKey {
+            size_tenths: (size_px.clamp(4.0, 200.0) * 10.0).round() as u16,
+            weight,
+            align,
+            wrap,
+        };
+        if let Some(fmt) = self.text_formats.get(&key) {
+            return Ok(fmt.clone());
+        }
+        // Keep cache bounded so arbitrary DPI/scale changes never leak unbounded formats.
+        if self.text_formats.len() >= 64 {
+            self.text_formats.clear();
+        }
+        let dw_weight = match weight {
+            700.. => DWRITE_FONT_WEIGHT_BOLD,
+            600..=699 => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            500..=599 => DWRITE_FONT_WEIGHT_MEDIUM,
+            _ => DWRITE_FONT_WEIGHT_NORMAL,
+        };
+        // SAFETY: `self.write` is valid for the lifetime of `Device`.
+        let format = unsafe {
+            let format = self.write.CreateTextFormat(
+                w!("Segoe UI"),
+                None,
+                dw_weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                key.size_tenths as f32 * 0.1,
+                w!("en-us"),
+            )?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            format.SetWordWrapping(if wrap {
+                DWRITE_WORD_WRAPPING_WRAP
+            } else {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            })?;
+            format.SetTextAlignment(match align {
+                TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            })?;
+            let sign = self.write.CreateEllipsisTrimmingSign(&format)?;
+            format.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                },
+                &sign,
+            )?;
+            format
+        };
+        self.text_formats.insert(key, format.clone());
+        Ok(format)
+    }
 }
+
 pub struct Host {
     layers: Vec<Layer>,
     covers: Vec<(u64, CompositionSurfaceBrush)>,
@@ -84,13 +183,16 @@ pub struct Host {
     shell_surface: Option<CompositionDrawingSurface>,
     shell_surface_size: (i32, i32),
     last_shell_contour: Option<ShellContourPx>,
+    last_submitted_dip: Option<(f32, f32, f32, f32)>,
     bounds: CompositionPropertySet,
     animating: bool,
+    motion_gen: u64,
+    recovery: RecoveryController,
     device: Device,
     target: DesktopWindowTarget,
     c: Compositor,
     window: Window,
-    queue: DispatcherQueueController,
+    _queue: DispatcherGuard,
     _apt: Apartment,
     dpi: f32,
     canvas_px: (i32, i32),
@@ -99,14 +201,17 @@ pub struct Host {
     dirty: bool,
     geometry_dirty: bool,
     mode: Option<(i32, i32, bool, bool)>,
+    mode_just_changed: bool,
     region: Option<[i32; 6]>,
     region_points: Vec<POINT>,
 }
+
 impl Host {
     pub fn new() -> std::result::Result<Self, String> {
         let window = Window(create_overlay_window(true)?);
         Self::attach(window).map_err(|e| e.to_string())
     }
+
     fn attach(window: Window) -> Result<Self> {
         // SAFETY: STA and queue belong to the current window thread.
         unsafe {
@@ -114,15 +219,17 @@ impl Host {
         }
         let apt = Apartment;
         // SAFETY: no worker thread or callback, options match this STA.
-        let queue = unsafe {
+        // Wrapped immediately in `DispatcherGuard` so any subsequent `?` failure
+        // shuts down the queue deterministically before `apt` drops.
+        let queue = DispatcherGuard(unsafe {
             CreateDispatcherQueueController(DispatcherQueueOptions {
                 dwSize: std::mem::size_of::<DispatcherQueueOptions>() as _,
                 threadType: DQTYPE_THREAD_CURRENT,
                 apartmentType: DQTAT_COM_NONE,
             })?
-        };
+        });
         let c = Compositor::new()?;
-        // SAFETY: the HWND outlives the desktop target.
+        // SAFETY: the HWND outlives the desktop target (field drop order guarantees target closes first).
         let target = unsafe {
             c.cast::<ICompositorDesktopInterop>()?
                 .CreateDesktopWindowTarget(window.0, true)?
@@ -139,36 +246,48 @@ impl Host {
         root.Children()?.InsertAtTop(&content)?;
         target.SetRoot(&root)?;
         Ok(Self {
-            layers: vec![],
-            covers: vec![],
+            layers: Vec::with_capacity(32),
+            covers: Vec::with_capacity(4),
             content,
             content_clip,
             shell,
             shell_surface: None,
             shell_surface_size: (0, 0),
             last_shell_contour: None,
+            last_submitted_dip: None,
             bounds,
             animating: false,
+            motion_gen: 0,
+            recovery: RecoveryController::new(),
             device,
             target,
             c,
             window,
-            queue,
+            _queue: queue,
             _apt: apt,
-            dpi: 1.,
+            dpi: 1.0,
             canvas_px: (0, 0),
             shown: false,
             state: None,
             dirty: true,
             geometry_dirty: true,
             mode: None,
+            mode_just_changed: false,
             region: None,
             region_points: Vec::new(),
         })
     }
+
     pub fn hwnd(&self) -> HWND {
         self.window.0
     }
+
+    /// Returns the last geometry `(body_x, body_y, body_w, body_h)` in DIPs
+    /// independently submitted by this renderer.
+    pub fn last_submitted_geometry(&self) -> Option<(f32, f32, f32, f32)> {
+        self.last_submitted_dip
+    }
+
     pub fn set_canvas(&mut self, w: f32, h: f32, dpi: f32) -> std::result::Result<(), String> {
         self.dpi = dpi;
         self.region = None;
@@ -203,6 +322,7 @@ impl Host {
         }
         .map_err(|e| e.to_string())
     }
+
     pub fn set_position_px(&mut self, x: i32, y: i32) {
         // SAFETY: signed virtual desktop coordinates, no activation.
         unsafe {
@@ -217,9 +337,11 @@ impl Host {
             );
         }
     }
+
     pub fn can_fast_morph(&self) -> bool {
         self.state.is_some()
     }
+
     #[allow(clippy::too_many_arguments)]
     pub fn apply_morph_geometry(
         &mut self,
@@ -246,6 +368,7 @@ impl Host {
             self.geometry_dirty = true;
         }
     }
+
     pub fn apply(&mut self, u: &UiState) {
         if self.state.as_ref() != Some(u) {
             self.state = Some(u.clone());
@@ -253,6 +376,7 @@ impl Host {
             self.geometry_dirty = true;
         }
     }
+
     fn ensure_shell_surface(&mut self) -> Result<()> {
         let (cw, ch) = self.canvas_px;
         if cw <= 0 || ch <= 0 {
@@ -275,6 +399,7 @@ impl Host {
         self.shell_surface_size = (cw, ch);
         Ok(())
     }
+
     fn paint_shell_contour(&mut self, contour: ShellContourPx) -> Result<()> {
         self.ensure_shell_surface()?;
         let Some(surface) = self.shell_surface.as_ref() else {
@@ -292,8 +417,9 @@ impl Host {
         }
         res
     }
+
     fn update(&mut self) -> Result<bool> {
-        let (contour, body_vec4, mode, reduced_motion) = {
+        let (contour, dip_rect, body_vec4, mode) = {
             let Some(u) = self.state.as_ref() else {
                 return Ok(false);
             };
@@ -309,6 +435,7 @@ impl Host {
                     u.high_contrast,
                     self.dpi,
                 ),
+                (u.body_x, u.body_y, u.body_w, u.body_h),
                 animation::body(
                     u.canvas_w, u.body_w, u.body_h, u.top_gap, u.shoulder, self.dpi,
                 ),
@@ -318,7 +445,6 @@ impl Host {
                     u.mode_grid_open,
                     u.lyrics_panel_open,
                 ),
-                u.reduced_motion,
             )
         };
         let key = contour.region_key();
@@ -354,57 +480,31 @@ impl Host {
             }
             if self.region.is_none_or(|previous| previous[1] != y) {
                 self.content.SetOffset(Vector3 {
-                    x: 0.,
+                    x: 0.0,
                     y: y as f32,
-                    z: 0.,
+                    z: 0.0,
                 })?;
             }
             self.region = Some(key);
         }
+
+        // 3. Synchronize retained semantic layers (no blanket container opacity fade!).
         if self.dirty {
+            self.mode_just_changed = self.mode.is_some() && self.mode != Some(mode);
             if self.mode != Some(mode) {
-                changed = true;
-                let opacity = HSTRING::from("Opacity");
-                self.content.StopAnimation(&opacity)?;
-                self.content.StopAnimation(&HSTRING::from("Offset"))?;
-                self.content.SetOffset(Vector3 {
-                    x: 0.,
-                    y: key[1] as f32,
-                    z: 0.,
-                })?;
-                self.content.SetOpacity(1.)?;
-                if self.mode.is_some() && !reduced_motion {
-                    let fade = self.c.CreateScalarKeyFrameAnimation()?;
-                    fade.InsertKeyFrame(0., 0.15)?;
-
-                    fade.InsertKeyFrame(1., 1.)?;
-                    let mut span = fade.Duration()?;
-                    span.duration = 1_650_000;
-                    fade.SetDuration(span)?;
-
-                    let slide = self.c.CreateVector3KeyFrameAnimation()?;
-                    let rest = self.content.Offset()?;
-                    slide.InsertKeyFrame(
-                        0.,
-                        Vector3 {
-                            y: rest.y + 6. * self.dpi,
-                            ..rest
-                        },
-                    )?;
-                    slide.InsertKeyFrame(1., rest)?;
-                    slide.SetDuration(span)?;
-                    self.content
-                        .StartAnimation(&HSTRING::from("Offset"), &slide)?;
-                    self.content.StartAnimation(&opacity, &fade)?;
-                }
                 self.mode = Some(mode);
             }
             let u_clone = self.state.as_ref().unwrap().clone();
             changed |= self.sync_layers(u_clone)?;
+            self.mode_just_changed = false;
         }
-        self.geometry_dirty = false;
+
+        if changed {
+            self.last_submitted_dip = Some(dip_rect);
+        }
         Ok(changed)
     }
+
     fn rebuild(&mut self) -> Result<bool> {
         self.device = Device::new(&self.c)?;
         self.content.Children()?.RemoveAll()?;
@@ -414,30 +514,40 @@ impl Host {
         self.shell_surface_size = (0, 0);
         self.last_shell_contour = None;
         self.dirty = true;
+        self.geometry_dirty = true;
         self.region = None;
         self.update()
     }
+
     pub fn render_now_timed(&mut self) -> RenderStepTiming {
         if !self.dirty && !self.geometry_dirty {
             return Default::default();
         }
+        let now = Instant::now();
+        if !self.recovery.can_attempt(now) {
+            return Default::default();
+        }
         crate::runtime::metrics::record_render_request();
         let t = Instant::now();
-        let submitted = self
-            .update()
-            .or_else(|e| {
-                eprintln!("Native update failed: {e}. Rebuilding device resources once.");
-                self.rebuild()
-            })
-            .unwrap_or_else(|e| {
-                eprintln!("Native recovery failed: {e}");
-                false
-            });
+        let mut recovery = self.recovery.clone();
+        let mut dirty = self.dirty;
+        let mut geometry_dirty = self.geometry_dirty;
+        let submitted = recovery::run_with_recovery(
+            self,
+            &mut recovery,
+            &mut dirty,
+            &mut geometry_dirty,
+            now,
+            |host| host.update(),
+            |host| host.rebuild(),
+        );
+        self.recovery = recovery;
+        self.dirty = dirty;
+        self.geometry_dirty = geometry_dirty;
         if submitted {
             crate::runtime::metrics::record_actual_render();
             crate::runtime::metrics::record_present_call();
         }
-        self.dirty = false;
         RenderStepTiming {
             rendered: submitted,
             presented: submitted,
@@ -445,6 +555,7 @@ impl Host {
             present_us: 0,
         }
     }
+
     pub fn show_overlay(&mut self) {
         // SAFETY: non-activating show on the owner thread.
         unsafe {
@@ -452,6 +563,7 @@ impl Host {
         }
         self.shown = true;
     }
+
     pub fn hide_overlay(&mut self) {
         // SAFETY: this popup is owned and valid.
         unsafe {
@@ -459,12 +571,16 @@ impl Host {
         }
         self.shown = false;
     }
+
     pub fn is_shown(&self) -> bool {
         self.shown
     }
+
     pub fn set_click_through_all(&mut self, _enabled: bool) {
-        // Keep the remaining opaque contour interactive through reversal.
+        // Keep the shrinking opaque contour interactive through collapse so hover-reversal
+        // responds immediately; transparent outside space is already click-through via SetWindowRgn.
     }
+
     pub fn copy_bgra_pixels(&self) -> (i32, i32, Vec<u8>) {
         self.capture().unwrap_or_else(|e| {
             eprintln!("Capture failed: {e}");
@@ -472,11 +588,13 @@ impl Host {
         })
     }
 }
+
 impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.target.Close();
         let _ = self.c.Close();
-        let _shutdown = self.queue.ShutdownQueueAsync();
+        // `_queue: DispatcherGuard` shuts down the queue automatically after `target` & `c` close,
+        // and before `_apt: Apartment` calls `RoUninitialize`.
     }
 }
 
