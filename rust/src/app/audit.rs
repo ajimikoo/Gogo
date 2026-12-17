@@ -575,7 +575,7 @@ pub(super) fn run_motion_benchmark(
 
     // Helper that triggers a transition event and steps the motion model at the
     // active monitor's refresh period while timing real geometry + snapshot +
-    // Slint apply + software raster + UpdateLayeredWindow submission.
+    // backend update. No display cadence is inferred from synthetic steps.
     type BenchHook<'a> = &'a mut dyn FnMut(&mut App, u64);
     let mut run_transition =
         |app: &mut App,
@@ -590,7 +590,18 @@ pub(super) fn run_motion_benchmark(
             snap_at(app, t);
             let start = app.geometry();
             let initial = app.sm.state();
-            let ready = app.motion.is_settled(t)
+            let ready = start.shape
+                == if id == 3 {
+                    OverlayShape::Capsule
+                } else {
+                    OverlayShape::Notch
+                }
+                && initial.sessions.is_empty()
+                && initial.selected_session_id.is_none()
+                && initial.media.as_ref().is_none_or(|m| {
+                    m.simulated && m.playing && m.position_sec == 72 && m.cover_hash == 0
+                })
+                && app.motion.is_settled(t)
                 && !initial.effective_reduced_motion()
                 && !initial.mode_grid_open
                 && !initial.panel_pinned
@@ -629,8 +640,9 @@ pub(super) fn run_motion_benchmark(
             let mut moved = false;
             let mut intermediate_submit = false;
             let mut interrupted = false;
+            let mut intermediate_event = false;
             let mut frames_submitted = 0u32;
-            let mut missed = 0u32;
+            let mut overruns = 0u32;
             let mut long_frames = 0u32;
             let mut prev_frame_t: Option<Instant> = None;
             let start_sim = *sim_now;
@@ -640,6 +652,11 @@ pub(super) fn run_motion_benchmark(
             for frame_idx in 0..90u32 {
                 if let Some((at_frame, ref mut cb)) = mid {
                     if frame_idx == at_frame {
+                        intermediate_event = match id {
+                            9 => app.sm.state().mode_grid_open,
+                            10 | 11 => app.sm.state().panel_open,
+                            _ => false,
+                        };
                         let prev_s = app.sm.state().visual_state;
                         cb(app, *sim_now);
                         interrupted = true;
@@ -710,7 +727,7 @@ pub(super) fn run_motion_benchmark(
                 let total_cpu_us =
                     geometry_us + snapshot_us + apply_us + r.raster_us + r.present_us;
                 if total_cpu_us > budget_us {
-                    missed += 1;
+                    overruns += 1;
                 }
                 if total_cpu_us > long_frame_us {
                     long_frames += 1;
@@ -743,10 +760,23 @@ pub(super) fn run_motion_benchmark(
             let end = app.sm.state();
             let required = id < 14 || id == 15;
             let outcome = match id {
-                1 | 3 | 11 => end.panel_open && end.media.is_some(),
+                1 | 3 => end.panel_open && end.media.is_some(),
+                11 => {
+                    interrupted
+                        && end.panel_open
+                        && end.media.as_ref().is_some_and(|m| m.position_sec > 72)
+                }
                 2 => !end.panel_open,
-                4 | 5 => end.config.lyrics_enabled,
-                6 => !end.config.lyrics_enabled,
+                4 => {
+                    end.config.lyrics_enabled && g_target.local_body.width != start.local_body.width
+                }
+                5 => {
+                    end.lyrics_panel_open() && g_target.local_body.height > start.local_body.height
+                }
+                6 => {
+                    !end.config.lyrics_enabled
+                        && g_target.local_body.height < start.local_body.height
+                }
                 7 => end.active_mode == PanelMode::Device,
                 8 => end.active_mode == PanelMode::Focus,
                 9 => interrupted && !end.mode_grid_open,
@@ -763,6 +793,7 @@ pub(super) fn run_motion_benchmark(
             };
             let valid = ready
                 && outcome
+                && (!interrupted || intermediate_event)
                 && app.motion.is_settled(*sim_now)
                 && (!required || frames_submitted > 0)
                 && (g_target.local_body == start.local_body || (moved && intermediate_submit))
@@ -783,7 +814,7 @@ pub(super) fn run_motion_benchmark(
                 input_to_first_submit_us: first_submit_us,
                 animation_duration_ms: (*sim_now - start_sim) as f64,
                 frames_submitted,
-                cpu_budget_overruns: missed,
+                cpu_budget_overruns: overruns,
                 long_frames,
                 settled: app.motion.is_settled(*sim_now),
             });
@@ -929,7 +960,7 @@ pub(super) fn run_motion_benchmark(
                 a.sm.handle_event(&PointerHoverChanged(true), t);
             },
             Some((4, &mut |a, t| {
-                a.sm.handle_event(&PlaybackTick1s, t);
+                a.sm.handle_event(&PlaybackTick1s, t + 1000);
             })),
         );
 

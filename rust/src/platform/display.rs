@@ -80,7 +80,7 @@ pub fn query_dwm_cframe_displayed() -> Option<u64> {
         ..Default::default()
     };
     if unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut dwm_info) }.is_ok() {
-        Some(dwm_info.cFrameDisplayed)
+        Some(dwm_info.cFrameDisplayed).filter(|n| *n != 0)
     } else {
         None
     }

@@ -327,12 +327,18 @@ impl FrameTimingRecorder {
             .filter_map(|t| t.input_to_first_submit_us.map(|us| us as f64 / 1000.0))
             .collect();
 
-        MotionBenchmarkReport {attempted:self.transitions.len(),valid:valid.len(),invalid:self.transitions.len()-valid.len(),required:self.transitions.iter().filter(|t|t.required).count(),without_submission:self.transitions.iter().filter(|t|t.frames_submitted==0).count(),display,
+        MotionBenchmarkReport {
+ attempted:self.transitions.len(),
+ valid:valid.len(),
+ invalid:self.transitions.len()-valid.len(),
+ required:self.transitions.iter().filter(|t|t.required).count(),
+ without_submission:self.transitions.iter().filter(|t|t.frames_submitted==0).count(),
+ display,
             runs_per_scenario,
             warmup_secs,
             measurement_notes: vec![
                 "CPU frame times measure QPC-timed geometry + snapshot + backend apply + render + submission on a synthetic timeline.".into(),
-                "UpdateLayeredWindow submission latency is NOT end-to-end display photons-on-screen latency.".into(),
+                "Native submissions count successful visual or HWND updates. Native raster_us includes property updates and present_us is unavailable (zero). Scheduling lateness and displayed misses are unknown.".into(),
                 "DWM cFrameDisplayed (when available) is compositor-wide and not per-layered-window displayed FPS.".into(),
                 "No user media metadata is logged; synthetic deterministic fixtures are used.".into(),
             ],
@@ -411,6 +417,8 @@ impl FrameTimingRecorder {
             .map_err(|e| format!("write summary.json: {e}"))?;
 
         let mut txt = String::new();
+        txt.push_str(&format!(
+            "synthetic=true attempted={} valid={} invalid={} required={} without_submit={} latency_n={}\n",report.attempted,report.valid,report.invalid,report.required,report.without_submission,report.overall_input_to_first_submit_ms.count));
         txt.push_str(&format!(
             "display_hz={:.3} period_ms={:.4} source={} dpi_scale={:.2} dwm_timing={}\n",
             report.display.refresh_hz,

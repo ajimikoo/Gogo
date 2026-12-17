@@ -3,7 +3,7 @@ use std::process::Command;
 #[test]
 fn native_overlay_clicks_drive_widgets() {
     let result = Command::new(env!("CARGO_BIN_EXE_GogoIsland"))
-        .arg("--click-test")
+        .args(["--renderer", "slint", "--click-test"])
         .output()
         .unwrap();
     assert!(result.status.success(), "{:?}", result);
@@ -26,4 +26,14 @@ fn native_overlay_disarms_idle_win32_timer() {
     assert!(stdout.contains("idle_timer_test=PASS"), "stdout={stdout}");
     assert!(stdout.contains("idle_deliveries=0"), "stdout={stdout}");
     assert!(stdout.contains("idle_empty=0"), "stdout={stdout}");
+}
+
+#[test]
+fn unknown_renderer_is_an_error() {
+    let out = Command::new(env!("CARGO_BIN_EXE_GogoIsland"))
+        .args(["--renderer", "missing", "--click-test"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Expected --renderer"));
 }

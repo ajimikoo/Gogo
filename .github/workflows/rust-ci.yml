@@ -52,7 +52,7 @@ jobs:
       - name: Build release binary (locked)
         run: cargo build --release --locked
 
-      - name: Verify native click-test smoke check
+      - name: Verify default Slint click-test smoke check
         run: |
           $exe = Join-Path (Get-Location) "target\release\GogoIsland.exe"
           if (-not (Test-Path $exe)) { throw "Missing release binary: $exe" }
@@ -60,3 +60,20 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "GogoIsland.exe --click-test exited with code $($proc.ExitCode)"
           }
+
+      - name: Check native Composition desktop capability
+        id: desktop
+        run: |
+          $hardware = Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI*' -and $_.Name -notmatch 'Basic Display|Virtual' }
+          if (!$hardware -or ![Environment]::UserInteractive) {
+            Write-Warning 'Native runtime checks skipped. This runner lacks a detected hardware adapter or interactive desktop.'
+            'Native runtime tests **skipped**. Hardware desktop required.' | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          } else {
+            'available=true' | Out-File $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Exercise explicit hardware Composition backend
+        if: steps.desktop.outputs.available == 'true'
+        run: |
+          $proc = Start-Process -FilePath target/release/GogoIsland.exe -ArgumentList '--renderer native --click-test' -WindowStyle Hidden -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Native click test exited with code $($proc.ExitCode)" }
