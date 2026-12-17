@@ -125,6 +125,7 @@ pub fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let selection = crate::render::Selection::parse(&args)?;
     let click_test = args.iter().any(|a| a == "--click-test");
+    let compositor_proof = args.iter().any(|a| a == "--compositor-proof");
     let mut snapshot_dir: Option<std::path::PathBuf> = None;
     let mut perf_audit: Option<std::path::PathBuf> = None;
     let mut idle_timer_test_secs: Option<u64> = None;
@@ -197,6 +198,7 @@ pub fn run() -> Result<(), String> {
     let headless = recording.is_some()
         || observe.is_some()
         || click_test
+        || compositor_proof
         || snapshot_dir.is_some()
         || perf_audit.is_some()
         || idle_timer_test_secs.is_some()
@@ -329,6 +331,8 @@ pub fn run() -> Result<(), String> {
         audit::run_snapshot_suite(&mut app, &dir)
     } else if let Some(out) = perf_audit {
         audit::run_perf_audit(&mut app, &out)
+    } else if compositor_proof {
+        audit::run_compositor_proof(&mut app)
     } else if motion_benchmark {
         let dir = benchmark_report_dir
             .unwrap_or_else(|| std::path::PathBuf::from("motion-benchmark-report"));
@@ -471,14 +475,16 @@ impl App {
         }
         let t = now();
         let g = self.geometry();
+        let compositor_driven = self.overlay.is_compositor_driven();
         let moving = !self.motion.is_settled(t);
-        let live_buf = moving.then(|| self.motion.live_contour_geometry(&g, t));
+        let live_buf =
+            (!compositor_driven && moving).then(|| self.motion.live_contour_geometry(&g, t));
         let live = live_buf.as_ref().unwrap_or(&g);
         self.collapsing &= moving;
         if !moving {
             self.overlay.settle();
         }
-        if !self.ui_content_dirty && self.overlay.can_fast_morph() {
+        if !compositor_driven && !self.ui_content_dirty && self.overlay.can_fast_morph() {
             self.overlay.apply_morph_geometry(
                 live.visible,
                 live.local_body.x,
@@ -501,14 +507,22 @@ impl App {
             self.ui_content_dirty = false;
         }
         let ok = self.overlay.render_now();
-        self.overlay
-            .set_click_through_all(self.collapsing || !live.visible);
+        let click_through = if compositor_driven {
+            !g.visible
+        } else {
+            self.collapsing || !live.visible
+        };
+        self.overlay.set_click_through_all(click_through);
         if !live.visible {
             self.overlay.hide_overlay();
         } else if self.services.is_some() && !self.overlay.is_shown() {
             self.overlay.show_overlay();
         }
-        let next_frame = self.frame_clock.on_frame_rendered(t, moving);
+        let next_frame = if compositor_driven {
+            None
+        } else {
+            self.frame_clock.on_frame_rendered(t, moving)
+        };
         self.arm_shell(ShellTaskId::Frame, next_frame);
         let recovery_deadline = self
             .overlay

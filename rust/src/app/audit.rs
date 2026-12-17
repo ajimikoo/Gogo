@@ -736,6 +736,7 @@ pub(super) fn run_motion_benchmark(
         sim_now += 250;
     }
 
+    app.overlay.reset_compositor_stats();
     let mut recorder =
         FrameTimingRecorder::with_capacity((runs as usize) * 16 * 32, (runs as usize) * 16);
     let bench_start = Instant::now();
@@ -862,8 +863,12 @@ pub(super) fn run_motion_benchmark(
                     first_geom_us = input_t.elapsed().as_micros() as u64;
                 }
 
-                let used_fast_morph = !content_dirty && app.overlay.can_fast_morph();
-                let (snapshot_us, apply_us) = if used_fast_morph {
+                let compositor_driven = app.overlay.is_compositor_driven();
+                let used_fast_morph =
+                    !compositor_driven && !content_dirty && app.overlay.can_fast_morph();
+                let (snapshot_us, apply_us, r) = if compositor_driven && !content_dirty {
+                    (0u64, 0u64, crate::ui::overlay::RenderStepTiming::default())
+                } else if used_fast_morph {
                     let apply_t0 = Instant::now();
                     app.overlay.apply_morph_geometry(
                         live.visible,
@@ -875,20 +880,23 @@ pub(super) fn run_motion_benchmark(
                         live.metrics.shoulder,
                         live.metrics.top_gap,
                     );
-                    (0u64, apply_t0.elapsed().as_micros() as u64)
+                    let a_us = apply_t0.elapsed().as_micros() as u64;
+                    (0u64, a_us, app.overlay.render_now_timed())
                 } else {
                     let snap_t0 = Instant::now();
-                    let ui = widgets::snapshot_with_target(app.sm.state(), &g, live, *sim_now);
+                    let target_live = if compositor_driven { &g } else { live };
+                    let ui =
+                        widgets::snapshot_with_target(app.sm.state(), &g, target_live, *sim_now);
                     let snap_us = snap_t0.elapsed().as_micros() as u64;
                     let apply_t0 = Instant::now();
                     app.overlay.apply(&ui);
                     content_dirty = false;
-                    (snap_us, apply_t0.elapsed().as_micros() as u64)
+                    let a_us = apply_t0.elapsed().as_micros() as u64;
+                    (snap_us, a_us, app.overlay.render_now_timed())
                 };
-
-                let r = app.overlay.render_now_timed();
                 if r.presented {
-                    intermediate_submit |= moving && live.local_body != start.local_body;
+                    intermediate_submit |=
+                        compositor_driven || (moving && live.local_body != start.local_body);
                     first_submit_us.get_or_insert_with(|| input_t.elapsed().as_micros() as u64);
                     frames_submitted += 1;
                     if interrupted {
@@ -1262,6 +1270,26 @@ pub(super) fn run_motion_benchmark(
     }
 
     app.overlay.flush_profile();
+    if let Some(cs) = app.overlay.compositor_stats() {
+        let cs_json = format!(
+            "{{\n  \"app_render_calls\": {},\n  \"d2d_begin_draw_calls\": {},\n  \"d2d_end_draw_calls\": {},\n  \"shell_raster_ops\": {},\n  \"surface_creations\": {},\n  \"surface_reuses\": {},\n  \"surface_uploads\": {},\n  \"geometry_recreations\": {},\n  \"set_window_rgn_calls\": {},\n  \"set_window_pos_calls\": {},\n  \"animation_creations\": {},\n  \"property_updates\": {},\n  \"layer_sync_calls\": {},\n  \"rebuilds\": {}\n}}\n",
+            cs.app_render_calls,
+            cs.d2d_begin_draw_calls,
+            cs.d2d_end_draw_calls,
+            cs.shell_raster_ops,
+            cs.surface_creations,
+            cs.surface_reuses,
+            cs.surface_uploads,
+            cs.geometry_recreations,
+            cs.set_window_rgn_calls,
+            cs.set_window_pos_calls,
+            cs.animation_creations,
+            cs.property_updates,
+            cs.layer_sync_calls,
+            cs.rebuilds,
+        );
+        fs::write(out_dir.join("compositor_stats.json"), cs_json).map_err(|e| e.to_string())?;
+    }
     fs::write(out_dir.join("renderer.txt"), app.overlay.name()).map_err(|e| e.to_string())?;
     let report = recorder.build_report(display, runs, warmup_secs);
     recorder.write_reports(&report, out_dir)?;
@@ -1531,5 +1559,219 @@ pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
         let png = crate::ui::snapshot::encode_rgb_png(w as _, h as _, &rgb);
         fs::write(path.join(format!("{ms:04}.png")), png).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+/// Sprint R04.1 diagnostic proof (`--compositor-proof`) verifying that the experimental
+/// compositor renderer executes shell + shared-element animations independently while
+/// application frame scheduling is suspended, with zero per-frame shell rasterization.
+pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
+        PM_REMOVE, QS_ALLINPUT,
+    };
+
+    if !app.overlay.is_compositor_driven() {
+        return Err("--compositor-proof requires --renderer compositor".into());
+    }
+
+    let pump = |ms: u64| {
+        let end = now().saturating_add(ms);
+        let mut msg = MSG::default();
+        loop {
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() } {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let cur = now();
+            if cur >= end {
+                break;
+            }
+            let wait_ms = (end - cur).min(20) as u32;
+            unsafe {
+                let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
+            }
+        }
+    };
+
+    let fmt_stats = |label: &str, d: crate::render::CompositorStats| {
+        println!(
+            "phase={label} app_render_calls={} d2d_begin_draw={} d2d_end_draw={} shell_raster_ops={} surface_creations={} surface_reuses={} surface_uploads={} geometry_recreations={} set_window_rgn={} set_window_pos={} animation_creations={} property_updates={} layer_sync_calls={} rebuilds={}",
+            d.app_render_calls,
+            d.d2d_begin_draw_calls,
+            d.d2d_end_draw_calls,
+            d.shell_raster_ops,
+            d.surface_creations,
+            d.surface_reuses,
+            d.surface_uploads,
+            d.geometry_recreations,
+            d.set_window_rgn_calls,
+            d.set_window_pos_calls,
+            d.animation_creations,
+            d.property_updates,
+            d.layer_sync_calls,
+            d.rebuilds,
+        );
+    };
+
+    // Prepare settled Compact Music state (initial shoulder surfaces rasterized here).
+    let t0 = now();
+    app.sm = fixture(4, t0);
+    app.sm.handle_event(&SetReducedMotion(false), t0);
+    snap_at(app, t0);
+    let start_bounds = app
+        .overlay
+        .compositor_live_bounds_dip()
+        .ok_or("Missing initial compositor bounds")?;
+    let s_init = app.overlay.compositor_stats().unwrap();
+    fmt_stats("init_compact", s_init);
+
+    // Phase 1: Compact -> Expand with app frame scheduling suspended.
+    let s0 = app.overlay.compositor_stats().unwrap();
+    app.sm.handle_event(&PointerHoverChanged(true), now());
+    let g_exp = app.geometry();
+    let ui_exp = widgets::snapshot_with_target(app.sm.state(), &g_exp, &g_exp, now());
+    app.overlay.apply(&ui_exp);
+    let _ = app.overlay.render_now();
+    let s_after_submit = app.overlay.compositor_stats().unwrap();
+    pump(100);
+    let mid_exp = app
+        .overlay
+        .compositor_live_bounds_dip()
+        .ok_or("Missing mid-expand bounds")?;
+    let mid_anim = app.overlay.compositor_is_animating();
+    pump(200);
+    let final_exp = app
+        .overlay
+        .compositor_live_bounds_dip()
+        .ok_or("Missing final expand bounds")?;
+    let s1 = app.overlay.compositor_stats().unwrap();
+    let d_exp_submit = s_after_submit.delta_since(s0);
+    let d_exp_flight = s1.delta_since(s_after_submit);
+    fmt_stats("expand_submit", d_exp_submit);
+    fmt_stats("expand_in_flight", d_exp_flight);
+    println!(
+        "expand_bounds start=({:.1}x{:.1}) mid=({:.1}x{:.1},anim={}) final=({:.1}x{:.1}) target=({:.1}x{:.1})",
+        start_bounds.2,
+        start_bounds.3,
+        mid_exp.2,
+        mid_exp.3,
+        mid_anim,
+        final_exp.2,
+        final_exp.3,
+        g_exp.local_body.width,
+        g_exp.local_body.height
+    );
+    if d_exp_submit.shell_raster_ops != 0
+        || d_exp_flight.app_render_calls != 0
+        || d_exp_flight.d2d_begin_draw_calls != 0
+        || d_exp_flight.set_window_rgn_calls != 0
+        || d_exp_submit.set_window_rgn_calls > 1
+    {
+        return Err("Expand violated zero-per-frame compositor proof invariants".into());
+    }
+    if (final_exp.2 - g_exp.local_body.width).abs() > 1.0
+        || (final_exp.3 - g_exp.local_body.height).abs() > 1.0
+    {
+        return Err("Expand final bounds did not match target".into());
+    }
+
+    // Phase 2: Expanded -> Collapse with app frame scheduling suspended.
+    let s2 = app.overlay.compositor_stats().unwrap();
+    let t_col = now();
+    app.sm.handle_event(&PointerHoverChanged(false), t_col);
+    app.sm.tick(t_col + 100);
+    let g_col = app.geometry();
+    let ui_col = widgets::snapshot_with_target(app.sm.state(), &g_col, &g_col, t_col + 100);
+    app.overlay.apply(&ui_col);
+    let _ = app.overlay.render_now();
+    let s_col_submit = app.overlay.compositor_stats().unwrap();
+    pump(80);
+    let mid_col = app
+        .overlay
+        .compositor_live_bounds_dip()
+        .ok_or("Missing mid-collapse bounds")?;
+    pump(180);
+    let final_col = app
+        .overlay
+        .compositor_live_bounds_dip()
+        .ok_or("Missing final collapse bounds")?;
+    let s3 = app.overlay.compositor_stats().unwrap();
+    let d_col_submit = s_col_submit.delta_since(s2);
+    let d_col_flight = s3.delta_since(s_col_submit);
+    fmt_stats("collapse_submit", d_col_submit);
+    fmt_stats("collapse_in_flight", d_col_flight);
+    println!(
+        "collapse_bounds mid=({:.1}x{:.1}) final=({:.1}x{:.1}) target=({:.1}x{:.1})",
+        mid_col.2,
+        mid_col.3,
+        final_col.2,
+        final_col.3,
+        g_col.local_body.width,
+        g_col.local_body.height
+    );
+    if d_col_submit.shell_raster_ops != 0
+        || d_col_flight.app_render_calls != 0
+        || d_col_flight.d2d_begin_draw_calls != 0
+        || d_col_flight.set_window_rgn_calls != 0
+        || d_col_submit.set_window_rgn_calls > 1
+    {
+        return Err("Collapse violated zero-per-frame compositor proof invariants".into());
+    }
+
+    // Phase 3: Mid-flight reversal (Expand -> wait 75ms -> Collapse).
+    let s4 = app.overlay.compositor_stats().unwrap();
+    app.sm.handle_event(&PointerHoverChanged(true), now());
+    let g_r1 = app.geometry();
+    let ui_r1 = widgets::snapshot_with_target(app.sm.state(), &g_r1, &g_r1, now());
+    app.overlay.apply(&ui_r1);
+    let _ = app.overlay.render_now();
+    pump(75);
+    let rev_pivot = app
+        .overlay
+        .compositor_live_bounds_dip()
+        .ok_or("Missing reversal pivot bounds")?;
+    let t_r2 = now();
+    app.sm.handle_event(&PointerHoverChanged(false), t_r2);
+    app.sm.tick(t_r2 + 100);
+    let g_r2 = app.geometry();
+    let ui_r2 = widgets::snapshot_with_target(app.sm.state(), &g_r2, &g_r2, t_r2 + 100);
+    app.overlay.apply(&ui_r2);
+    let _ = app.overlay.render_now();
+    pump(240);
+    let rev_final = app
+        .overlay
+        .compositor_live_bounds_dip()
+        .ok_or("Missing reversal final bounds")?;
+    let s5 = app.overlay.compositor_stats().unwrap();
+    let d_rev = s5.delta_since(s4);
+    fmt_stats("mid_flight_reversal", d_rev);
+    println!(
+        "reversal_bounds pivot=({:.1}x{:.1}) final=({:.1}x{:.1})",
+        rev_pivot.2, rev_pivot.3, rev_final.2, rev_final.3
+    );
+    if d_rev.shell_raster_ops != 0 || d_rev.geometry_recreations != 0 {
+        return Err("Mid-flight reversal rasterized shell or recreated geometry".into());
+    }
+
+    // Phase 4: Reduced-motion snap must create zero animations.
+    let s6 = app.overlay.compositor_stats().unwrap();
+    let t_rm = now();
+    app.sm.handle_event(&SetReducedMotion(true), t_rm);
+    app.sm.handle_event(&PointerHoverChanged(true), t_rm);
+    let g_rm = app.geometry();
+    let ui_rm = widgets::snapshot_with_target(app.sm.state(), &g_rm, &g_rm, t_rm);
+    app.overlay.apply(&ui_rm);
+    let _ = app.overlay.render_now();
+    let s7 = app.overlay.compositor_stats().unwrap();
+    let d_rm = s7.delta_since(s6);
+    fmt_stats("reduced_motion_snap", d_rm);
+    if d_rm.animation_creations != 0 || d_rm.shell_raster_ops != 0 {
+        return Err("Reduced motion created animations or rasterized shell".into());
+    }
+
+    println!("compositor_proof=PASS");
     Ok(())
 }
