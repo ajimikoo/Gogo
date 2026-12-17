@@ -504,7 +504,10 @@ impl Host {
                 z: 0.,
             };
             let edge = (r.x + r.w / 2. - u.layout.target_body_w / 2.).abs() + r.w / 2.;
-            let reveal = (edge * self.dpi, (r.y + r.h) * self.dpi);
+            let reveal = (
+                (edge + if u.visual_state == 3 { 10. } else { 0. }) * self.dpi,
+                (r.y + r.h) * self.dpi,
+            );
             if layer.reveal != Some(reveal) {
                 animation::bind_reveal(&self.c, &self.bounds, &layer.sprite, reveal)?;
                 changed = true;

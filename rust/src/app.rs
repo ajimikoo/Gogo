@@ -190,7 +190,12 @@ pub fn run() -> Result<(), String> {
         .windows(2)
         .find(|a| a[0] == "--observe")
         .map(|a| a[1].to_string_lossy().into_owned());
-    let headless = observe.is_some()
+    let recording = args
+        .windows(2)
+        .find(|a| a[0] == "--record-native")
+        .map(|a| std::path::PathBuf::from(&a[1]));
+    let headless = recording.is_some()
+        || observe.is_some()
         || click_test
         || snapshot_dir.is_some()
         || perf_audit.is_some()
@@ -316,7 +321,9 @@ pub fn run() -> Result<(), String> {
     app.sync_tray();
     app.hotkey();
     app.schedule();
-    let result = if let Some(scenario) = observe {
+    let result = if let Some(path) = recording {
+        audit::record(&mut app, &path)
+    } else if let Some(scenario) = observe {
         audit::observe(app, &scenario)
     } else if let Some(dir) = snapshot_dir {
         audit::run_snapshot_suite(&mut app, &dir)

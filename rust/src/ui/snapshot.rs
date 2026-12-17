@@ -1,4 +1,4 @@
-//! Native overlay DIBSection PNG capture helper for `--snapshot-dir` visual parity audits.
+//! Overlay PNG capture helper for `--snapshot-dir` visual parity audits.
 
 use std::fs;
 use std::path::Path;
@@ -6,13 +6,13 @@ use std::path::Path;
 use crate::render::Backend;
 use crate::shell::geometry::OverlayGeometry;
 
-/// Write the currently rendered `OverlayHost` DIBSection buffer to `path` as an
+/// Write the current software or window capture buffer to `path` as an
 /// RGB PNG composited over `#FFFFFF` and cropped tightly around `geom.local_body`
 /// with symmetric margin matching the C++ `save_screen_rect_png` light-backdrop shots.
 pub fn save_overlay_png(host: &Backend, geom: &OverlayGeometry, path: &Path) -> Result<(), String> {
     let (buf_w, buf_h, bgra) = host.copy_bgra_pixels();
     if buf_w <= 0 || buf_h <= 0 || bgra.len() < (buf_w as usize) * (buf_h as usize) * 4 {
-        return Err("overlay DIBSection surface is empty".into());
+        return Err("overlay capture surface is empty".into());
     }
     let sf = geom.dpi_scale.max(0.5);
     let pad_dip = 14.0f32;
@@ -64,7 +64,7 @@ pub fn save_overlay_png(host: &Backend, geom: &OverlayGeometry, path: &Path) -> 
     fs::write(path, png).map_err(|e| format!("write PNG failed: {e}"))
 }
 
-fn encode_rgb_png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_rgb_png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     let row_bytes = (width as usize) * 3;
     let mut raw = Vec::with_capacity((row_bytes + 1) * (height as usize));
     for y in 0..height as usize {

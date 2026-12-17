@@ -18,7 +18,7 @@ use windows::{
     UI::Composition::{Desktop::DesktopWindowTarget, *},
 };
 mod animation;
-mod capture;
+pub(crate) mod capture;
 mod paint;
 use paint::Layer;
 use windows_numerics::{Vector2, Vector3};

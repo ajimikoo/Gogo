@@ -36,7 +36,7 @@ pub(super) fn bind_reveal(
     ))?;
     expr.SetReferenceParameter(&HSTRING::from("m"), bounds)?;
     expr.SetScalarParameter(&HSTRING::from("edge"), edge)?;
-    expr.SetScalarParameter(&HSTRING::from("bottom"), bottom - 6.)?;
+    expr.SetScalarParameter(&HSTRING::from("bottom"), bottom - 12.)?;
     sprite.StartAnimation(&HSTRING::from("Opacity"), &expr)
 }
 impl Host {

@@ -3,6 +3,7 @@ use crate::ui::{
     overlay::{OverlayHost, RenderStepTiming},
     UiState,
 };
+pub(crate) use native::capture::pump_capture;
 use windows::Win32::Foundation::HWND;
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Selection {

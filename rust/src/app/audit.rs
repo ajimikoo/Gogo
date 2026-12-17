@@ -1250,3 +1250,73 @@ pub(super) fn observe(mut app: App, name: &str) -> Result<(), String> {
     println!("scenario={name} renders={} submissions={} wakes={} workers={} working={} private_ws={} commit={}",m.actual_renders,m.present_calls,m.scheduler_wakeups,m.worker_wakeups,mem.working_set_bytes,mem.private_working_set_bytes,mem.private_commit_bytes);
     Ok(())
 }
+
+/// Short wall-clock recording of the native visual tree. No settings, user
+/// media, screen capture or frame readbacks in the measured benchmark.
+pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|e| e.to_string())?;
+    let t = now();
+    app.sm = fixture(4, t);
+    snap_at(app, t);
+    let crate::render::Backend::Native(host) = &app.overlay else {
+        return Err("Recording requires --renderer native".into());
+    };
+    let recorder = host.recorder().map_err(|e| e.to_string())?;
+    let mut frames = vec![];
+    let mut events = [
+        (250, PointerHoverChanged(true)),
+        (750, ToggleLyricsClicked),
+        (1200, ToggleLyricsClicked),
+        (1550, PointerHoverChanged(false)),
+        (1650, TickTimers),
+        (1980, PointerHoverChanged(true)),
+        (2050, PointerHoverChanged(false)),
+        (2140, TickTimers),
+    ]
+    .into_iter()
+    .peekable();
+    let start = now();
+    let mut next = 0;
+    let mut bytes = 0;
+    while now() - start < 2600 {
+        crate::render::pump_capture();
+        let elapsed = now() - start;
+        while events.peek().is_some_and(|(at, _)| *at <= elapsed) {
+            app.dispatch(events.next().unwrap().1);
+        }
+        if elapsed >= next {
+            if !app.motion.is_settled(now()) || app.frame_clock.is_active() {
+                app.draw();
+            }
+            next = elapsed + 15;
+        }
+        if let Some((w, h, pixels)) = recorder.next().map_err(|e| e.to_string())? {
+            if frames.last().is_none_or(|(t, _, _, _)| elapsed >= t + 30) {
+                bytes += pixels.len();
+                if bytes > 128 * 1024 * 1024 {
+                    return Err("Recording exceeds 128 MiB".into());
+                }
+                frames.push((elapsed, w, h, pixels));
+            }
+        }
+    }
+    drop(recorder);
+    app.overlay.hide_overlay();
+    if frames.len() < 5 {
+        return Err("Insufficient window frames".into());
+    }
+    for (ms, w, h, pixels) in frames {
+        let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
+        for [b, g, r, a] in pixels.as_chunks::<4>().0 {
+            let inv = 255 - *a;
+            rgb.extend([
+                r.saturating_add(inv),
+                g.saturating_add(inv),
+                b.saturating_add(inv),
+            ]);
+        }
+        let png = crate::ui::snapshot::encode_rgb_png(w as _, h as _, &rgb);
+        fs::write(path.join(format!("{ms:04}.png")), png).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
