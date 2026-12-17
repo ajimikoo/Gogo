@@ -230,7 +230,7 @@ pub(super) fn run_perf_audit(app: &mut App, out_path: &Path) -> Result<(), Strin
     let m_final = metrics::snapshot();
 
     let report = format!(
-        "static_extra_renders={}\nstatic_extra_presents={}\nartwork_conversions={}\nartwork_cache_hits={}\ntotal_render_requests={}\ntotal_actual_renders={}\ntotal_present_calls={}\nwidget_updates={}\nscheduler_wakeups={}\n",
+        "static_extra_renders={}\nstatic_extra_presents={}\nartwork_conversions={}\nartwork_cache_hits={}\ntotal_render_requests={}\ntotal_actual_renders={}\ntotal_present_calls={}\nwidget_updates={}\nscheduler_wakeups={}\nnative_timer_deliveries={}\nempty_timer_deliveries={}\nnative_timer_arms={}\nnative_timer_cancels={}\nscheduler_tasks_executed={}\nscheduler_tasks_cancelled={}\nworker_wakeups={}\n",
         m_static.actual_renders - m_after_initial.actual_renders,
         m_static.present_calls - m_after_initial.present_calls,
         m_final.artwork_conversions,
@@ -240,8 +240,191 @@ pub(super) fn run_perf_audit(app: &mut App, out_path: &Path) -> Result<(), Strin
         m_final.present_calls,
         m_final.widget_updates,
         m_final.scheduler_wakeups,
+        m_final.native_timer_deliveries,
+        m_final.empty_timer_deliveries,
+        m_final.native_timer_arms,
+        m_final.native_timer_cancels,
+        m_final.scheduler_tasks_executed,
+        m_final.scheduler_tasks_cancelled,
+        m_final.worker_wakeups,
     );
     fs::write(out_path, &report).map_err(|e| format!("write perf report failed: {e}"))?;
     print!("{report}");
+    Ok(())
+}
+
+/// Real Windows message-loop integration test for Win32 timer lifecycle (R01.1 P1).
+///
+/// Exercises expand -> settle -> collapse -> settle -> rapid hover reversals -> settle,
+/// observes native `WM_TIMER` deliveries for `observe_secs` seconds (default 30s) with
+/// zero recurring timers allowed, and verifies legitimate background timer arming/disarming.
+pub(super) fn run_idle_timer_test(
+    _hwnd: windows::Win32::Foundation::HWND,
+    observe_secs: u64,
+) -> Result<(), String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
+        PM_REMOVE, QS_ALLINPUT,
+    };
+
+    fn pump_for_ms(duration_ms: u64) {
+        let end = now().saturating_add(duration_ms);
+        let mut msg = MSG::default();
+        loop {
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() } {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let cur = now();
+            if cur >= end {
+                break;
+            }
+            let wait_ms = (end - cur).min(250) as u32;
+            unsafe {
+                let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
+            }
+        }
+    }
+
+    fn wait_until_settled(max_ms: u64) -> Result<(), String> {
+        let end = now().saturating_add(max_ms);
+        let mut msg = MSG::default();
+        loop {
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() } {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let settled = super::APP.with(|slot| {
+                let g = slot.borrow();
+                let Some(app) = g.as_ref() else {
+                    return true;
+                };
+                app.motion.is_settled(now())
+                    && !app.native_timer.is_armed()
+                    && app.scheduler.pending_count() == 0
+            });
+            if settled {
+                return Ok(());
+            }
+            if now() >= end {
+                let diag = super::APP.with(|slot| {
+                    let g = slot.borrow();
+                    g.as_ref().map(|app| {
+                        format!(
+                            "visual={:?} settled={} armed={} pending={}",
+                            app.sm.state().visual_state,
+                            app.motion.is_settled(now()),
+                            app.native_timer.is_armed(),
+                            app.scheduler.pending_count()
+                        )
+                    })
+                });
+                return Err(format!(
+                    "island did not settle and disarm timer within {max_ms}ms ({diag:?})"
+                ));
+            }
+            unsafe {
+                let _ = MsgWaitForMultipleObjects(None, false, 15, QS_ALLINPUT);
+            }
+        }
+    }
+
+    metrics::set_enabled(true);
+    metrics::reset();
+
+    // 1. Ensure real spring motion, mascot enabled, no media (so idle has zero clock/media deadlines).
+    super::APP.with(|slot| {
+        if let Some(app) = slot.borrow_mut().as_mut() {
+            app.dispatch(SetReducedMotion(false));
+            app.dispatch(SetShowMascot(true));
+            app.dispatch(ClearMedia);
+            app.dispatch(PointerHoverChanged(false));
+        }
+    });
+    wait_until_settled(3_000)?;
+
+    // 2. Expand -> let spring animate -> collapse -> settle to idle.
+    super::APP.with(|slot| {
+        if let Some(app) = slot.borrow_mut().as_mut() {
+            app.dispatch(PointerHoverChanged(true));
+        }
+    });
+    pump_for_ms(600);
+    super::APP.with(|slot| {
+        if let Some(app) = slot.borrow_mut().as_mut() {
+            app.dispatch(PointerHoverChanged(false));
+        }
+    });
+    wait_until_settled(3_000)?;
+
+    // 3. Rapid hover reversals -> settle to idle.
+    for hover in [true, false, true, false, true, false] {
+        super::APP.with(|slot| {
+            if let Some(app) = slot.borrow_mut().as_mut() {
+                app.dispatch(PointerHoverChanged(hover));
+            }
+        });
+        pump_for_ms(45);
+    }
+    wait_until_settled(3_000)?;
+
+    // 4. Observe actual native WM_TIMER messages for `observe_secs` seconds.
+    let m_before = metrics::snapshot();
+    pump_for_ms(observe_secs.saturating_mul(1_000));
+    let m_after = metrics::snapshot();
+
+    let idle_deliveries = m_after
+        .native_timer_deliveries
+        .saturating_sub(m_before.native_timer_deliveries);
+    let idle_empty = m_after
+        .empty_timer_deliveries
+        .saturating_sub(m_before.empty_timer_deliveries);
+    let idle_renders = m_after
+        .actual_renders
+        .saturating_sub(m_before.actual_renders);
+    let idle_presents = m_after
+        .present_calls
+        .saturating_sub(m_before.present_calls);
+
+    if idle_deliveries != 0 || idle_empty != 0 || idle_renders != 0 || idle_presents != 0 {
+        return Err(format!(
+            "recurring native timer activity detected during {observe_secs}s idle: deliveries={idle_deliveries}, empty={idle_empty}, renders={idle_renders}, presents={idle_presents}"
+        ));
+    }
+
+    // 5. Verify legitimate background deadline (study timer) arms native timer and disarms on reset.
+    super::APP.with(|slot| {
+        if let Some(app) = slot.borrow_mut().as_mut() {
+            app.dispatch(TimerSetMinutes(1));
+            app.dispatch(TimerToggle);
+        }
+    });
+    let bg_armed = super::APP.with(|slot| {
+        let g = slot.borrow();
+        g.as_ref()
+            .is_some_and(|app| app.native_timer.is_armed() && app.scheduler.pending_count() >= 1)
+    });
+    if !bg_armed {
+        return Err("background study timer failed to arm native Win32 timer".into());
+    }
+    super::APP.with(|slot| {
+        if let Some(app) = slot.borrow_mut().as_mut() {
+            app.dispatch(TimerReset);
+        }
+    });
+    wait_until_settled(2_000)?;
+
+    let m_final = metrics::snapshot();
+    println!(
+        "idle_timer_test=PASS observe_secs={observe_secs} idle_deliveries={idle_deliveries} idle_empty={idle_empty} idle_renders={idle_renders} idle_presents={idle_presents} total_arms={} total_cancels={} total_deliveries={} total_empty={}",
+        m_final.native_timer_arms,
+        m_final.native_timer_cancels,
+        m_final.native_timer_deliveries,
+        m_final.empty_timer_deliveries,
+    );
     Ok(())
 }

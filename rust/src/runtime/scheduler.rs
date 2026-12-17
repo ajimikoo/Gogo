@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::runtime::metrics;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TaskPriority {
     Visual,
@@ -11,6 +13,70 @@ pub struct ScheduledTask<K> {
     pub key: K,
     pub deadline_ms: u64,
     pub priority: TaskPriority,
+}
+
+/// Desired transition for a Win32 periodic `SetTimer` backing `DeadlineScheduler`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeTimerAction {
+    Noop,
+    Arm(u64),
+    Disarm,
+}
+
+/// Tracks whether the OS periodic timer is genuinely armed vs. disarmed.
+///
+/// Win32 `SetTimer` is periodic: receiving `WM_TIMER` does NOT disarm it.
+/// Keeping armed state explicit prevents the R01 bug where clearing a deadline
+/// to `0` caused `next == 0` to skip `KillTimer`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeTimerState {
+    armed_deadline_ms: Option<u64>,
+}
+
+impl NativeTimerState {
+    pub const fn new() -> Self {
+        Self {
+            armed_deadline_ms: None,
+        }
+    }
+
+    #[inline]
+    pub fn is_armed(&self) -> bool {
+        self.armed_deadline_ms.is_some()
+    }
+
+    #[inline]
+    pub fn armed_deadline_ms(&self) -> Option<u64> {
+        self.armed_deadline_ms
+    }
+
+    /// Decide the OS timer operation needed to match `next_deadline`.
+    ///
+    /// Pass `fired_now = true` when called from a `WM_TIMER` handler so an
+    /// already-armed periodic timer is always re-targeted (or killed if empty).
+    pub fn plan_sync(&self, next_deadline: Option<u64>, fired_now: bool) -> NativeTimerAction {
+        match (self.armed_deadline_ms, next_deadline) {
+            (Some(current), Some(target)) if !fired_now && current == target => {
+                NativeTimerAction::Noop
+            }
+            (_, Some(target)) => NativeTimerAction::Arm(target),
+            (Some(_), None) => NativeTimerAction::Disarm,
+            (None, None) => NativeTimerAction::Noop,
+        }
+    }
+
+    pub fn on_arm_succeeded(&mut self, deadline_ms: u64) {
+        self.armed_deadline_ms = Some(deadline_ms);
+    }
+
+    pub fn on_arm_failed(&mut self) {
+        // Keep `armed_deadline_ms` as-is: if a timer was previously armed it may
+        // still fire; if it was None it remains None rather than falsely armed.
+    }
+
+    pub fn on_disarmed(&mut self) {
+        self.armed_deadline_ms = None;
+    }
 }
 
 /// Coalesces work by key and exposes a single earliest monotonic deadline.
@@ -42,7 +108,25 @@ impl<K: Copy + Ord> DeadlineScheduler<K> {
     }
 
     pub fn cancel(&mut self, key: K) -> bool {
-        self.tasks.remove(&key).is_some()
+        if self.tasks.remove(&key).is_some() {
+            metrics::record_scheduler_task_cancelled();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_matching<F>(&mut self, mut predicate: F) -> usize
+    where
+        F: FnMut(&K) -> bool,
+    {
+        let before = self.tasks.len();
+        self.tasks.retain(|key, _| !predicate(key));
+        let removed = before.saturating_sub(self.tasks.len());
+        for _ in 0..removed {
+            metrics::record_scheduler_task_cancelled();
+        }
+        removed
     }
 
     pub fn deadline_ms(&self, key: K) -> Option<u64> {
@@ -110,5 +194,44 @@ mod tests {
             assert_eq!(ready.len(), widget_count);
             assert_eq!(scheduler.pending_count(), 0);
         }
+    }
+
+    #[test]
+    fn native_timer_state_always_disarms_when_scheduler_empties_after_fire() {
+        let mut timer = NativeTimerState::new();
+        assert!(!timer.is_armed());
+        assert_eq!(timer.plan_sync(None, false), NativeTimerAction::Noop);
+
+        // Arm for deadline 1000.
+        assert_eq!(timer.plan_sync(Some(1_000), false), NativeTimerAction::Arm(1_000));
+        timer.on_arm_succeeded(1_000);
+        assert!(timer.is_armed());
+
+        // Duplicate arm for same deadline is a Noop.
+        assert_eq!(timer.plan_sync(Some(1_000), false), NativeTimerAction::Noop);
+
+        // When WM_TIMER fires and scheduler becomes empty, MUST Disarm (never Noop!).
+        assert_eq!(timer.plan_sync(None, true), NativeTimerAction::Disarm);
+        timer.on_disarmed();
+        assert!(!timer.is_armed());
+
+        // Stale WM_TIMER arriving after disarm with empty scheduler is a safe Noop.
+        assert_eq!(timer.plan_sync(None, true), NativeTimerAction::Noop);
+    }
+
+    #[test]
+    fn native_timer_state_rearms_after_stale_early_delivery_and_handles_settimer_failure() {
+        let mut timer = NativeTimerState::new();
+        assert_eq!(timer.plan_sync(Some(5_000), false), NativeTimerAction::Arm(5_000));
+        timer.on_arm_failed();
+        assert!(!timer.is_armed(), "failed SetTimer must not mark timer armed");
+
+        // Retry succeeds.
+        assert_eq!(timer.plan_sync(Some(5_000), false), NativeTimerAction::Arm(5_000));
+        timer.on_arm_succeeded(5_000);
+        assert!(timer.is_armed());
+
+        // Stale WM_TIMER fires early while deadline 5000 is still in future -> re-arms!
+        assert_eq!(timer.plan_sync(Some(5_000), true), NativeTimerAction::Arm(5_000));
     }
 }

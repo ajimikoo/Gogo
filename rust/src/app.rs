@@ -9,7 +9,11 @@ use crate::{
         device::DeviceBridge, gsmtc::GsmtcBridge, lyrics_bridge::LyricsBridge, settings_store::*,
         single_instance::*, tray::*, win_util::*,
     },
-    runtime::{metrics, registry::PRODUCTION_WIDGETS, scheduler::DeadlineScheduler},
+    runtime::{
+        metrics,
+        registry::PRODUCTION_WIDGETS,
+        scheduler::{DeadlineScheduler, NativeTimerAction, NativeTimerState},
+    },
     services::ServiceBundle,
     shell::geometry::{
         compute_geometry_for_state_with_width, estimate_compact_width_dip,
@@ -103,7 +107,14 @@ struct App {
     summon: u32,
     collapsing: bool,
     scheduler: DeadlineScheduler<usize>,
-    native_timer_deadline: u64,
+    native_timer: NativeTimerState,
+    native_timer_enabled: bool,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.disarm_native_timer();
+    }
 }
 
 pub fn run() -> Result<(), String> {
@@ -113,6 +124,7 @@ pub fn run() -> Result<(), String> {
     let click_test = args.iter().any(|a| a == "--click-test");
     let mut snapshot_dir: Option<std::path::PathBuf> = None;
     let mut perf_audit: Option<std::path::PathBuf> = None;
+    let mut idle_timer_test_secs: Option<u64> = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].to_str() {
@@ -124,11 +136,24 @@ pub fn run() -> Result<(), String> {
                 idx += 1;
                 perf_audit = args.get(idx).map(std::path::PathBuf::from);
             }
+            Some("--idle-timer-test") => {
+                let secs = args
+                    .get(idx + 1)
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u64>().ok());
+                if let Some(s) = secs {
+                    idx += 1;
+                    idle_timer_test_secs = Some(s);
+                } else {
+                    idle_timer_test_secs = Some(30);
+                }
+            }
             _ => {}
         }
         idx += 1;
     }
-    let headless = click_test || snapshot_dir.is_some() || perf_audit.is_some();
+    let headless =
+        click_test || snapshot_dir.is_some() || perf_audit.is_some() || idle_timer_test_secs.is_some();
     let _guard = if !headless {
         let Some(lock) = SingleInstance::acquire() else {
             return Ok(());
@@ -176,7 +201,7 @@ pub fn run() -> Result<(), String> {
             _ => {}
         }
     }
-    s.config.reduced_motion |= headless;
+    s.config.reduced_motion |= click_test || snapshot_dir.is_some() || perf_audit.is_some();
     (s.clock_hour, s.clock_minute, s.clock_text) = current_clock();
     let monitor = resolve_monitor(&s.config.monitor_device);
     let overlay = OverlayHost::new()?;
@@ -207,7 +232,8 @@ pub fn run() -> Result<(), String> {
         summon: registered_summon_message(),
         collapsing: false,
         scheduler: DeadlineScheduler::default(),
-        native_timer_deadline: 0,
+        native_timer: NativeTimerState::new(),
+        native_timer_enabled: !headless || idle_timer_test_secs.is_some(),
     };
     if simulate {
         app.sm.handle_event(&ToggleSimulatedMedia, now());
@@ -220,6 +246,9 @@ pub fn run() -> Result<(), String> {
         audit::run_snapshot_suite(&mut app, &dir)
     } else if let Some(out) = perf_audit {
         audit::run_perf_audit(&mut app, &out)
+    } else if let Some(secs) = idle_timer_test_secs {
+        APP.with(|a| a.replace(Some(app)));
+        audit::run_idle_timer_test(hwnd, secs)
     } else if click_test {
         APP.with(|a| a.replace(Some(app)));
         let r = input::probe(hwnd);
@@ -346,7 +375,7 @@ impl App {
         ok
     }
     fn arm(&mut self, id: usize, at: Option<u64>) {
-        if self.services.is_none() {
+        if !self.native_timer_enabled {
             return;
         }
         let changed = match at {
@@ -354,26 +383,37 @@ impl App {
             None => self.scheduler.cancel(id),
         };
         if changed {
-            self.rearm_scheduler();
+            self.rearm_scheduler(false);
         }
     }
-    fn rearm_scheduler(&mut self) {
-        let deadline = self.scheduler.next_deadline_ms();
-        let next = deadline.unwrap_or(0);
-        if self.native_timer_deadline == next {
+    fn disarm_native_timer(&mut self) {
+        if self.native_timer.is_armed() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), SCHEDULER_TIMER);
+            }
+            self.native_timer.on_disarmed();
+            metrics::record_native_timer_cancel();
+        }
+    }
+    fn rearm_scheduler(&mut self, fired_now: bool) {
+        if !self.native_timer_enabled {
             return;
         }
-        self.native_timer_deadline = next;
-        unsafe {
-            if let Some(at) = deadline {
-                SetTimer(
-                    Some(self.hwnd),
-                    SCHEDULER_TIMER,
-                    at.saturating_sub(now()).clamp(10, 0x7fffffff) as u32,
-                    None,
-                );
-            } else {
-                let _ = KillTimer(Some(self.hwnd), SCHEDULER_TIMER);
+        let deadline = self.scheduler.next_deadline_ms();
+        match self.native_timer.plan_sync(deadline, fired_now) {
+            NativeTimerAction::Noop => {}
+            NativeTimerAction::Arm(at) => {
+                let delay_ms = at.saturating_sub(now()).clamp(10, 0x7fff_ffff) as u32;
+                let ok = unsafe { SetTimer(Some(self.hwnd), SCHEDULER_TIMER, delay_ms, None) != 0 };
+                if ok {
+                    self.native_timer.on_arm_succeeded(at);
+                    metrics::record_native_timer_arm();
+                } else {
+                    self.native_timer.on_arm_failed();
+                }
+            }
+            NativeTimerAction::Disarm => {
+                self.disarm_native_timer();
             }
         }
     }

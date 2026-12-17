@@ -170,15 +170,17 @@ impl App {
         if id != SCHEDULER_TIMER {
             return;
         }
+        metrics::record_native_timer_delivery();
         let t = now();
         let due = self.scheduler.take_due(t);
-        self.native_timer_deadline = 0;
         if due.is_empty() {
-            self.rearm_scheduler();
+            metrics::record_empty_timer_delivery();
+            self.rearm_scheduler(true);
             return;
         }
         metrics::record_scheduler_wakeup();
         for task in due {
+            metrics::record_scheduler_task_executed();
             let task_id = task.key;
             match task_id {
                 FRAME | GUARD => {
@@ -204,7 +206,7 @@ impl App {
             }
         }
         self.schedule();
-        self.rearm_scheduler();
+        self.rearm_scheduler(true);
     }
     fn system_update(&mut self) {
         self.dispatch(clock());
