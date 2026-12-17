@@ -20,9 +20,11 @@ use windows::{
 mod animation;
 pub(crate) mod capture;
 mod paint;
+mod profile;
 mod recovery;
 mod shell_geom;
 use paint::{Layer, TextAlign, TextFormatKey};
+use profile::Op;
 use recovery::RecoveryController;
 use shell_geom::ShellContourPx;
 use windows_numerics::{Vector2, Vector3};
@@ -465,8 +467,11 @@ impl Host {
             .last_shell_contour
             .is_none_or(|prev| !prev.approx_eq(contour));
         if shell_changed {
+            let t_shell = profile::start();
             self.paint_shell_contour(contour)?;
+            profile::finish(Op::ShellPaint, t_shell);
             // Clip content container to the live visual body so sprites never bleed into the AA margin.
+            let t_clip = profile::start();
             let (cw, ch) = (self.canvas_px.0 as f32, self.canvas_px.1 as f32);
             self.content_clip.SetLeftInset(contour.x.max(0.0))?;
             self.content_clip
@@ -474,6 +479,7 @@ impl Host {
             self.content_clip.SetTopInset(0.0)?;
             self.content_clip
                 .SetBottomInset((ch - (contour.y + contour.h)).max(0.0))?;
+            profile::finish(Op::ContentClip, t_clip);
             // Commit cached contour transactionally only after paint + all clip insets succeed.
             self.last_shell_contour = Some(contour);
             changed = true;
@@ -482,7 +488,9 @@ impl Host {
         // 2. Update cross-process Win32 input routing region only when quantized integer contour changes.
         let region_changed = self.region != Some(key);
         if region_changed {
+            let t_reg = profile::start();
             shell_geom::apply_input_region(self.hwnd(), &mut self.region_points, key)?;
+            profile::finish(Op::RegionApply, t_reg);
             changed = true;
             let y = key[1];
             if !self.animating {
@@ -505,8 +513,12 @@ impl Host {
             if self.mode != Some(mode) {
                 self.mode = Some(mode);
             }
+            let t_clone = profile::start();
             let u_clone = self.state.as_ref().unwrap().clone();
+            profile::finish(Op::UiStateClone, t_clone);
+            let t_sync = profile::start();
             changed |= self.sync_layers(u_clone)?;
+            profile::finish(Op::LayerSyncTotal, t_sync);
             self.mode_just_changed = false;
         }
 
@@ -602,6 +614,7 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        profile::flush_report();
         let _ = self.target.Close();
         let _ = self.c.Close();
         // `_queue: DispatcherGuard` shuts down the queue automatically after `target` & `c` close,

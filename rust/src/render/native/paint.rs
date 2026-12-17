@@ -1283,7 +1283,9 @@ impl Scene {
 impl Host {
     pub(super) fn sync_layers(&mut self, u: UiState) -> Result<bool> {
         let mut changed = false;
+        let t_scene = profile::start();
         let scene = Scene::build(&u);
+        profile::finish(Op::SceneBuild, t_scene);
         let origin = (u.canvas_w - u.layout.target_body_w) * 0.5;
         let animate_transitions = !u.reduced_motion && !self.layers.is_empty();
         let mode_changed = self.mode_just_changed;
@@ -1371,6 +1373,7 @@ impl Host {
                     crate::runtime::metrics::record_artwork_cache_hit();
                     layer.sprite.SetBrush(brush)?;
                 } else {
+                    let t_surf = profile::start();
                     let surface = self.device.graphics.CreateDrawingSurface(
                         windows::Foundation::Size {
                             Width: desired_surface_size.0 as f32,
@@ -1379,6 +1382,8 @@ impl Host {
                         DirectXPixelFormat::B8G8R8A8UIntNormalized,
                         DirectXAlphaMode::Premultiplied,
                     )?;
+                    profile::finish(Op::SurfaceCreate, t_surf);
+                    let t_draw = profile::start();
                     let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
                     let mut p = POINT::default();
                     // SAFETY: one outstanding draw per device, always ended even on paint errors.
@@ -1399,6 +1404,7 @@ impl Host {
                     result?;
                     let brush = self.c.CreateSurfaceBrushWithSurface(&surface)?;
                     layer.sprite.SetBrush(&brush)?;
+                    profile::finish(Op::LayerDraw, t_draw);
                     if let Some(key) = image_key {
                         if self.covers.len() >= 4 {
                             self.covers.remove(0);
@@ -1423,7 +1429,9 @@ impl Host {
                 if animate_transitions && mode_changed && !item.id.is_shared_motion() {
                     // Newly entering secondary layer reveals cleanly without fading shared content.
                     let slide_y = 4.0 * self.dpi;
+                    let t_anim = profile::start();
                     animation::animate_reveal_in(&self.c, &layer.sprite, target_pos, slide_y, 160)?;
+                    profile::finish(Op::AnimCreate, t_anim);
                     layer.pos_track = Some(animation::Track3 {
                         from: Vector3 {
                             y: target_pos.y + slide_y,
@@ -1456,6 +1464,7 @@ impl Host {
                         .map(|tr| tr.current(anim_now))
                         .unwrap_or(prev_target_pos);
                     if animate_transitions && item.id.is_shared_motion() {
+                        let t_anim = profile::start();
                         animation::animate_offset(
                             &self.c,
                             &layer.sprite,
@@ -1463,6 +1472,7 @@ impl Host {
                             target_pos,
                             220,
                         )?;
+                        profile::finish(Op::AnimCreate, t_anim);
                         layer.pos_track = Some(animation::Track3 {
                             from: cur_pos,
                             to: target_pos,
