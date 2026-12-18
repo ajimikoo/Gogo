@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   actionlint:
-    name: Validate Workflows (actionlint)
+    name: Validate Workflows & Release Scripts
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -33,37 +33,69 @@ jobs:
           node --test .github/scripts/pr-version.test.mjs
 
   windows-x64:
-    name: Build, Test & Verify Package (Windows x64)
+    name: Build, Lint, Test & Package (Rust Native Windows x64)
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build, run C++20 tests & verify portable bundle (MSVC x64)
+      - name: Verify Rust toolchain & version sync
         shell: pwsh
         run: |
-          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release -Package
+          rustc --version
+          cargo --version
+          pwsh -File .\tools\release.ps1 -Action version
+
+      - name: Check formatting (rustfmt)
+        shell: pwsh
+        run: cargo fmt --all -- --check
+
+      - name: Type-check & lint (clippy -D warnings)
+        shell: pwsh
+        run: |
+          cargo check --locked
+          cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run unit & integration tests (non-hardware-gated)
+        shell: pwsh
+        run: cargo test --locked -- --skip removed_renderer_flag_is_rejected --skip compositor_overlay_clicks_drive_widgets --skip compositor_proof_proves_zero_per_frame_shell_rasterization --skip native_overlay_disarms_idle_win32_timer
+
+      - name: Build Release binary & verify portable package
+        shell: pwsh
+        run: |
+          pwsh -File .\build.ps1 -Config Release -SkipTests -Package
+          pwsh -File .\tools\release.ps1 -Action package-portable -ExePath .\build\GogoIsland.exe -OutDir .\dist
+          pwsh -File .\tools\release.ps1 -Action validate-release -DistDir .\dist
+
+      - name: Verify --renderer removal gate
+        shell: pwsh
+        run: |
+          & .\build\GogoIsland.exe --renderer compositor --click-test
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error "Expected legacy --renderer flag to be rejected."
+            exit 1
+          }
 
       - name: Upload GogoIsland.exe
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: dist/GogoIsland.exe
-          archive: false
+          name: GogoIsland.exe
+          path: build/GogoIsland.exe
           retention-days: 7
           if-no-files-found: error
 
-      - name: Upload GogoIsland-v*-windows-x64-portable.zip
+      - name: Upload GogoIsland.zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: dist/GogoIsland-v*-windows-x64-portable.zip
-          archive: false
+          name: GogoIsland.zip
+          path: build/GogoIsland.zip
           retention-days: 7
           if-no-files-found: error
 
       - name: Upload SHA256SUMS.txt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: SHA256SUMS.txt
           path: dist/SHA256SUMS.txt
-          archive: false
           retention-days: 7
           if-no-files-found: error

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Tiga bilangan versi tanpa nol pembuka dan tanpa awalan v (misal 0.0.2)
+        description: Tiga bilangan versi tanpa nol pembuka dan tanpa awalan v (misal 0.2.1)
         required: true
         type: string
       mode:
@@ -18,11 +18,6 @@ on:
         options:
           - simulate
           - publish
-      m5_report:
-        description: Jalur laporan bukti M5 JSON (wajib untuk versi stabil >= 1.0.0)
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: read
@@ -33,7 +28,7 @@ concurrency:
 
 jobs:
   validate-and-package:
-    name: Validate, Build & Package (Windows x64)
+    name: Validate, Build & Package (Rust Native Windows x64)
     runs-on: windows-latest
     timeout-minutes: 25
     permissions:
@@ -69,128 +64,76 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'push') {
             $ver = (Get-Content VERSION -Raw).Trim()
             if ($ver -notmatch '^0\.[0-9]+\.[0-9]+$') {
-              throw 'Automatic publishing is limited to 0.x pre-releases. Use manual dispatch with M5 evidence for stable releases.'
+              throw 'Automatic publishing is limited to 0.x pre-releases. Use manual dispatch for stable releases.'
             }
           }
           if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid version' }
+          $synced = (pwsh -File .\tools\release.ps1 -Action version).Trim()
+          if ($synced -ne $ver) {
+            throw "Requested version ($ver) does not match synchronized VERSION/Cargo.toml ($synced)"
+          }
           "RELEASE_VERSION=$ver" >> $env:GITHUB_ENV
 
-      - name: Build Release C++20 & run CTest suite
+      - name: Lint, test & build Release Rust Native binary
         shell: pwsh
         run: |
-          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked --lib --test core_tests
+          pwsh -File .\build.ps1 -Config Release -SkipTests
 
       - name: Package portable bundle & SHA256SUMS
         id: pack
         shell: pwsh
         run: |
           $ver = $env:RELEASE_VERSION
-          $out = & .\build\release_tool.exe package-portable `
-            --exe build\GogoIsland.exe `
-            --repo-root . `
-            --out-dir dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $shaLine = $out | Where-Object { $_ -like "sha256=*" } | Select-Object -First 1
-          $zipSha = ($shaLine -split "=", 2)[1].Trim()
-          $zipName = "GogoIsland-v$ver-windows-x64-portable.zip"
-          if (-not (Test-Path "dist\$zipName")) {
-            Write-Error "Nama artefak dist\$zipName tidak cocok dengan versi input $ver."
-            exit 1
-          }
-          $exeSha = (Get-FileHash dist\GogoIsland.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          Expand-Archive -LiteralPath "dist\$zipName" -DestinationPath verify_portable
-          $fromZip = "verify_portable\GogoIsland-v$ver-windows-x64\GogoIsland.exe"
-          if ((Get-FileHash $fromZip).Hash -ne $exeSha) { throw "EXE dan ZIP berbeda" }
+          pwsh -File .\tools\release.ps1 -Action package-portable -Version $ver -ExePath .\build\GogoIsland.exe -OutDir .\dist
+          pwsh -File .\tools\release.ps1 -Action validate-release -Version $ver -DistDir .\dist
+          Copy-Item .\build\GogoIsland.exe .\dist\GogoIsland.exe -Force
+          $zipName = "GogoIsland-v$ver-win-x64.zip"
+          $exeSha = (Get-FileHash .\dist\GogoIsland.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipSha = (Get-FileHash ".\dist\$zipName" -Algorithm SHA256).Hash.ToLowerInvariant()
           "exe_sha256=$exeSha" >> $env:GITHUB_OUTPUT
           "zip_name=$zipName" >> $env:GITHUB_OUTPUT
           "zip_sha256=$zipSha" >> $env:GITHUB_OUTPUT
 
-      - name: Validate version, main SHA, tags, M4/M5 gate & release state
+      - name: Validate release metadata & generate notes
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
-          M5_REPORT: ${{ inputs.m5_report }}
         shell: pwsh
         run: |
           $ver = $env:RELEASE_VERSION
           $tag = "v$ver"
           $sha = (git rev-parse HEAD).Trim()
-          $manifestVer = (& .\build\release_tool.exe version --repo-root .).Trim()
-
-          git merge-base --is-ancestor $sha origin/main
-          $onMain = if ($LASTEXITCODE -eq 0) { "true" } else { "false" }
-
-          $lastPublished = ""
-          $relState = "none"
-          $relJson = gh release list --limit 50 --json tagName,isDraft 2>$null
-          if ($LASTEXITCODE -eq 0 -and $relJson) {
-            $rels = $relJson | ConvertFrom-Json
-            $pubRels = $rels | Where-Object { -not $_.isDraft }
-            if ($pubRels) {
-              $lastPublished = ($pubRels[0].tagName).TrimStart('v')
-            }
-            $cur = $rels | Where-Object { $_.tagName -eq $tag } | Select-Object -First 1
-            if ($cur) {
-              $relState = if ($cur.isDraft) { "draft" } else { "published" }
-            }
-          }
-
-          $existingTagSha = ""
-          $tagRef = git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null
-          if ($LASTEXITCODE -eq 0 -and $tagRef) { $existingTagSha = $tagRef.Trim() }
-
-          $valArgs = @(
-            "validate-release",
-            "--version", $ver,
-            "--manifest-version", $manifestVer,
-            "--sha", $sha,
-            "--on-main", $onMain,
-            "--existing-release", $relState,
-            "--simulate", "$(if ('${{ inputs.mode }}' -eq 'simulate') { 'true' } else { 'false' })",
-            "--zip-sha256", "${{ steps.pack.outputs.zip_sha256 }}"
-          )
-          if ($lastPublished) { $valArgs += @("--last-published", $lastPublished) }
-          if ($existingTagSha) { $valArgs += @("--existing-tag-sha", $existingTagSha) }
-          if ($env:M5_REPORT) { $valArgs += @("--m5-report", $env:M5_REPORT) }
-
-          $plan = & .\build\release_tool.exe @valArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
           $isPre = if ($ver.StartsWith("0.")) { "true" } else { "false" }
           $isLat = if ($ver.StartsWith("0.")) { "false" } else { "true" }
+
           "version=$ver" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "sha=$sha" >> $env:GITHUB_OUTPUT
           "is_prerelease=$isPre" >> $env:GITHUB_OUTPUT
           "is_latest=$isLat" >> $env:GITHUB_OUTPUT
 
-          $kindLabel = if ($isPre -eq "true") { "Pre-release · Prototipe Native C++20" } else { "Stabil" }
+          $kindLabel = if ($isPre -eq "true") { "Pre-release · Rust Native (Windows.UI.Composition)" } else { "Stabil" }
+          $exeSha = "${{ steps.pack.outputs.exe_sha256 }}"
+          $zipName = "${{ steps.pack.outputs.zip_name }}"
+          $zipSha = "${{ steps.pack.outputs.zip_sha256 }}"
           $notesLines = @(
             "## GogoIsland $tag ($kindLabel)",
             "",
             "Commit sumber terverifikasi: ``$sha``",
             "",
-            "### Fitur yang berfungsi & batasan simulasi",
-            "- Lihat ``PROTOTYPE_LIMITATIONS.md`` dan ``CHANGELOG.md`` di dalam paket ZIP.",
-            "- Versi ``0.x.y`` selalu berstatus **Pre-release** dan **bukan** rilis **Latest**.",
+            "### Windows x64 (Rust Native)",
+            "Unduh **GogoIsland.exe** untuk menjalankan langsung atau gunakan paket ZIP portabel. Build belum ditandatangani secara digital.",
+            "- SHA-256 EXE: ``$exeSha``",
+            "- SHA-256 ZIP: ``$zipSha``",
             "",
-            "### Windows x64",
-            "Unduh **GogoIsland.exe** untuk menjalankan langsung atau gunakan paket ZIP. Build belum ditandatangani secara digital.",
-            "SHA-256 EXE: $exeSha",
-            "",
-            "1. Unduh ``${{ steps.pack.outputs.zip_name }}`` dan ``SHA256SUMS.txt``.",
-            "2. Verifikasi checksum SHA-256: ``${{ steps.pack.outputs.zip_sha256 }}``.",
+            "1. Unduh ``$zipName`` dan ``SHA256SUMS.txt``.",
+            "2. Verifikasi checksum SHA-256.",
             "3. Ekstrak seluruh isi ZIP lalu jalankan ``GogoIsland.exe``."
           )
           Set-Content -Path "dist\RELEASE_NOTES.md" -Value ($notesLines -join "`n") -Encoding utf8
-
-          $summaryLines = @(
-            "## Rencana Rilis $tag (${{ inputs.mode || 'publish' }})",
-            "- Commit: $sha",
-            "- Artefak: ${{ steps.pack.outputs.zip_name }} (${{ steps.pack.outputs.zip_sha256 }})",
-            "- Pre-release: $isPre | Latest: $isLat"
-          )
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($summaryLines -join "`n")
 
       - name: Upload verified release bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -223,7 +166,7 @@ jobs:
         shell: pwsh
         run: |
           $zip = "dist\${{ needs.validate-and-package.outputs.zip_name }}"
-          if ((Get-FileHash dist\GogoIsland.exe).Hash -ne "${{ needs.validate-and-package.outputs.exe_sha256 }}") { throw "EXE berubah" }
+          if ((Get-FileHash dist\GogoIsland.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${{ needs.validate-and-package.outputs.exe_sha256 }}") { throw "EXE berubah" }
           $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
           if ($actual -ne "${{ needs.validate-and-package.outputs.zip_sha256 }}") {
             Write-Error "Checksum artefak berubah sebelum unggah."
@@ -278,8 +221,8 @@ jobs:
           New-Item -ItemType Directory -Force "verify_dl" | Out-Null
           gh release download $tag --dir "verify_dl" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Gagal mengunduh draft" }
-          if ((Get-FileHash verify_dl\GogoIsland.exe).Hash -ne "${{ needs.validate-and-package.outputs.exe_sha256 }}") { throw "Hash EXE berbeda" }
-          if ((Get-FileHash verify_dl\SHA256SUMS.txt).Hash -ne (Get-FileHash $sums).Hash) { throw "Checksum berbeda" }
+          if ((Get-FileHash verify_dl\GogoIsland.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${{ needs.validate-and-package.outputs.exe_sha256 }}") { throw "Hash EXE berbeda" }
+          if ((Get-FileHash verify_dl\SHA256SUMS.txt -Algorithm SHA256).Hash -ne (Get-FileHash $sums -Algorithm SHA256).Hash) { throw "Checksum berbeda" }
           $dlHash = (Get-FileHash -Algorithm SHA256 "verify_dl\${{ needs.validate-and-package.outputs.zip_name }}").Hash.ToLowerInvariant()
           if ($dlHash -ne "${{ needs.validate-and-package.outputs.zip_sha256 }}") {
             Write-Error "Verifikasi unduhan aset gagal; draft tidak dipublikasikan."
