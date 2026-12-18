@@ -534,6 +534,7 @@ impl App {
             self.overlay.show_overlay();
         }
         let next_frame = if compositor_driven {
+            self.frame_clock.suspend();
             None
         } else {
             self.frame_clock.on_frame_rendered(t, moving)
