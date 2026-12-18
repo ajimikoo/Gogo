@@ -23,7 +23,7 @@ GogoIsland is a lightweight, native Windows Dynamic Island desktop application t
 
 ## 2. Historical Evaluation Results (Preserved Honestly)
 
-Sprint R04.3B completed the final comparative audit (`docs/archive/rust-rewrite/SPRINT_R04_3B_REPORT.md`, `FINAL_RENDERER_EVALUATION.md`, `FINAL_RESOURCE_COMPARISON.md`, `RENDERER_DECISION_MATRIX.md`). Native Compositor did **not** win every quantitative category; those trade-offs are recorded faithfully below:
+Sprint R04.3B completed the final comparative audit (preserved in Git history at commit `1cb9858`: `SPRINT_R04_3B_REPORT.md`, `FINAL_RENDERER_EVALUATION.md`, `FINAL_RESOURCE_COMPARISON.md`, `RENDERER_DECISION_MATRIX.md`). Native Compositor did **not** win every quantitative category; those trade-offs are recorded faithfully below:
 
 | Category | Rust Slint (R04.3B) | Rust Native Compositor (R04.3B) | Summary |
 | --- | ---: | ---: | --- |

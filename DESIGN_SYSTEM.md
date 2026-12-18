@@ -20,7 +20,7 @@ Notch menempel pada bagian atas area kerja. Bahu cekung dan sudut bawah mengikut
 
 Gunakan spasi 4, 8, 12, 16 dan 20 DIP. Ukuran kecil, standar dan besar memakai 90%, 100%, 115%. Jaga margin layar 12 DIP. Jika ruang sempit, hilangkan gelombang dekoratif dahulu lalu potong judul dengan elipsis. Pertahankan target tombol dan pembesaran teks. Jangan mengorbankan area klik agar mirip gambar.
 
-[Notch](references/laguna/notch.png) · [Capsule](references/laguna/capsule.png) · [Panel musik](references/laguna/music.png). Panel musik memakai sampul 48 DIP, judul dan artis, lalu baris waktu dan kontrol transport. Gelombang dekoratif diam saat tidak berinteraksi. Tidak ada pengambilan audio untuk visualisasi.
+Panel musik memakai sampul 48 DIP, judul dan artis, lalu baris waktu dan kontrol transport. Gelombang dekoratif diam saat tidak berinteraksi. Tidak ada pengambilan audio untuk visualisasi.
 
 ## 2. Warna dan teks
 
