@@ -2355,3 +2355,162 @@ fn frame_clock_coalesces_skips_backlog_cancels_stale_and_suspends_on_idle() {
         assert!(!clock.is_active());
     }
 }
+
+// ---------------------------------------------------------------------------
+// Sprint R05 — Hover Collapse & Compositor Frame-Clock Regression Suite
+// ---------------------------------------------------------------------------
+
+#[test]
+fn hover_leave_timer_driven_collapse_and_frame_clock_suspend_regression() {
+    use gogoisland::runtime::frame_clock::FrameClock;
+    use gogoisland::runtime::frame_timing::DisplayTimingInfo;
+    let mut sm = StateMachine::default();
+    let mut clock = FrameClock::new(DisplayTimingInfo::default());
+
+    // 1. Hover enter opens panel immediately.
+    let fx = sm.handle_event(&AppEvent::PointerHoverChanged(true), 1_000);
+    assert!(fx.visual_changed);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+    assert!(sm.state().panel_open);
+
+    // Simulate compositor mode suspending frame_clock after submitting animation
+    // (commit 7437d57 regression guard: suspend() MUST reset render_pending so
+    // timer-driven collapse is never silently dropped).
+    assert!(clock.request_render());
+    clock.suspend();
+    assert!(!clock.is_active());
+    assert!(
+        clock.request_render(),
+        "frame_clock.suspend() must reset render_pending so timer-driven hover collapse renders"
+    );
+    clock.suspend();
+
+    // 2. Hover leave schedules closing deadline rather than closing immediately.
+    let _ = sm.handle_event(&AppEvent::PointerHoverChanged(false), 1_200);
+    assert!(sm.state().panel_open);
+    let close_deadline = sm
+        .next_deadline_ms()
+        .expect("hover leave must arm closing deadline");
+    assert!(close_deadline > 1_200);
+
+    // 3. Before deadline: still expanded.
+    let fx_early = sm.tick(close_deadline - 1);
+    assert!(!fx_early.visual_changed);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+
+    // 4. At deadline: timer-driven collapse fires and clock accepts the render.
+    let fx_due = sm.tick(close_deadline);
+    assert!(fx_due.visual_changed);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+    assert!(clock.request_render());
+}
+
+#[test]
+fn hover_immediate_reentry_rapid_reversals_and_leave_during_expansion() {
+    let mut sm = StateMachine::default();
+    let wa = wa();
+    let mut motion = ShellMotionModel::default();
+    let g_idle = compute_geometry_for_state(sm.state(), wa, 1.0);
+    motion.snap_to(&g_idle.metrics, OverlayShape::Notch, true, 1_000);
+
+    // Enter -> start expansion.
+    let _ = sm.handle_event(&AppEvent::PointerHoverChanged(true), 1_000);
+    let g_exp = compute_geometry_for_state(sm.state(), wa, 1.0);
+    motion.retarget(
+        &g_exp.metrics,
+        OverlayShape::Notch,
+        true,
+        true,
+        false,
+        false,
+        false,
+        1_000,
+    );
+
+    // Leave mid-expansion (t = 1_040ms).
+    let _ = sm.handle_event(&AppEvent::PointerHoverChanged(false), 1_040);
+    let deadline1 = sm.next_deadline_ms().expect("leave deadline armed");
+    assert!(sm.state().panel_open);
+
+    // Immediate re-entry before deadline cancels collapse.
+    let _ = sm.handle_event(&AppEvent::PointerHoverChanged(true), deadline1 - 10);
+    assert!(sm.state().panel_open);
+    let _ = sm.tick(deadline1 + 50);
+    assert!(sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+
+    // Rapid reversals: leave -> enter -> leave -> tick past final deadline -> must collapse cleanly.
+    let mut t = deadline1 + 60;
+    for _ in 0..3 {
+        let _ = sm.handle_event(&AppEvent::PointerHoverChanged(false), t);
+        t += 20;
+        let _ = sm.handle_event(&AppEvent::PointerHoverChanged(true), t);
+        t += 20;
+    }
+    assert!(sm.state().panel_open);
+    let _ = sm.handle_event(&AppEvent::PointerHoverChanged(false), t);
+    let final_deadline = sm.next_deadline_ms().expect("final leave deadline armed");
+    let fx = sm.tick(final_deadline);
+    assert!(fx.visual_changed);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+}
+
+#[test]
+fn hover_leave_during_artwork_change_and_after_music_session_removal() {
+    let mut sm = StateMachine::default();
+    let track_a = real_track("spotify", "Track A", "Artist A");
+    let _ = sm.handle_event(
+        &AppEvent::RealMediaUpdated {
+            media: Some(track_a),
+            sessions: vec![session("spotify", true)],
+        },
+        100,
+    );
+    assert_eq!(sm.state().visual_state, VisualState::CompactMusic);
+
+    // Hover enter -> Expanded.
+    let _ = sm.handle_event(&AppEvent::PointerHoverChanged(true), 200);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+
+    // Hover leave starts grace timer; artwork/track changes mid-leave.
+    let _ = sm.handle_event(&AppEvent::PointerHoverChanged(false), 300);
+    let leave_deadline = sm.next_deadline_ms().expect("leave deadline");
+
+    let mut track_b = real_track("spotify", "Track B", "Artist B");
+    track_b.cover_hash = 0xDEAD_BEEF_1234_5678;
+    let fx_track = sm.handle_event(
+        &AppEvent::RealMediaUpdated {
+            media: Some(track_b),
+            sessions: vec![session("spotify", true)],
+        },
+        320,
+    );
+    assert!(fx_track.track_changed);
+    assert!(sm.state().panel_open);
+
+    // Grace timer still fires and collapses cleanly to CompactMusic.
+    let fx_collapse = sm.tick(leave_deadline);
+    assert!(fx_collapse.visual_changed);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::CompactMusic);
+
+    // Re-open, remove all music sessions while hovered, then leave -> collapses cleanly to Idle.
+    let _ = sm.handle_event(&AppEvent::PointerHoverChanged(true), leave_deadline + 50);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+    let _ = sm.handle_event(
+        &AppEvent::RealMediaUpdated {
+            media: None,
+            sessions: vec![],
+        },
+        leave_deadline + 80,
+    );
+    assert!(sm.state().media.is_none());
+    let _ = sm.handle_event(&AppEvent::PointerHoverChanged(false), leave_deadline + 100);
+    let idle_deadline = sm.next_deadline_ms().expect("idle leave deadline");
+    let fx_idle = sm.tick(idle_deadline);
+    assert!(fx_idle.visual_changed);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+}
