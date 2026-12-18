@@ -15,5 +15,5 @@ Sprint R05 completed the permanent migration of GogoIsland to a single **Rust Na
 
 - **Last C++20 production tag**: `v0.2.0` (`origin/main` head `68da5d355d1cd99585734cf6dbd87ffb07c3feae`)
 - **Pre-R05 Rust R04.3B baseline commit**: `7437d579afcc99129dfe488a77fbcd051637313a`
-- **Archived evaluation reports**: `docs/archive/rust-rewrite/`
+- **Archived evaluation reports**: preserved in Git history at commit `1cb9858` (`docs/archive/rust-rewrite/`)
 - **Local ignored audit archive**: `artifacts/archive/build-pre-r05/` (untracked, ignored by `.gitignore`)

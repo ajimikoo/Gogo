@@ -9,7 +9,8 @@
 *.res
 *.tlog
 *.lastbuildstate
-CMakeUserPresets.json
 /target/
 target/
 *.patch
+/references/
+/Microsoft/

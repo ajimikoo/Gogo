@@ -35,7 +35,6 @@ Do **not** introduce:
 - `build.ps1` — Unified build and portable ZIP packaging (`build/GogoIsland.exe`, `build/GogoIsland.zip`)
 - `tools/release.ps1` — Version sync, portable release packaging, and SHA-256 verification
 - `docs/architecture/` — Active architecture, motion, resource lifecycle, migration, and sprint reports
-- `docs/archive/rust-rewrite/` — Historical R01–R04.3B evaluation archive (read-only reference)
 
 ## 3. Mandatory Verification Commands (From Repo Root)
 
