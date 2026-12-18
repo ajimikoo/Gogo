@@ -1,5 +1,9 @@
 # Compositor Visual Parity Report (Sprint R04.2)
 
+## R04.3A correction
+
+The R04.2 AlphaMatchPct column is invalid for silhouette comparisons because the PNGs were already flattened. Its RGB deltas also include a missing offscreen body translation. Use [visual verification](COMPOSITOR_VISUAL_VERIFICATION.md) for the corrected method, live captures at two DPIs, remaining differences and inspection checklist. The older table below is retained for traceability.
+
 ## Implemented Modes (Zero Fallbacks)
 
 `rust/src/render/compositor/widgets.rs` and `components.rs` implement all Slint UI modes declaratively using shared Direct2D/DirectWrite primitives:
@@ -40,5 +44,4 @@ Source: `D:\GogoIsland\build\audit-r04-2\visual_parity_diff.csv`
 
 ## Analysis of Remaining Visual Differences
 
-- **Shell silhouette parity is exact**: `AlphaMatchPct = 100.00%` across all 13 scenarios (including concave Notch shoulders and Capsule corners).
-- **Primary source of RGB delta in dense modes**: DirectWrite grayscale text rasterization/metrics vs Slint software renderer, minor icon stroke thickness, and card fill opacity differences on `07_device`, `extra_mode_grid`, `10_stopwatch`, and `12_no_media`. No missing modes or blank fallback screens remain.
+The R04.2 method cannot separate layout errors from antialiasing. The corrected R04.3A evidence above supersedes this analysis.

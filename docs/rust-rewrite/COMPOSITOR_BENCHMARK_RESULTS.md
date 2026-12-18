@@ -1,5 +1,9 @@
 # Compositor Benchmark Results (Sprint R04.2)
 
+## R04.3A update
+
+Use [the sprint report](SPRINT_R04_3A_REPORT.md) and [latency investigation](COMPOSITOR_LATENCY_INVESTIGATION.md) for current results. Only matched mandatory events contribute latency. Whole-process CPU and elapsed time are recorded separately from per-frame application work. The previous benchmark retained optional events and did not drain Windows messages. Its CPU-labelled frame timings are application wall time. The original numbers below remain historical.
+
 - **Environment**: AMD Ryzen 5 7430U (12 logical CPUs), Windows Build `26300.10251`, `99.998 Hz` display (`10.000 ms` period via `DwmGetCompositionTimingInfo`), `100%` DPI (`1.00`).
 - **Executables**:
   - C++ Baseline: `759,808 B` (`SHA256=55957AA684277563DBA2F2000631A308E5F987C877ECBC3B09BA6AFB1B703631`)

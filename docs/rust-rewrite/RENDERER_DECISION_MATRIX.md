@@ -1,5 +1,9 @@
 # Renderer Decision Matrix (Sprint R04.2 — Provisional)
 
+## R04.3A evidence gate
+
+ADR-001 remains Proposed. The default and candidate set are unchanged. The historical scores below predate the dispatcher control, measured window captures and matched mandatory samples. Do not use those weights or the old flattened alpha comparison to settle renderer selection. Review [R04.3A open checks](SPRINT_R04_3A_REPORT.md) before scheduling independent evaluation.
+
 > **Status**: **Provisional** until Sprint R04.3. No winner is declared in R04.2. `ADR-001` remains `Proposed`. Default renderer unchanged.
 
 ## Provisional R04.2 Weights

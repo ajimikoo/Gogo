@@ -1,5 +1,9 @@
 # Compositor Optimization Summary (Sprint R04.2)
 
+## R04.3A update
+
+A non-blocking message drain alone reduced local R04.2 required P95 from 16.299 to 0.586 ms with nearly identical creation counts. The earlier animation stage bundled several operations. Attributing its entirety to factory calls was unjustified. [Latency investigation](COMPOSITOR_LATENCY_INVESTIGATION.md) separates the accelerated and pumped loops. [Animation architecture](COMPOSITOR_ANIMATION_ARCHITECTURE.md) describes the retained progress, reveal channels, pooled bindings and reusable definitions that supersede the R04.2 recommendations below.
+
 ## Implemented Optimizations
 
 1. **Pooled Retained Layer Lifecycle (`content.rs`)**: Replaced per-transition `CreateSpriteVisual` / destroy churn with a retained `HashMap<ElementId, RetainedLayer>` pool toggled via `SetIsVisible(true/false)`. Across 480 benchmark transitions: **`9,394` pool reuses** vs only **`55` layer creations**.

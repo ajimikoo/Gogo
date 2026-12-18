@@ -1,5 +1,9 @@
 # Compositor Motion & Input Validation (Sprint R04.2)
 
+## R04.3A update
+
+The proof now checks dynamic starts as well as creations for reduced motion. Its pivot values are still estimates. A separate WGC recording measures the live alpha silhouette of the owned HWND. Reversals at approximately 10%, 25%, 50%, 75% and 90% of the expansion duration all returned to 30 px at 100% DPI. This is time progress, distinct from distance along the easing curve. See [recorded trajectories](COMPOSITOR_VISUAL_VERIFICATION.md) for timing, capture limits and the normal grace-period sequence. The R04.2 figures below cannot establish velocity continuity.
+
 ## `--compositor-proof` Summary
 
 Source: `D:\GogoIsland\build\audit-r04-2\compositor_proof.out.txt` (`exit=0`, `compositor_proof=PASS`)

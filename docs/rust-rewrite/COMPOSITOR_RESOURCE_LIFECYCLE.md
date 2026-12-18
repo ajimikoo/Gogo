@@ -1,5 +1,11 @@
 # Compositor Resource Lifecycle & Stress Report (Sprint R04.2)
 
+## R04.3A update
+
+The desktop fault test injects one DXGI_ERROR_DEVICE_REMOVED at a time in the real device constructor, draw entry or upload transaction. It checks restoration of state, target width, submission, active layers, balanced drawing and cleared retry deadline for first draw, content changes, artwork, a simulated 150% DPI change and idle state. A failed rebuild also exercises the retry guard with a manually advanced deadline. The proof injects an update error during reversals and checks the target and rebuild count. These paths use production recovery. No physical driver reset was attempted. Visible recovery after an actual GPU reset and autonomous wakeup after persistent device loss remain unverified. See [Microsoft device removal guidance](https://learn.microsoft.com/en-us/windows/uwp/gaming/handling-device-lost-scenarios).
+
+The final stress CSV reports 606 paired draws, 56 pooled layers, 72 cached surfaces, four covers and 343 handles at post-settlement. Private commit reached 24.11 MiB in the sampled CSV. The log's later terminal read was 24.12 MiB, above the 16 MiB goal. The short settlement window does not establish a long-term plateau. The earlier forced rebuild and leak assertions below describe the narrower R04.2 exercise.
+
 ## Stress Scenario (`--compositor-stress`)
 
 Executed `1,000` expand/collapse cycles, `500` rapid mid-flight reversals, and `20` distinct artwork/mode/lyrics/session switches.
@@ -31,5 +37,5 @@ Source: `D:\GogoIsland\build\audit-r04-2\compositor_stress.csv`
 - **Leak check**: PASS — handles plateaued identically at `321` across cycles 500–1,000; WS stayed flat at `34.18 MiB`.
 - **Cache bounds**: PASS — `surface_cache` peaked at `72/72`, `cover_lru` peaked at `4/4`.
 - **D2D pairing**: PASS — `618` BeginDraw == `618` EndDraw (`0` leaked contexts).
-- **Device recovery**: Verified in `--compositor-proof` (`rebuilds=1`, `27/27` D2D Begin/End, clean exit).
+- **Forced rebuild**: Verified in `--compositor-proof` (`rebuilds=1`, `27/27` D2D Begin/End, clean exit).
 - **Target comparison**: Stress Peak Private Commit was **`20.85 MiB`**, exceeding the aspirational `<= 16 MiB` target by `4.85 MiB` (due to DirectComposition/D3D11 backing buffers and `72` cached surfaces).

@@ -1,5 +1,13 @@
 # GogoIsland — Compositor Input Architecture (Sprint R04.1)
 
+## R04.3A input evidence
+
+The current host uses a polygon following the concave shoulders and rounded body. Enclosure now considers corner radii, with a conservative rectangular union for mixed changes. Unit tests cover equal bounds with unequal radii, symmetric shoulder points, expansion, reversal, deferred collapse and reduced-motion settlement.
+
+In a Visual Studio developer shell, compile `rust/tests/receiver.cpp` with `cl /std:c++20 /EHsc receiver.cpp user32.lib`. Launch receiver.exe with the absolute compositor executable path on a dedicated interactive desktop. This opt-in test moves the cursor briefly. It validates the child HWND and the window under each click before SendInput, restores the cursor and requires a pause state change. The receiver is a separate native process immediately behind the island. The first click is in the transparent lower-left corner. The second targets the play control.
+
+Both 100% and 125% passed with exactly one receiver click and overlay exit 0. See delivery/receiver.log and delivery/scale125/receiver.log. These are settled, reduced-motion results. During expansion the destination region can precede the visual. During collapse a pending shrink can still cover invisible space. [WM_NCHITTEST](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest) documents the same-thread scope of HTTRANSPARENT. Cross-process click-through during motion remains unverified. The following R04.1 implementation details are historical.
+
 > **Backend**: `--renderer compositor` (`rust/src/render/compositor/mod.rs`)  
 > **Status**: Experimental proof-of-concept (Sprint R04.1).
 
@@ -34,4 +42,4 @@ From `build/audit-r04-1/compositor/compositor_proof.txt` (release binary):
 ## 3. Known Limitations
 
 - The rounded-rect boundary region approximates concave Notch shoulders slightly conservatively (~10–16 DIP at the top corners). Full pixel-exact hit testing remains handled in-process on hover/click events (`point_in_surface_contour`).
-- Because the compositor host uses `SetWindowRgn` only at state boundaries, during the ~240 ms expand animation a user clicking in the destination corner before the visual arrives hits the overlay rather than the underlying window. During collapse, click-through is immediate.
+- Because the compositor host uses `SetWindowRgn` only at state boundaries, during the ~240 ms expand animation a user clicking in the destination corner before the visual arrives hits the overlay rather than the underlying window. Collapse click-through depends on the applied region and settlement.
