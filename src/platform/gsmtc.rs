@@ -728,32 +728,21 @@ impl Worker {
             .unwrap()
             .preferred_session_id
             .clone();
-        let mut chosen: Option<(String, GlobalSystemMediaTransportControlsSession)> = None;
-        if let Some(pref) = preferred.as_deref() {
-            if let Some(entry) = entries.iter().find(|entry| entry.id == pref) {
-                chosen = Some((entry.id.clone(), entry.session.clone()));
+        let pref = preferred
+            .as_deref()
+            .and_then(|id| entries.iter().position(|e| e.id == id));
+        if preferred.is_some() && pref.is_none() {
+            let mut st = self.shared.state.lock().unwrap();
+            if st.preferred_session_id == preferred {
+                st.preferred_session_id = None;
             }
         }
-        if chosen.is_none() {
-            if let Some(pref) = preferred.as_deref() {
-                let mut st = self.shared.state.lock().unwrap();
-                if st.preferred_session_id.as_deref() == Some(pref) {
-                    st.preferred_session_id = None;
-                }
-            }
-        }
-        if chosen.is_none() {
-            if let Ok(current) = manager.GetCurrentSession() {
-                if let Some(entry) = entries.iter().find(|entry| entry.session == current) {
-                    chosen = Some((entry.id.clone(), entry.session.clone()));
-                }
-            }
-        }
-        if chosen.is_none() {
-            if let Some(entry) = entries.first() {
-                chosen = Some((entry.id.clone(), entry.session.clone()));
-            }
-        }
+        let current = manager
+            .GetCurrentSession()
+            .ok()
+            .and_then(|s| entries.iter().position(|e| e.session == s));
+        let chosen = select_session(&info_list, pref, current)
+            .map(|i| (entries[i].id.clone(), entries[i].session.clone()));
         self.session_entries = entries;
 
         let Some((chosen_id, chosen_session)) = chosen else {
@@ -1158,6 +1147,23 @@ fn controls_flags(
     }
 }
 
+fn select_session(
+    entries: &[MediaSessionInfo],
+    preferred: Option<usize>,
+    current: Option<usize>,
+) -> Option<usize> {
+    let prioritized = [preferred, current]
+        .into_iter()
+        .flatten()
+        .filter(|&i| i < entries.len());
+    prioritized
+        .clone()
+        .find(|&i| entries[i].playing)
+        .or_else(|| entries.iter().position(|s| s.playing))
+        .or_else(|| prioritized.into_iter().next())
+        .or_else(|| (!entries.is_empty()).then_some(0))
+}
+
 fn uid_in_use(entries: &[SessionEntry], candidate: &str) -> bool {
     entries.iter().any(|entry| entry.id == candidate)
 }
@@ -1256,6 +1262,32 @@ mod tests {
     use super::*;
     use crate::core::color::relative_luminance;
 
+    #[test]
+    fn youtube_playing_beats_paused_spotify() {
+        let session = |name: &str, playing| MediaSessionInfo {
+            id: name.into(),
+            app_name: name.into(),
+            title: String::new(),
+            artist: String::new(),
+            playing,
+            controllable: true,
+        };
+        let mut entries = [
+            session("Spotify", false),
+            session("YouTube", true),
+            session("Player", true),
+        ];
+        assert_eq!(select_session(&entries, Some(0), Some(0)), Some(1));
+        assert_eq!(select_session(&entries, Some(0), Some(2)), Some(2));
+        assert_eq!(select_session(&entries, Some(1), Some(2)), Some(1));
+        for entry in &mut entries {
+            entry.playing = false;
+        }
+        assert_eq!(select_session(&entries, Some(2), Some(1)), Some(2));
+        assert_eq!(select_session(&entries, None, Some(1)), Some(1));
+        assert_eq!(select_session(&entries, None, None), Some(0));
+        assert_eq!(select_session(&[], None, None), None);
+    }
     #[test]
     fn friendly_app_name_cases() {
         assert_eq!(friendly_app_name(""), "Media");

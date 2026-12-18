@@ -18,6 +18,7 @@
 
 pub mod capture;
 mod components;
+const EXPAND_DURATION_MS: u64 = 220;
 mod content;
 pub mod counters;
 mod d2d;
@@ -49,10 +50,6 @@ use windows::{
     UI::Composition::{Desktop::DesktopWindowTarget, *},
 };
 use windows_numerics::Vector2;
-
-const EXPAND_DURATION_MS: u64 = 240;
-const COLLAPSE_DURATION_MS: u64 = 200;
-const MODE_DURATION_MS: u64 = 180;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CompositorResourceCounts {
@@ -357,11 +354,10 @@ impl Host {
         if u.reduced_motion {
             return 0;
         }
-        match (self.prev_visual_state, u.visual_state) {
-            (None, _) => 0,
-            (Some(a), b) if a != b && b == visual_state::EXPANDED => EXPAND_DURATION_MS,
-            (Some(a), b) if a != b && a == visual_state::EXPANDED => COLLAPSE_DURATION_MS,
-            _ => MODE_DURATION_MS,
+        if self.prev_visual_state.is_some() {
+            shell::SETTLE_MS
+        } else {
+            0
         }
     }
 
@@ -370,7 +366,8 @@ impl Host {
             return Ok(false);
         };
         let duration_ms = self.transition_duration_ms(&u);
-        let is_notch = u.shape == 0;
+        let is_smart_peek = u.visual_state == visual_state::SMART_PEEK;
+        let is_notch = u.shape == 0 && !is_smart_peek;
         let dpi = self.dpi;
         let w_px = (u.body_w * dpi).round().max(1.0);
         let h_px = (u.body_h * dpi).round().max(1.0);
@@ -394,6 +391,30 @@ impl Host {
                 0.0
             },
         };
+        let region_target = if is_smart_peek {
+            let canvas_w_px = (u.canvas_w * dpi).round().max(1.0);
+            let trig_w = (crate::core::layout::SMART_PEEK_TRIGGER_WIDTH_DIP * dpi)
+                .round()
+                .min(canvas_w_px)
+                .max(1.0);
+            let trig_h = (crate::core::layout::SMART_PEEK_TRIGGER_HEIGHT_DIP * dpi)
+                .round()
+                .max(1.0);
+            let center_x = ((u.body_x + u.body_w * 0.5) * dpi).round();
+            let trig_x = (center_x - trig_w * 0.5).clamp(0.0, (canvas_w_px - trig_w).max(0.0));
+            ShellTarget {
+                x: trig_x,
+                y: 0.0,
+                w: trig_w,
+                h: trig_h,
+                r: 0.0,
+                s: -1.0,
+                notch: 0.0,
+                expand: 0.0,
+            }
+        } else {
+            target
+        };
 
         let result = (|| -> Result<bool> {
             #[cfg(test)]
@@ -403,15 +424,33 @@ impl Host {
                 &self.device.graphics,
                 &self.device.d2d_factory,
                 dpi,
-                u.high_contrast,
+                u.skin,
                 &self.counters,
             )?;
-            let shell_changed = self.shell.animate_to(target, duration_ms, &self.counters)?;
-
+            self.shell
+                .set_smart_peek_visual(&self.c, is_smart_peek, u.skin, duration_ms)?;
+            let critical = self.prev_visual_state == Some(visual_state::EXPANDED)
+                && u.visual_state == visual_state::EXPANDED;
+            let origin = self.shell.current_live().unwrap_or(target);
+            let shell_changed =
+                self.shell
+                    .animate_to(target, critical, duration_ms, &self.counters)?;
             let reg_t0 = Instant::now();
-            let _ = self
-                .region
-                .on_target(self.window.0, target, duration_ms, &self.counters)?;
+            if shell_changed || duration_ms == 0 || self.region.needs_initial_region() {
+                // Leave room for the elastic peak until the one-shot settle deadline.
+                if !is_smart_peek
+                    && !critical
+                    && duration_ms > 0
+                    && (target.w > origin.w || target.h > origin.h)
+                {
+                    let mut peak = ShellTarget::lerp(origin, target, 1.06);
+                    peak.r = origin.r.min(target.r);
+                    self.region
+                        .on_target(self.window.0, peak, duration_ms, &self.counters)?;
+                }
+                self.region
+                    .on_target(self.window.0, region_target, duration_ms, &self.counters)?;
+            }
             CounterBank::add(
                 &self.counters.stage_region_us,
                 reg_t0.elapsed().as_micros() as u64,
@@ -425,7 +464,15 @@ impl Host {
                 &self.device.write,
                 &u,
                 dpi,
-                duration_ms,
+                duration_ms.min(
+                    if u.visual_state == visual_state::EXPANDED
+                        && self.prev_visual_state != Some(visual_state::EXPANDED)
+                    {
+                        EXPAND_DURATION_MS
+                    } else {
+                        180
+                    },
+                ),
                 &self.counters,
             )?;
             Ok(shell_changed || content_changed)
@@ -990,6 +1037,7 @@ pub fn run_memory_checkpoint_profile(
                 charging: true,
                 brightness_supported: true,
                 brightness_pct: 65,
+                ..Default::default()
             },
             suppress_hud: true,
         },
@@ -1071,6 +1119,45 @@ mod recovery_tests {
 
     #[test]
     #[ignore = "requires interactive Windows composition and D3D hardware"]
+    fn marquee_and_pomodoro_submit_without_rebuild() {
+        let mut host = Host::new().unwrap();
+        host.set_canvas(540., 282., 1.).unwrap();
+        let mut ui = UiState {
+            visible: true,
+            has_media: true,
+            visual_state: visual_state::EXPANDED,
+            body_w: 412.,
+            body_h: 190.,
+            body_x: 64.,
+            corner_radius: 28.,
+            title: "Laguna ".repeat(20),
+            ..Default::default()
+        };
+        ui.layout.title = crate::ui::UiRect {
+            x: 76.,
+            y: 42.,
+            w: 290.,
+            h: 22.,
+        };
+        for reduced in [false, true, false] {
+            ui.reduced_motion = reduced;
+            host.apply(&ui);
+            assert!(host.render_now_timed().presented);
+            assert_eq!(host.content.marquee_active(), !reduced);
+        }
+        ui.active_tab = 1;
+        ui.timer_running = true;
+        ui.timer_remaining_ms = 900000;
+        ui.timer_minutes = 25;
+        ui.body_w = 434.;
+        ui.body_h = 184.;
+        host.apply(&ui);
+        assert!(host.render_now_timed().presented);
+        assert!(!host.content.marquee_active());
+        assert_eq!(host.stats().rebuilds, 0);
+    }
+    #[test]
+    #[ignore = "requires interactive Windows composition and D3D hardware"]
     fn recover_without_input() {
         FAILURE.set(Some("init"));
         let mut host = Host::new().unwrap();
@@ -1081,17 +1168,28 @@ mod recovery_tests {
             visual_state: visual_state::COMPACT_MUSIC,
             has_media: true,
             body_x: 144.,
-            body_w: 192.,
-            body_h: 30.,
-            corner_radius: 11.,
-            shoulder: 10.,
+            body_w: 196.,
+            body_h: 36.,
+            corner_radius: 18.,
+            shoulder: 14.,
             ..Default::default()
         };
         ui.layout.ui_scale = 1.;
         for phase in ["first", "content", "upload", "dpi", "idle"] {
             match phase {
-                "content" => ui.title = "Rebuild fixture".into(),
+                "content" => ui.playing = true,
                 "upload" => {
+                    ui.visual_state = visual_state::EXPANDED;
+                    ui.body_w = 412.;
+                    ui.body_h = 190.;
+                    ui.body_x = 34.;
+                    ui.corner_radius = 28.;
+                    ui.layout.cover = crate::ui::UiRect {
+                        x: 16.,
+                        y: 38.,
+                        w: 54.,
+                        h: 54.,
+                    };
                     ui.cover = Some(crate::ui::CoverImage {
                         w: 16,
                         h: 8,
@@ -1101,6 +1199,11 @@ mod recovery_tests {
                 }
                 "dpi" => host.set_canvas(480., 282., 1.5).unwrap(),
                 "idle" => {
+                    ui.body_w = 196.;
+                    ui.body_h = 36.;
+                    ui.body_x = 142.;
+                    ui.corner_radius = 18.;
+                    ui.playing = false;
                     ui.visual_state = visual_state::IDLE;
                     ui.has_media = false;
                     ui.cover = None;
@@ -1119,7 +1222,7 @@ mod recovery_tests {
                 host.stats().d2d_begin_draw_calls,
                 host.stats().d2d_end_draw_calls
             );
-            assert_eq!(host.submitted_shell_bounds_dip().unwrap().2, 192.);
+            assert_eq!(host.submitted_shell_bounds_dip().unwrap().2, ui.body_w);
             assert!(host.next_recovery_delay_ms().is_none());
             assert!(!host.render_now_timed().rendered);
             assert!(host.resource_counts().active_layers > 0);
@@ -1161,10 +1264,10 @@ mod recovery_tests {
             has_media: true,
             title: "Production Loop Recovery".into(),
             body_x: 144.,
-            body_w: 192.,
-            body_h: 30.,
-            corner_radius: 11.,
-            shoulder: 10.,
+            body_w: 196.,
+            body_h: 36.,
+            corner_radius: 18.,
+            shoulder: 14.,
             ..Default::default()
         };
         ui.layout.ui_scale = 1.0;
@@ -1180,7 +1283,7 @@ mod recovery_tests {
         // Inject a double fault on a new visual update: draw fails with
         // DXGI_ERROR_DEVICE_REMOVED and the immediate rebuild fails at "init",
         // leaving the new state pending until the scheduled backoff retry fires.
-        ui.title = "Recovered via Production Scheduler".into();
+        ui.playing = true;
         FAILURE.set(Some("init"));
         {
             let mut h = host.borrow_mut();
@@ -1296,7 +1399,7 @@ mod recovery_tests {
         );
         assert_eq!(h.stats().d2d_begin_draw_calls, h.stats().d2d_end_draw_calls);
         assert!(h.resource_counts().active_layers > 0);
-        assert_eq!(h.submitted_shell_bounds_dip().unwrap().2, 192.0);
+        assert_eq!(h.submitted_shell_bounds_dip().unwrap().2, 196.0);
     }
 
     #[test]

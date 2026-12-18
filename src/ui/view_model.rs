@@ -28,11 +28,10 @@ impl CoverImage {
 }
 
 /// HUD overlay descriptor.
-///
-/// `kind`: `0` = volume, `1` = mute, `2` = brightness.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HudView {
-    pub kind: i32,
+    pub kind: crate::core::model::HudKind,
+    pub flag: bool,
     pub value_pct: i32,
 }
 
@@ -89,17 +88,16 @@ pub struct UiLayout {
     pub play_btn: UiRect,
     pub next_btn: UiRect,
     pub music_vol_btn: UiRect,
+    pub connect: UiRect,
+    pub quick: [UiRect; 4],
+    pub brightness: UiRect,
     pub device_mute: UiRect,
     pub device_vol_track: UiRect,
-    pub time_subtab_timer: UiRect,
-    pub time_subtab_stopwatch: UiRect,
     pub timer_display: UiRect,
-    pub timer_minus: UiRect,
     pub timer_toggle: UiRect,
-    pub timer_plus: UiRect,
-    pub timer_reset: UiRect,
-    pub stopwatch_toggle: UiRect,
-    pub stopwatch_reset: UiRect,
+    pub presets: [UiRect; 3],
+    pub pomodoro_modes: [UiRect; 2],
+    pub done_actions: [UiRect; 2],
 }
 
 impl Default for UiLayout {
@@ -161,17 +159,16 @@ impl UiLayout {
             play_btn: rel(g.play_hit),
             next_btn: rel(g.next_hit),
             music_vol_btn: rel(g.music_vol_hit),
+            connect: rel(g.connect),
+            quick: g.quick.map(rel),
+            brightness: rel(g.brightness_track),
             device_mute: rel(g.device_mute_hit),
             device_vol_track: rel(g.device_vol_track),
-            time_subtab_timer: rel(g.time_subtab_timer),
-            time_subtab_stopwatch: rel(g.time_subtab_stopwatch),
             timer_display: rel(g.timer_display_rect),
-            timer_minus: rel(g.timer_minus),
             timer_toggle: rel(g.timer_toggle),
-            timer_plus: rel(g.timer_plus),
-            timer_reset: rel(g.timer_reset),
-            stopwatch_toggle: rel(g.stopwatch_toggle),
-            stopwatch_reset: rel(g.stopwatch_reset),
+            presets: g.presets.map(rel),
+            pomodoro_modes: g.pomodoro_modes.map(rel),
+            done_actions: g.done_actions.map(rel),
         }
     }
 }
@@ -234,10 +231,10 @@ impl UiLabels {
             tab_music: "Musik".into(),
             tab_time: "Waktu".into(),
             tab_device: "Perangkat".into(),
-            no_media_prompt: "Putar musik dari aplikasi favoritmu".into(),
+            no_media_prompt: "Tidak Ada Media".into(),
             simulated_badge: "Simulasi lokal".into(),
             lyrics_loading: "Mencari lirik sinkron...".into(),
-            lyrics_not_found: "Lirik tidak tersedia".into(),
+            lyrics_not_found: "Lirik tidak tersedia untuk lagu ini".into(),
             lyrics_unsynced: "Lirik tanpa stempel waktu".into(),
             lyrics_local_only: "Tidak ada .lrc lokal \u{2014} Daring mati".into(),
             lyrics_offline: "Offline \u{2014} Lirik tidak tersedia".into(),
@@ -272,10 +269,10 @@ impl UiLabels {
             tab_music: "Music".into(),
             tab_time: "Time".into(),
             tab_device: "Device".into(),
-            no_media_prompt: "Play music in your favorite app".into(),
+            no_media_prompt: "No Media".into(),
             simulated_badge: "Local simulation".into(),
             lyrics_loading: "Finding synced lyrics...".into(),
-            lyrics_not_found: "Lyrics unavailable".into(),
+            lyrics_not_found: "Lyrics unavailable for this song".into(),
             lyrics_unsynced: "Unsynced lyrics".into(),
             lyrics_local_only: "No local .lrc \u{2014} Online lookup off".into(),
             lyrics_offline: "Offline \u{2014} Lyrics unavailable".into(),
@@ -374,6 +371,7 @@ pub mod visual_state {
     pub const COMPACT_MUSIC: i32 = 2;
     pub const EXPANDED: i32 = 3;
     pub const HUD: i32 = 4;
+    pub const SMART_PEEK: i32 = 5;
 }
 
 /// One complete frame of presentational state for the overlay.
@@ -382,6 +380,14 @@ pub mod visual_state {
 /// canvas (`canvas_w` x `canvas_h`), matching `core::layout::OverlayGeometry`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
+    pub skin: crate::core::model::SurfaceSkin,
+    pub hover: bool,
+    pub break_mode: bool,
+    pub sessions_done: u8,
+    pub indonesian: bool,
+    pub timer_remaining_ms: u64,
+    pub timer_progress: u8,
+    pub dragged_widget: Option<(i32, f32)>,
     pub reduced_motion: bool,
     pub layout: UiLayout,
     pub focus: crate::core::layout::RectDip,
@@ -463,6 +469,10 @@ pub struct UiState {
     pub show_mascot: bool,
     pub show_battery: bool,
 
+    pub device: crate::core::model::DeviceStatus,
+    pub connected: Option<crate::core::model::Peripheral>,
+    pub flash: bool,
+
     pub hud: Option<HudView>,
     pub labels: UiLabels,
 }
@@ -532,9 +542,21 @@ impl Default for UiState {
             charging: false,
             brightness_supported: false,
             brightness_pct: 0,
+            skin: Default::default(),
+            hover: false,
+            break_mode: false,
+            sessions_done: 0,
+            indonesian: true,
+            timer_remaining_ms: 0,
+            timer_progress: 0,
+            dragged_widget: None,
             clock_text: "00:00".into(),
             show_mascot: true,
             show_battery: true,
+            device: Default::default(),
+            connected: None,
+            flash: false,
+
             hud: None,
             labels: UiLabels::default(),
         }
@@ -682,12 +704,15 @@ mod tests {
         s.lyrics_status = lyric_status::LOADING;
         assert_eq!(s.resolved_lyric_text(), "Mencari lirik sinkron...");
         s.lyrics_status = lyric_status::NOT_FOUND;
-        assert_eq!(s.resolved_lyric_text(), "Lirik tidak tersedia");
+        assert_eq!(
+            s.resolved_lyric_text(),
+            "Lirik tidak tersedia untuk lagu ini"
+        );
         s.lyrics_line = "Baris aktif".into();
         assert_eq!(s.resolved_lyric_text(), "Baris aktif");
         s.labels = UiLabels::english();
         s.lyrics_line.clear();
-        assert_eq!(s.resolved_lyric_text(), "Lyrics unavailable");
+        assert_eq!(s.resolved_lyric_text(), "Lyrics unavailable for this song");
     }
 
     #[test]

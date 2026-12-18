@@ -154,6 +154,7 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
                 charging: true,
                 brightness_supported: true,
                 brightness_pct: 65,
+                ..Default::default()
             },
             suppress_hud: true,
         },
@@ -1757,7 +1758,7 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
         .compositor_live_bounds_dip()
         .ok_or("Missing mid-expand predicted bounds")?;
     let mid_anim = app.overlay.compositor_is_animating();
-    pump(200);
+    pump(680);
     let final_pred = app
         .overlay
         .compositor_live_bounds_dip()
@@ -1807,27 +1808,28 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
         return Err("Expand final bounds did not match target".into());
     }
 
-    // Verify real visual capture & explicit provenance reporting.
-    let (cap_w, cap_h, cap_bytes) = app.overlay.copy_bgra_pixels();
-    let provenance = app
-        .overlay
-        .compositor_capture_provenance()
-        .map(|p| p.label())
-        .unwrap_or_else(|| "none".into());
-    let non_zero_alpha = cap_bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|px| px[3] > 0)
-        .count();
-    println!(
+    // Allow diagnostics on desktops where capture is prohibited.
+    if std::env::var_os("GOGO_NO_CAPTURE").is_none() {
+        let (cap_w, cap_h, cap_bytes) = app.overlay.copy_bgra_pixels();
+        let provenance = app
+            .overlay
+            .compositor_capture_provenance()
+            .map(|p| p.label())
+            .unwrap_or_else(|| "none".into());
+        let non_zero_alpha = cap_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0)
+            .count();
+        println!(
         "visual_capture w={cap_w} h={cap_h} bytes={} non_zero_alpha={non_zero_alpha} provenance={provenance}",
         cap_bytes.len(),
     );
-    if cap_w <= 0 || cap_h <= 0 || cap_bytes.is_empty() || non_zero_alpha == 0 {
-        return Err("Visual capture returned empty or fully transparent frame".into());
+        if cap_w <= 0 || cap_h <= 0 || cap_bytes.is_empty() || non_zero_alpha == 0 {
+            return Err("Visual capture returned empty or fully transparent frame".into());
+        }
     }
-
     // Phase 2: Expanded -> Collapse with deferred SetWindowRgn shrink (0 clipping).
     let s2 = app.overlay.compositor_stats().unwrap();
     let t_col = now();
@@ -1844,7 +1846,7 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
         .overlay
         .compositor_live_bounds_dip()
         .ok_or("Missing mid-collapse bounds")?;
-    pump(180);
+    pump(680);
     let settled_applied = app.overlay.compositor_settle_region();
     let final_col = app
         .overlay
@@ -1896,7 +1898,7 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
     let ui_r2 = widgets::snapshot_with_target(app.sm.state(), &g_r2, &g_r2, t_r2 + 100);
     app.overlay.apply(&ui_r2);
     let _ = app.overlay.render_now();
-    pump(240);
+    pump(680);
     let _ = app.overlay.compositor_settle_region();
     let rev_final = app
         .overlay

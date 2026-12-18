@@ -13,7 +13,6 @@ use crate::widgets::{
 pub struct TimeWidget;
 
 impl TimeWidget {
-    pub const LOCAL_WATCH: u16 = 1;
     pub const LOCAL_TIMER_COMPLETION: u16 = 2;
     pub const LOCAL_TIMER_TICK: u16 = 3;
 
@@ -52,10 +51,10 @@ impl IslandWidget for TimeWidget {
             && !state.session_locked
             && !state.screen_off;
         let expanded = is_widget_panel_visible(state, PanelTab::Time);
-        let compact = matches!(state.visual_state, VisualState::Idle)
-            && !state.config.hide_when_idle
-            && state.active_tab == PanelTab::Time
-            && (state.timer.finished || state.timer.running || state.stopwatch.running);
+        let compact = matches!(
+            state.visual_state,
+            VisualState::Idle | VisualState::CompactMusic
+        ) && state.timer.running;
         let background_work = state.timer.running || state.stopwatch.running;
         resolve_lifecycle(LifecycleInput {
             enabled,
@@ -68,33 +67,21 @@ impl IslandWidget for TimeWidget {
 
     fn layout_spec(&self, _state: &AppState) -> WidgetLayoutSpec {
         WidgetLayoutSpec {
-            compact_width: 120.0,
-            compact_height: 30.0,
-            expanded_width: 392.0,
-            expanded_height: 132.0,
+            compact_width: 196.0,
+            compact_height: 36.0,
+            expanded_width: 434.0,
+            expanded_height: 184.0,
         }
     }
 
-    fn compact_presentation(&self, state: &AppState, now_ms: u64) -> Option<CompactPresentation> {
-        if state.timer.running || state.timer.finished {
-            Some(CompactPresentation {
-                primary_text: format_timer_mmss(state.timer.remaining_at(now_ms)),
-                secondary_text: "Timer".into(),
-                width_override_dip: None,
-                show_waveform: false,
-            })
-        } else if state.stopwatch.running || state.stopwatch.elapsed_ms > 0 {
-            Some(CompactPresentation {
-                primary_text: format_stopwatch_mmssd(state.stopwatch.elapsed_at(now_ms)),
-                secondary_text: "Stopwatch".into(),
-                width_override_dip: None,
-                show_waveform: false,
-            })
-        } else {
-            None
-        }
+    fn compact_presentation(&self, state: &AppState, _now_ms: u64) -> Option<CompactPresentation> {
+        (state.timer.running && state.hud.is_none()).then(|| CompactPresentation {
+            primary_text: state.clock_text.clone(),
+            secondary_text: String::new(),
+            width_override_dip: None,
+            show_waveform: false,
+        })
     }
-
     fn compute_schedule(
         &self,
         state: &AppState,
@@ -105,23 +92,6 @@ impl IslandWidget for TimeWidget {
     ) {
         if lifecycle == WidgetLifecycle::Disabled {
             return;
-        }
-
-        let panel_visible = is_widget_panel_visible(state, PanelTab::Time);
-        let visible = matches!(
-            lifecycle,
-            WidgetLifecycle::Compact | WidgetLifecycle::Expanded
-        );
-        let watch_visible = visible
-            && state.stopwatch.running
-            && (state.time_subtab_stopwatch || (!panel_visible && !state.timer.running));
-
-        if watch_visible {
-            out.push(WidgetScheduleEntry::periodic_hint(
-                Self::LOCAL_WATCH,
-                now_ms + 100,
-                TaskPriority::Visual,
-            ));
         }
 
         if state.timer.running {
@@ -135,7 +105,14 @@ impl IslandWidget for TimeWidget {
             ));
 
             // Per-second UI digit redraw tick is only scheduled when the timer readout is visible.
-            if visible && !watch_visible {
+            if lifecycle == WidgetLifecycle::Compact && remaining > 0 {
+                let step = state.timer.configured_sec.max(1) as u64 * 10;
+                out.push(WidgetScheduleEntry::new(
+                    Self::LOCAL_TIMER_TICK,
+                    now_ms + 1 + (remaining - 1) % step,
+                    TaskPriority::Visual,
+                ));
+            } else if lifecycle == WidgetLifecycle::Expanded {
                 let next_sec_tick = now_ms + 1 + remaining.saturating_sub(1) % 1000;
                 out.push(WidgetScheduleEntry::new(
                     Self::LOCAL_TIMER_TICK,
@@ -153,7 +130,6 @@ impl IslandWidget for TimeWidget {
         _now_ms: u64,
     ) -> Option<WidgetTaskAction> {
         match local_id {
-            Self::LOCAL_WATCH => Some(WidgetTaskAction::Redraw),
             Self::LOCAL_TIMER_COMPLETION | Self::LOCAL_TIMER_TICK => {
                 Some(WidgetTaskAction::Dispatch(AppEvent::TickTimers))
             }
@@ -164,7 +140,10 @@ impl IslandWidget for TimeWidget {
     fn handles_event(&self, event: &AppEvent) -> bool {
         matches!(
             event,
-            AppEvent::TimerToggle
+            AppEvent::SelectPomodoroMode(_)
+                | AppEvent::PomodoroDismiss
+                | AppEvent::PomodoroContinue
+                | AppEvent::TimerToggle
                 | AppEvent::TimerReset
                 | AppEvent::TimerSetMinutes(_)
                 | AppEvent::TimerAddMinutes(_)
@@ -188,7 +167,7 @@ mod tests {
         s.timer.configured_sec = 60;
         s.timer.remaining_ms = 60_000;
         s.timer.anchor_mono_ms = 1_000;
-        s.visual_state = VisualState::Idle;
+        s.visual_state = VisualState::Hidden;
 
         assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Background);
         let mut out = Vec::new();
@@ -238,8 +217,8 @@ mod tests {
     }
 
     #[test]
-    fn expanded_stopwatch_schedules_visual_watch_ticks() {
-        let mut widget = TimeWidget::new();
+    fn pomodoro_does_not_poll_a_background_stopwatch() {
+        let widget = TimeWidget::new();
         let mut s = AppState::default();
         s.stopwatch.running = true;
         s.stopwatch.anchor_mono_ms = 1_000;
@@ -255,18 +234,7 @@ mod tests {
             ScheduleContext::default(),
             &mut out,
         );
-        assert_eq!(
-            out,
-            vec![WidgetScheduleEntry::periodic_hint(
-                TimeWidget::LOCAL_WATCH,
-                1_100,
-                TaskPriority::Visual
-            )]
-        );
-        assert_eq!(
-            widget.on_scheduled_task(TimeWidget::LOCAL_WATCH, &s, 1_100),
-            Some(WidgetTaskAction::Redraw)
-        );
+        assert!(out.is_empty());
     }
 
     #[test]
@@ -286,7 +254,7 @@ mod tests {
         s.timer.remaining_ms = 60_000;
         s.timer.anchor_mono_ms = 1_000;
 
-        // Visible: stopwatch visual tick + timer completion are scheduled.
+        // Visible: countdown tick + timer completion are scheduled.
         assert_eq!(widget.lifecycle(&s), WidgetLifecycle::Expanded);
         let mut out = Vec::new();
         widget.compute_schedule(
@@ -296,7 +264,9 @@ mod tests {
             ScheduleContext::default(),
             &mut out,
         );
-        assert!(out.iter().any(|e| e.local_id == TimeWidget::LOCAL_WATCH));
+        assert!(out
+            .iter()
+            .any(|e| e.local_id == TimeWidget::LOCAL_TIMER_TICK));
         assert!(out
             .iter()
             .any(|e| e.local_id == TimeWidget::LOCAL_TIMER_COMPLETION));
@@ -312,10 +282,7 @@ mod tests {
             ScheduleContext::default(),
             &mut out,
         );
-        assert!(
-            !out.iter().any(|e| e.local_id == TimeWidget::LOCAL_WATCH),
-            "stopwatch visual tick must stop while covered by Mode Grid"
-        );
+
         assert!(
             !out.iter()
                 .any(|e| e.local_id == TimeWidget::LOCAL_TIMER_TICK),
@@ -343,7 +310,9 @@ mod tests {
             ScheduleContext::default(),
             &mut out,
         );
-        assert!(out.iter().any(|e| e.local_id == TimeWidget::LOCAL_WATCH));
+        assert!(out
+            .iter()
+            .any(|e| e.local_id == TimeWidget::LOCAL_TIMER_TICK));
     }
 
     #[test]

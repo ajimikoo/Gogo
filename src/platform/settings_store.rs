@@ -23,7 +23,10 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
 
-use crate::core::model::{AppConfig, Language, OverlayShape, PanelScale};
+use crate::core::model::{
+    AppConfig, FullscreenStyle, Language, OverlayShape, PanelScale, PanelTab, SurfaceSkin,
+    DEFAULT_WIDGET_ORDER,
+};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
@@ -44,6 +47,8 @@ pub struct LoadedSettings {
 
 #[derive(Serialize)]
 struct ConfigDto<'a> {
+    surface_skin: SurfaceSkin,
+    widget_order: [PanelTab; 3],
     version: u32,
     shape: &'a str,
     scale: &'a str,
@@ -60,6 +65,9 @@ struct ConfigDto<'a> {
     first_run_hint_shown: bool,
     lyrics_enabled: bool,
     lyrics_online_enabled: bool,
+    auto_hide_fullscreen: bool,
+    fullscreen_style: FullscreenStyle,
+    hover_open_delay_ms: u32,
 }
 
 impl<'a> ConfigDto<'a> {
@@ -79,6 +87,8 @@ impl<'a> ConfigDto<'a> {
         };
         Self {
             version: SETTINGS_SCHEMA_VERSION,
+            surface_skin: cfg.surface_skin,
+            widget_order: cfg.widget_order,
             shape,
             scale,
             hide_when_idle: cfg.hide_when_idle,
@@ -94,6 +104,9 @@ impl<'a> ConfigDto<'a> {
             first_run_hint_shown: cfg.first_run_hint_shown,
             lyrics_enabled: cfg.lyrics_enabled,
             lyrics_online_enabled: cfg.lyrics_online_enabled,
+            auto_hide_fullscreen: cfg.auto_hide_fullscreen,
+            fullscreen_style: cfg.fullscreen_style,
+            hover_open_delay_ms: cfg.hover_open_delay_ms,
         }
     }
 }
@@ -204,6 +217,19 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     };
 
     let mut cfg = fallback.clone();
+    if let Some(skin) = obj
+        .get("surface_skin")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+    {
+        cfg.surface_skin = skin;
+    }
+    if let Some(order) = obj
+        .get("widget_order")
+        .and_then(|v| serde_json::from_value::<[PanelTab; 3]>(v.clone()).ok())
+        .filter(|order| DEFAULT_WIDGET_ORDER.iter().all(|tab| order.contains(tab)))
+    {
+        cfg.widget_order = order;
+    }
     let warning = match obj.get("version") {
         None => None,
         Some(version) => match version.as_u64() {
@@ -271,6 +297,21 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     }
     if let Some(b) = obj.get("lyrics_online_enabled").and_then(|v| v.as_bool()) {
         cfg.lyrics_online_enabled = b;
+    }
+    if let Some(b) = obj.get("auto_hide_fullscreen").and_then(|v| v.as_bool()) {
+        cfg.auto_hide_fullscreen = b;
+    }
+    if let Some(s) = obj.get("fullscreen_style").and_then(|v| v.as_str()) {
+        match s.to_ascii_lowercase().as_str() {
+            "smart_peek" | "smartpeek" => cfg.fullscreen_style = FullscreenStyle::SmartPeek,
+            "total_hide" | "totalhide" => cfg.fullscreen_style = FullscreenStyle::TotalHide,
+            _ => {}
+        }
+    }
+    if let Some(ms) = obj.get("hover_open_delay_ms").and_then(|v| v.as_u64()) {
+        if matches!(ms, 100 | 170 | 280) {
+            cfg.hover_open_delay_ms = ms as u32;
+        }
     }
 
     LoadedSettings {
@@ -510,8 +551,22 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn invalid_widget_order_and_skin_preserve_other_settings() {
+        let dir = temp_test_dir("invalid_order");
+        let path = dir.join("settings.json");
+        fs::write(&path,r#"{"widget_order":["music","music","device"],"surface_skin":"invalid","reduced_motion":true}"#).unwrap();
+        let cfg = load_config_from_path(&path, &AppConfig::default());
+        assert!(cfg.reduced_motion);
+        assert_eq!(cfg.widget_order, DEFAULT_WIDGET_ORDER);
+        assert_eq!(cfg.surface_skin, SurfaceSkin::AppleOled);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     fn all_nondefault_config() -> AppConfig {
         AppConfig {
+            surface_skin: SurfaceSkin::WarmPaper,
+            widget_order: [PanelTab::Device, PanelTab::Music, PanelTab::Time],
             shape: OverlayShape::Capsule,
             scale: PanelScale::Large,
             hide_when_idle: true,
@@ -527,6 +582,9 @@ mod tests {
             first_run_hint_shown: true,
             lyrics_enabled: true,
             lyrics_online_enabled: true,
+            auto_hide_fullscreen: false,
+            fullscreen_style: FullscreenStyle::TotalHide,
+            hover_open_delay_ms: 280,
         }
     }
 
@@ -563,6 +621,9 @@ mod tests {
             "\"first_run_hint_shown\"",
             "\"lyrics_enabled\"",
             "\"lyrics_online_enabled\"",
+            "\"auto_hide_fullscreen\"",
+            "\"fullscreen_style\"",
+            "\"hover_open_delay_ms\"",
         ];
         let mut last = 0usize;
         for key in keys {

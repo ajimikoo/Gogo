@@ -9,13 +9,13 @@ use crate::widgets::{
     WidgetLayoutSpec, WidgetScheduleEntry, WidgetTaskAction,
 };
 
-pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 192.0;
-pub const COMPACT_MUSIC_HEIGHT_DIP: f32 = 30.0;
-pub const COMPACT_LYRICS_MIN_WIDTH_DIP: f32 = 156.0;
-pub const COMPACT_LYRICS_MAX_WIDTH_DIP: f32 = 392.0;
-pub const EXPANDED_MUSIC_WIDTH_DIP: f32 = 392.0;
-pub const EXPANDED_MUSIC_HEIGHT_DIP: f32 = 182.0;
-pub const EXPANDED_MUSIC_LYRICS_HEIGHT_DIP: f32 = 244.0;
+pub use crate::core::layout::{
+    COMPACT_HEIGHT_DIP as COMPACT_MUSIC_HEIGHT_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP,
+    COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_MUSIC_WIDTH_DIP,
+    EXPANDED_WIDTH_DIP as EXPANDED_MUSIC_WIDTH_DIP,
+    MUSIC_LYRICS_HEIGHT_DIP as EXPANDED_MUSIC_LYRICS_HEIGHT_DIP,
+    MUSIC_PANEL_HEIGHT_DIP as EXPANDED_MUSIC_HEIGHT_DIP,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MusicWidget;
@@ -89,7 +89,11 @@ impl IslandWidget for MusicWidget {
 
     fn layout_spec(&self, state: &AppState) -> WidgetLayoutSpec {
         let expanded_h = if state.lyrics_panel_open() {
-            EXPANDED_MUSIC_LYRICS_HEIGHT_DIP
+            if !state.has_synced_lyrics() {
+                232.
+            } else {
+                EXPANDED_MUSIC_LYRICS_HEIGHT_DIP
+            }
         } else {
             EXPANDED_MUSIC_HEIGHT_DIP
         };
@@ -103,7 +107,12 @@ impl IslandWidget for MusicWidget {
 
     fn compact_presentation(&self, state: &AppState, _now_ms: u64) -> Option<CompactPresentation> {
         let media = state.media.as_ref()?;
-        let lyric_text = if state.config.lyrics_enabled {
+        let lyric_text = if state.config.lyrics_enabled
+            && matches!(
+                state.lyrics.status,
+                crate::core::model::LyricsStatus::Synced
+                    | crate::core::model::LyricsStatus::Simulated
+            ) {
             state
                 .lyrics
                 .lines
@@ -113,12 +122,14 @@ impl IslandWidget for MusicWidget {
         } else {
             None
         };
-        let primary_text = lyric_text.unwrap_or_else(|| media.title.clone());
+        let show_waveform =
+            media.playing && lyric_text.is_none() && !state.timer.running && state.hud.is_none();
+        let primary_text = lyric_text.unwrap_or_else(|| state.clock_text.clone());
         Some(CompactPresentation {
             primary_text,
-            secondary_text: media.artist.clone(),
+            secondary_text: String::new(),
             width_override_dip: None,
-            show_waveform: media.playing,
+            show_waveform,
         })
     }
 

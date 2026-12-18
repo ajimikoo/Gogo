@@ -17,27 +17,32 @@ pub const WAVE_BAR_WIDTH_DIP: f32 = 2.2;
 pub const WAVE_PITCH_DIP: f32 = 4.2;
 pub const WAVE_WIDTH_DIP: f32 = 4.0 * WAVE_PITCH_DIP + WAVE_BAR_WIDTH_DIP;
 pub const WAVE_HEIGHT_DIP: f32 = 14.0;
-pub const NOTCH_SHOULDER_DIP: f32 = 10.0;
-pub const NOTCH_EXPANDED_SHOULDER_DIP: f32 = 16.0;
-pub const COMPACT_LYRICS_MIN_WIDTH_DIP: f32 = 156.0;
-pub const COMPACT_LYRICS_MAX_WIDTH_DIP: f32 = 392.0;
+pub const NOTCH_SHOULDER_DIP: f32 = 14.0;
+pub const NOTCH_EXPANDED_SHOULDER_DIP: f32 = 14.0;
+pub const COMPACT_LYRICS_MIN_WIDTH_DIP: f32 = 186.0;
+pub const COMPACT_LYRICS_MAX_WIDTH_DIP: f32 = 390.0;
 pub const MIN_BUTTON_TARGET_DIP: f32 = 32.0;
 
 pub const SHADOW_PADDING_DIP: f32 = 28.0;
-pub const EXPANDED_WIDTH_DIP: f32 = 392.0;
-pub const GENERAL_PANEL_HEIGHT_DIP: f32 = 132.0;
-pub const MUSIC_PANEL_HEIGHT_DIP: f32 = 182.0;
-pub const MUSIC_LYRICS_HEIGHT_DIP: f32 = 244.0;
-pub const GRID_PANEL_HEIGHT_DIP: f32 = 204.0;
-pub const GRID_SHORT_HEIGHT_DIP: f32 = 124.0;
+pub const EXPANDED_WIDTH_DIP: f32 = 412.0;
+pub const GENERAL_PANEL_HEIGHT_DIP: f32 = 190.0;
+pub const MUSIC_PANEL_HEIGHT_DIP: f32 = 190.0;
+pub const MUSIC_LYRICS_HEIGHT_DIP: f32 = 250.0;
+pub const GRID_PANEL_HEIGHT_DIP: f32 = 156.0;
+pub const GRID_SHORT_HEIGHT_DIP: f32 = 156.0;
 pub const EXPANDED_RADIUS_DIP: f32 = 28.0;
-pub const IDLE_WIDTH_DIP: f32 = 120.0;
-pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 192.0;
-pub const COMPACT_HEIGHT_DIP: f32 = 30.0;
-pub const HUD_WIDTH_DIP: f32 = 244.0;
-pub const HUD_HEIGHT_DIP: f32 = 48.0;
+pub const IDLE_WIDTH_DIP: f32 = 196.0;
+pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 196.0;
+pub const COMPACT_HEIGHT_DIP: f32 = 36.0;
+pub const HUD_WIDTH_DIP: f32 = 318.0;
+pub const HUD_HEIGHT_DIP: f32 = 44.0;
+pub const SMART_PEEK_HANDLE_WIDTH_DIP: f32 = 48.0;
+pub const SMART_PEEK_HANDLE_HEIGHT_DIP: f32 = 3.5;
+pub const SMART_PEEK_HANDLE_TOP_GAP_DIP: f32 = 2.0;
+pub const SMART_PEEK_TRIGGER_WIDTH_DIP: f32 = 180.0;
+pub const SMART_PEEK_TRIGGER_HEIGHT_DIP: f32 = 14.0;
 pub const COVER_COMPACT_DIP: f32 = 22.0;
-pub const COVER_EXPANDED_DIP: f32 = 54.0;
+pub const COVER_EXPANDED_DIP: f32 = 50.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkAreaDip {
@@ -168,14 +173,14 @@ pub enum HitZone {
     SeekBar,
     DeviceMute,
     DeviceVolumeBar,
+    DeviceBrightness,
+    Device(super::model::DeviceAction),
     TimerToggle,
-    TimerReset,
-    TimerMinus,
-    TimerPlus,
-    StopwatchToggle,
-    StopwatchReset,
-    TimeSubtabTimer,
-    TimeSubtabStopwatch,
+    FocusPreset(u8),
+    FocusMode,
+    BreakMode,
+    PomodoroDismiss,
+    PomodoroContinue,
     GridCell0,
     GridCell1,
     GridCell2,
@@ -277,19 +282,19 @@ pub struct OverlayGeometry {
     pub next_hit: RectDip,
     pub seek_hit: RectDip,
     pub seek_track: RectDip,
+    pub low_battery: bool,
+    pub connect: RectDip,
+    pub quick: [RectDip; 4],
+    pub brightness_track: RectDip,
+    pub brightness_hit: RectDip,
     pub device_mute_hit: RectDip,
     pub device_vol_track: RectDip,
     pub device_vol_hit: RectDip,
-    // Waktu (Timer / Stopwatch) controls.
     pub timer_toggle: RectDip,
-    pub timer_reset: RectDip,
-    pub timer_minus: RectDip,
-    pub timer_plus: RectDip,
-    pub stopwatch_toggle: RectDip,
-    pub stopwatch_reset: RectDip,
-    pub time_subtab_timer: RectDip,
-    pub time_subtab_stopwatch: RectDip,
     pub timer_display_rect: RectDip,
+    pub pomodoro_modes: [RectDip; 2],
+    pub presets: [RectDip; 3],
+    pub done_actions: [RectDip; 2],
     pub cover_x: f32,
     pub cover_y: f32,
     pub cover_size: f32,
@@ -323,9 +328,7 @@ pub fn expanded_metrics_dip(
         PanelLayoutVariant::General => (EXPANDED_WIDTH_DIP, GENERAL_PANEL_HEIGHT_DIP),
         PanelLayoutVariant::Music => (EXPANDED_WIDTH_DIP, MUSIC_PANEL_HEIGHT_DIP),
         PanelLayoutVariant::MusicWideLyrics => (EXPANDED_WIDTH_DIP, MUSIC_LYRICS_HEIGHT_DIP),
-        PanelLayoutVariant::Grid | PanelLayoutVariant::GridWide => {
-            (EXPANDED_WIDTH_DIP, GRID_PANEL_HEIGHT_DIP)
-        }
+        PanelLayoutVariant::Grid | PanelLayoutVariant::GridWide => (384., GRID_PANEL_HEIGHT_DIP),
     };
     StateMetricsDip {
         width: w * f,
@@ -381,37 +384,34 @@ pub fn base_metrics_dip(
         if mode_grid_open && visible_grid_count <= 4 {
             metrics.height = GRID_SHORT_HEIGHT_DIP * f;
         }
+        if !mode_grid_open {
+            match active_tab {
+                PanelTab::Music => {}
+                PanelTab::Time => {
+                    metrics.width = 434. * f;
+                    metrics.height = 184. * f
+                }
+                PanelTab::Device => {
+                    metrics.width = 456. * f;
+                    metrics.height = 198. * f
+                }
+            }
+        }
         return metrics;
     }
 
     let (w, h, r) = match state {
-        VisualState::Idle => (
-            IDLE_WIDTH_DIP,
-            COMPACT_HEIGHT_DIP,
-            if shape == OverlayShape::Notch {
-                11.0
-            } else {
-                COMPACT_HEIGHT_DIP * 0.5
-            },
-        ),
-        VisualState::CompactMusic => (
-            COMPACT_MUSIC_WIDTH_DIP,
-            COMPACT_HEIGHT_DIP,
-            if shape == OverlayShape::Notch {
-                11.0
-            } else {
-                COMPACT_HEIGHT_DIP * 0.5
-            },
-        ),
-        VisualState::Hud => (
-            HUD_WIDTH_DIP,
-            HUD_HEIGHT_DIP,
-            if shape == OverlayShape::Notch {
-                20.0
-            } else {
-                24.0
-            },
-        ),
+        VisualState::Idle | VisualState::CompactMusic => (IDLE_WIDTH_DIP, COMPACT_HEIGHT_DIP, 18.),
+        VisualState::Hud => (HUD_WIDTH_DIP, HUD_HEIGHT_DIP, 22.),
+        VisualState::SmartPeek => {
+            return StateMetricsDip {
+                width: SMART_PEEK_HANDLE_WIDTH_DIP,
+                height: SMART_PEEK_HANDLE_HEIGHT_DIP,
+                corner_radius: SMART_PEEK_HANDLE_HEIGHT_DIP * 0.5,
+                shoulder: 0.0,
+                top_gap: SMART_PEEK_HANDLE_TOP_GAP_DIP,
+            };
+        }
         VisualState::Expanded | VisualState::Hidden => (0.0, 0.0, 0.0),
     };
 
@@ -471,7 +471,7 @@ pub fn max_surface_bounds_dip(
         scale,
     );
     let pad = SHADOW_PADDING_DIP;
-    let max_w = (wide_notch.width + wide_notch.shoulder * 2.0).max(wide_caps.width);
+    let max_w = (456. * scale.factor() + wide_notch.shoulder * 2.0).max(wide_caps.width);
     let max_h = (wide_notch.height + wide_notch.top_gap).max(wide_caps.height + wide_caps.top_gap);
     let total_w = (max_w + pad * 2.0).min(work_area.width.max(160.0));
     let total_h = (max_h + pad).min(work_area.height.max(64.0));
@@ -550,6 +550,46 @@ pub fn compute_geometry_ext(
     music_volume_open: bool,
     time_subtab_stopwatch: bool,
 ) -> OverlayGeometry {
+    geometry_with_status(
+        shape,
+        state,
+        scale,
+        work_area,
+        dpi_scale,
+        lyrics_open,
+        active_tab,
+        has_media,
+        mode_grid_open,
+        has_multi_sessions,
+        visible_grid_count,
+        compact_width_override_dip,
+        music_volume_open,
+        time_subtab_stopwatch,
+        false,
+        None,
+        true,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn geometry_with_status(
+    shape: OverlayShape,
+    state: VisualState,
+    scale: PanelScale,
+    work_area: WorkAreaDip,
+    dpi_scale: f32,
+    lyrics_open: bool,
+    active_tab: PanelTab,
+    has_media: bool,
+    mode_grid_open: bool,
+    has_multi_sessions: bool,
+    visible_grid_count: i32,
+    compact_width_override_dip: f32,
+    music_volume_open: bool,
+    time_subtab_stopwatch: bool,
+    missing_lyrics: bool,
+    hud: Option<super::model::HudKind>,
+    bt_empty: bool,
+) -> OverlayGeometry {
     let mut g = OverlayGeometry {
         shape,
         state,
@@ -571,7 +611,7 @@ pub fn compute_geometry_ext(
     }
 
     g.visible = true;
-    let m = base_metrics_dip(
+    let mut m = base_metrics_dip(
         shape,
         state,
         scale,
@@ -582,6 +622,25 @@ pub fn compute_geometry_ext(
         visible_grid_count,
         compact_width_override_dip,
     );
+    if missing_lyrics && lyrics_open && !mode_grid_open {
+        m.height = 232. * scale.factor();
+    }
+    use super::model::HudKind::*;
+    let done = hud == Some(PomodoroDone);
+    if state == VisualState::Hud && matches!(hud, Some(LowBattery | BluetoothConnected)) {
+        g.low_battery = hud == Some(LowBattery);
+        m.width = if g.low_battery { 352. } else { 304. } * scale.factor();
+        m.height = 50. * scale.factor();
+        m.corner_radius = 25. * scale.factor();
+    }
+    if matches!(hud, Some(Mute | MicMute | CapsLock)) && state == VisualState::Hud {
+        m.width = 264. * scale.factor();
+    }
+    if done && state == VisualState::Hud {
+        m.width = 376. * scale.factor();
+        m.height = 52. * scale.factor();
+        m.corner_radius = 24. * scale.factor();
+    }
     g.metrics = m;
 
     let max_body_w = (work_area.width - SCREEN_MARGIN_DIP * 2.0 - m.shoulder * 2.0).max(96.0);
@@ -623,6 +682,38 @@ pub fn compute_geometry_ext(
 
     let f = scale.factor();
 
+    if g.low_battery {
+        g.done_actions = [
+            RectDip {
+                x: lx + 310. * f,
+                y: ly + 8. * f,
+                width: 34. * f,
+                height: 34. * f,
+            },
+            RectDip {
+                x: lx + 206. * f,
+                y: ly + 8. * f,
+                width: 104. * f,
+                height: 34. * f,
+            },
+        ];
+    }
+    if done && state == VisualState::Hud {
+        g.done_actions = [
+            RectDip {
+                x: lx + body_w - 166. * f,
+                y: ly + 9. * f,
+                width: 62. * f,
+                height: 34. * f,
+            },
+            RectDip {
+                x: lx + body_w - 102. * f,
+                y: ly + 9. * f,
+                width: 92. * f,
+                height: 34. * f,
+            },
+        ];
+    }
     if state == VisualState::CompactMusic || state == VisualState::Idle {
         g.cover_size = COVER_COMPACT_DIP * f;
         let capsule = shape == OverlayShape::Capsule;
@@ -644,16 +735,16 @@ pub fn compute_geometry_ext(
     if state == VisualState::Expanded {
         let pad_h = (16.0 * f).min((body_w * 0.042).max(10.0));
         let pad_top = 4.0 * f;
-        let pad_bot = 8.0 * f;
+
         let cx = g.local_body.center_x();
 
-        // Compact Apple-style header: Left mode opener, Center Laguna eyes, Right clock + Pin + Settings
+        // Symmetric header with a centered local date and time.
         let hdr_cy = ly + 20.0 * f;
         let hdr_h = (32.0 * f).max(MIN_BUTTON_TARGET_DIP);
         let hdr_y = (ly + pad_top).max(hdr_cy - hdr_h * 0.5);
-        let mode_w = clamp_f32(104.0 * f, 82.0, body_w * 0.34);
+        let mode_w = 104.0 * f;
         g.header_mode_hit = RectDip {
-            x: lx + pad_h - 4.0 * f,
+            x: lx + body_w - pad_h - mode_w,
             y: hdr_y,
             width: mode_w,
             height: hdr_h,
@@ -670,20 +761,20 @@ pub fn compute_geometry_ext(
         let hdr_btn_w = (32.0 * f).max(MIN_BUTTON_TARGET_DIP);
         let hdr_gap = 2.0 * f;
         g.header_settings_hit = RectDip {
-            x: lx + body_w - pad_h + 6.0 * f - hdr_btn_w,
+            x: lx + pad_h,
             y: hdr_y,
             width: hdr_btn_w,
             height: hdr_h,
         };
         g.header_pin_hit = RectDip {
-            x: g.header_settings_hit.x - hdr_gap - hdr_btn_w,
+            x: g.header_settings_hit.right() + hdr_gap,
             y: hdr_y,
             width: hdr_btn_w,
             height: hdr_h,
         };
-        let clk_w = 42.0 * f;
+        let clk_w = 152.0 * f;
         g.header_clock_rect = RectDip {
-            x: g.header_pin_hit.x - 4.0 * f - clk_w,
+            x: cx - clk_w * 0.5,
             y: hdr_cy - 8.5 * f,
             width: clk_w,
             height: 17.0 * f,
@@ -701,7 +792,8 @@ pub fn compute_geometry_ext(
         let cols_first = count.clamp(1, 4);
         let cell_w = (88.0 * f).min((body_w - pad_h * 2.0 + gap) / cols_first as f32 - gap);
         let cell_h = (72.0 * f).min((body_h - 48.0 * f - gap * (rows - 1) as f32) / rows as f32);
-        let grid_y0 = (g.header_mode_hit.bottom() + 4.0 * f).max(ly + 40.0 * f);
+        let grid_y0 =
+            (g.header_mode_hit.bottom() + 4.0 * f).max(ly + if rows == 1 { 55. } else { 40. } * f);
         for i in 0..count {
             let row = i / 4;
             let columns = (count - row * 4).min(4);
@@ -714,47 +806,18 @@ pub fn compute_geometry_ext(
             };
         }
 
-        // Apple-aligned Music Expanded (392x182) & Vertical Flush Lyrics (392x244)
+        // Music content and optional lyrics
         let music_top = (g.header_mode_hit.bottom() + 2.0 * f).max(ly + 38.0 * f);
         g.cover_size = COVER_EXPANDED_DIP * f;
         g.cover_radius = 12.0 * f;
         g.cover_y = music_top;
 
-        let sess_w = (32.0 * f).max(MIN_BUTTON_TARGET_DIP);
-        let sess_h = (44.0 * f).max(MIN_BUTTON_TARGET_DIP);
-        let sess_y = g.cover_y + (g.cover_size - sess_h) * 0.5;
-        if has_multi_sessions {
-            g.session_prev_hit = RectDip {
-                x: lx + 4.0 * f,
-                y: sess_y,
-                width: sess_w,
-                height: sess_h,
-            };
-            g.session_next_hit = RectDip {
-                x: lx + body_w - 4.0 * f - sess_w,
-                y: sess_y,
-                width: sess_w,
-                height: sess_h,
-            };
-            g.cover_x = g.session_prev_hit.right() + 4.0 * f;
-        } else {
-            g.session_prev_hit = RectDip::default();
-            g.session_next_hit = RectDip::default();
-            g.cover_x = lx + pad_h;
-        }
-        let badge_s = 17.0 * f;
-        g.badge_rect = RectDip {
-            x: g.cover_x + g.cover_size - badge_s + 3.0 * f,
-            y: g.cover_y + g.cover_size - badge_s + 2.0 * f,
-            width: badge_s,
-            height: badge_s,
-        };
-
-        let right_edge = if has_multi_sessions {
-            g.session_next_hit.x - 4.0 * f
-        } else {
-            lx + body_w - pad_h
-        };
+        let _ = has_multi_sessions;
+        g.session_prev_hit = RectDip::default();
+        g.session_next_hit = RectDip::default();
+        g.cover_x = lx + pad_h;
+        g.badge_rect = RectDip::default();
+        let right_edge = lx + body_w - pad_h;
 
         g.music_wave_scale = 1.0;
         g.music_wave_x = right_edge;
@@ -775,12 +838,12 @@ pub fn compute_geometry_ext(
         g.lyric_divider = RectDip::default();
 
         if lyrics_open {
-            let lyr_y = (g.cover_y + g.cover_size).max(g.badge_rect.bottom()) + 6.0 * f;
+            let lyr_y = ly + 178. * f;
             g.lyric_rect = RectDip {
                 x: lx + pad_h,
                 y: lyr_y,
                 width: (body_w - pad_h * 2.0).max(80.0),
-                height: 58.0 * f,
+                height: if missing_lyrics { 40. * f } else { 58. * f },
             };
         } else {
             g.lyric_rect = RectDip::default();
@@ -789,12 +852,12 @@ pub fn compute_geometry_ext(
         // Bottom transport row (Apple glyph buttons with >= 32x32 DIP interactive targets)
         let pp = (34.0 * f).max(MIN_BUTTON_TARGET_DIP);
         let side = (34.0 * f).max(MIN_BUTTON_TARGET_DIP);
-        let btn_cy = ly + body_h - pad_bot - pp * 0.5;
+        let btn_cy = ly + body_h.min(190. * f) - 14. * f - pp * 0.5;
         let max_tr_gap = ((body_w - pad_h * 2.0 - side * 4.0 - pp - 8.0) * 0.5).max(6.0);
-        let tr_gap = (16.0 * f).min(max_tr_gap);
+        let tr_gap = (12.0 * f).min(max_tr_gap);
 
         g.lyric_hit = RectDip {
-            x: lx + pad_h,
+            x: lx + body_w - pad_h - side,
             y: btn_cy - side * 0.5,
             width: side,
             height: side,
@@ -818,7 +881,7 @@ pub fn compute_geometry_ext(
             height: side,
         };
         g.music_vol_hit = RectDip {
-            x: lx + body_w - pad_h - side,
+            x: lx + pad_h,
             y: btn_cy - side * 0.5,
             width: side,
             height: side,
@@ -872,96 +935,29 @@ pub fn compute_geometry_ext(
             height: MIN_BUTTON_TARGET_DIP,
         };
 
-        // Device mode interactive targets (compact pulled-up card directly below header)
-        let card_x = lx + pad_h;
-        let card_y = (g.header_mode_hit.bottom() + 4.0 * f).max(ly + 40.0 * f);
-        let card_w = body_w - pad_h * 2.0;
-        g.device_mute_hit = RectDip {
-            x: card_x + 10.0 * f,
-            y: card_y + 38.0 * f,
-            width: side,
-            height: side.max(MIN_BUTTON_TARGET_DIP),
+        let control = |x: f32, y: f32, w: f32, h: f32| RectDip {
+            x: lx + x * f,
+            y: ly + y * f,
+            width: w * f,
+            height: h * f,
         };
-        let dv_x = g.device_mute_hit.right() + 8.0 * f;
-        let dv_w = ((card_x + card_w - 50.0 * f) - dv_x).max(60.0);
-        g.device_vol_track = RectDip {
-            x: dv_x,
-            y: g.device_mute_hit.center_y() - 2.5 * f,
-            width: dv_w,
-            height: 5.0 * f,
-        };
-        g.device_vol_hit = RectDip {
-            x: dv_x - 4.0 * f,
-            y: g.device_mute_hit.center_y() - MIN_BUTTON_TARGET_DIP * 0.5,
-            width: dv_w + 8.0 * f,
-            height: MIN_BUTTON_TARGET_DIP,
-        };
-
-        // Waktu (Focus) panel: Timer / Stopwatch segmented subtabs and controls.
-        let time_top = (g.header_mode_hit.bottom() + 2.0 * f).max(ly + 38.0 * f);
-        let sub_h = (30.0 * f).max(MIN_BUTTON_TARGET_DIP);
-        let sub_w = 104.0 * f;
-        let sub_gap = 6.0 * f;
-        let content_x = lx + pad_h;
-        let content_right = lx + body_w - pad_h;
-        g.time_subtab_timer = RectDip {
-            x: content_x,
-            y: time_top,
-            width: sub_w.min((content_right - content_x - sub_gap).max(32.0) * 0.5),
-            height: sub_h,
-        };
-        g.time_subtab_stopwatch = RectDip {
-            x: g.time_subtab_timer.right() + sub_gap,
-            y: time_top,
-            width: g.time_subtab_timer.width,
-            height: sub_h,
-        };
-
-        let btn = (36.0 * f).max(MIN_BUTTON_TARGET_DIP);
-        let btn_gap = 8.0 * f;
-        let btn_cy_time = ly + body_h - pad_bot - btn * 0.5;
-        let btn_y = btn_cy_time - btn * 0.5;
-        g.timer_toggle = RectDip {
-            x: cx - btn * 0.5,
-            y: btn_y,
-            width: btn,
-            height: btn,
-        };
-        g.timer_minus = RectDip {
-            x: g.timer_toggle.x - btn_gap - btn,
-            y: btn_y,
-            width: btn,
-            height: btn,
-        };
-        g.timer_plus = RectDip {
-            x: g.timer_toggle.right() + btn_gap,
-            y: btn_y,
-            width: btn,
-            height: btn,
-        };
-        g.timer_reset = RectDip {
-            x: content_right - btn,
-            y: btn_y,
-            width: btn,
-            height: btn,
-        };
-        g.stopwatch_toggle = g.timer_toggle;
-        g.stopwatch_reset = RectDip {
-            x: g.stopwatch_toggle.right() + btn_gap,
-            y: btn_y,
-            width: btn,
-            height: btn,
-        };
-        let display_top = g.time_subtab_timer.bottom() + 2.0 * f;
-        let display_bottom = (btn_y - 2.0 * f).max(display_top);
-        g.timer_display_rect = RectDip {
-            x: content_x,
-            y: display_top,
-            width: (content_right - content_x).max(0.0),
-            height: (display_bottom - display_top).max(0.0),
-        };
+        g.device_mute_hit = control(16., 96., 36., 36.);
+        g.device_vol_track = control(16., 96., 206., 36.);
+        g.device_vol_hit = control(16., 96., 206., 36.);
+        g.brightness_track = control(234., 96., 206., 36.);
+        g.brightness_hit = control(234., 96., 206., 36.);
+        if bt_empty {
+            g.connect = control(330., 46., 102., 32.);
+        }
+        g.quick = std::array::from_fn(|i| control(16. + 108. * i as f32, 144., 100., 32.));
+        g.timer_display_rect = control(136., 48., 116., 38.);
+        g.presets = std::array::from_fn(|i| control(258. + i as f32 * 46., 51., 42., 32.));
+        g.pomodoro_modes = [
+            control(136., 125., 103., 32.),
+            control(289., 125., 103., 32.),
+        ];
+        g.timer_toggle = control(247., 124., 34., 34.);
     }
-
     g
 }
 
@@ -977,7 +973,7 @@ pub fn compute_geometry_for_state(
 }
 
 /// Variant of `compute_geometry_for_state` that honors a dynamic measured
-/// compact width (for example compact lyrics in 156..392 DIP).
+/// compact width (for example compact lyrics in 186..390 DIP).
 pub fn compute_geometry_for_state_with_width(
     state: &AppState,
     work_area: WorkAreaDip,
@@ -986,7 +982,7 @@ pub fn compute_geometry_for_state_with_width(
 ) -> OverlayGeometry {
     let lyrics_open = state.lyrics_panel_open();
     let multi = count_controllable_sessions(&state.sessions) > 1;
-    compute_geometry_ext(
+    geometry_with_status(
         state.config.shape,
         state.visual_state,
         state.config.scale,
@@ -1001,6 +997,9 @@ pub fn compute_geometry_for_state_with_width(
         compact_width_override_dip,
         state.music_volume_open,
         state.time_subtab_stopwatch,
+        !state.has_synced_lyrics(),
+        state.hud.as_ref().map(|h| h.kind),
+        state.device.peripherals.is_empty(),
     )
 }
 
@@ -1026,9 +1025,28 @@ pub fn point_in_rounded_rect(px: f32, py: f32, r: RectDip, radius: f32) -> bool 
     dx * dx + dy * dy <= rad * rad
 }
 
+/// Surface-local DIP hit zone for Smart Peek at the top-center edge (`240 x 24 DIP`).
+pub fn smart_peek_trigger_rect_dip(g: &OverlayGeometry) -> RectDip {
+    let w = SMART_PEEK_TRIGGER_WIDTH_DIP.min(g.surface_dip.width.max(1.0));
+    let x = clamp_f32(
+        g.local_body.center_x() - w * 0.5,
+        0.0,
+        (g.surface_dip.width - w).max(0.0),
+    );
+    RectDip {
+        x,
+        y: 0.0,
+        width: w,
+        height: SMART_PEEK_TRIGGER_HEIGHT_DIP,
+    }
+}
+
 pub fn point_in_surface_contour(g: &OverlayGeometry, px: f32, py: f32) -> bool {
     if !g.visible {
         return false;
+    }
+    if g.state == VisualState::SmartPeek {
+        return smart_peek_trigger_rect_dip(g).contains(px, py);
     }
     if g.shape == OverlayShape::Capsule {
         return point_in_rounded_rect(px, py, g.local_body, g.metrics.corner_radius);
@@ -1099,6 +1117,13 @@ pub fn hit_test_local_dip_with(
     if !point_in_surface_contour(contour, px, py) {
         return HitZone::Outside;
     }
+    if g.state == VisualState::Hud {
+        for (zone, r) in done_controls(g) {
+            if r.width > 0. && r.contains(px, py) {
+                return zone;
+            }
+        }
+    }
     if g.state == VisualState::Expanded && controls_clickable {
         if g.header_mode_hit.contains(px, py) {
             return HitZone::HeaderMode;
@@ -1157,39 +1182,16 @@ pub fn hit_test_local_dip_with(
                 }
             }
             PanelTab::Device => {
-                if g.device_mute_hit.contains(px, py) {
-                    return HitZone::DeviceMute;
-                }
-                if g.device_vol_hit.contains(px, py) {
-                    return HitZone::DeviceVolumeBar;
+                for (z, r) in device_controls(g) {
+                    if r.contains(px, py) {
+                        return z;
+                    }
                 }
             }
             PanelTab::Time => {
-                if g.time_subtab_timer.contains(px, py) {
-                    return HitZone::TimeSubtabTimer;
-                }
-                if g.time_subtab_stopwatch.contains(px, py) {
-                    return HitZone::TimeSubtabStopwatch;
-                }
-                if g.time_stopwatch_selected {
-                    if g.stopwatch_toggle.contains(px, py) {
-                        return HitZone::StopwatchToggle;
-                    }
-                    if g.stopwatch_reset.contains(px, py) {
-                        return HitZone::StopwatchReset;
-                    }
-                } else {
-                    if g.timer_toggle.contains(px, py) {
-                        return HitZone::TimerToggle;
-                    }
-                    if g.timer_reset.contains(px, py) {
-                        return HitZone::TimerReset;
-                    }
-                    if g.timer_minus.contains(px, py) {
-                        return HitZone::TimerMinus;
-                    }
-                    if g.timer_plus.contains(px, py) {
-                        return HitZone::TimerPlus;
+                for (zone, r) in pomodoro_controls(g) {
+                    if r.contains(px, py) {
+                        return zone;
                     }
                 }
             }
@@ -1203,6 +1205,9 @@ pub fn hit_test_local_dip_with(
 /// and their surface-local DIP bounds in the expanded overlay.
 pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZone, RectDip)> {
     let mut out = Vec::new();
+    if g.state == VisualState::Hud && g.done_actions[0].width > 0. {
+        out.extend(done_controls(g));
+    }
     if g.state != VisualState::Expanded {
         return out;
     }
@@ -1231,31 +1236,59 @@ pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZo
             } else {
                 out.push((HitZone::SeekBar, g.seek_hit));
             }
-            out.push((HitZone::MusicLyric, g.lyric_hit));
+            out.push((HitZone::MusicVolume, g.music_vol_hit));
             out.push((HitZone::Prev, g.prev_hit));
             out.push((HitZone::PlayPause, g.play_hit));
             out.push((HitZone::Next, g.next_hit));
-            out.push((HitZone::MusicVolume, g.music_vol_hit));
+            out.push((HitZone::MusicLyric, g.lyric_hit));
         }
         PanelTab::Device => {
-            out.push((HitZone::DeviceMute, g.device_mute_hit));
-            out.push((HitZone::DeviceVolumeBar, g.device_vol_hit));
+            out.extend(device_controls(g));
         }
-        PanelTab::Time => {
-            out.push((HitZone::TimeSubtabTimer, g.time_subtab_timer));
-            out.push((HitZone::TimeSubtabStopwatch, g.time_subtab_stopwatch));
-            if state.time_subtab_stopwatch {
-                out.push((HitZone::StopwatchToggle, g.stopwatch_toggle));
-                out.push((HitZone::StopwatchReset, g.stopwatch_reset));
-            } else {
-                out.push((HitZone::TimerMinus, g.timer_minus));
-                out.push((HitZone::TimerToggle, g.timer_toggle));
-                out.push((HitZone::TimerPlus, g.timer_plus));
-                out.push((HitZone::TimerReset, g.timer_reset));
-            }
-        }
+        PanelTab::Time => out.extend(pomodoro_controls(g)),
         _ => {}
     }
 
     out
+}
+
+fn pomodoro_controls(g: &OverlayGeometry) -> [(HitZone, RectDip); 6] {
+    [
+        (HitZone::FocusPreset(0), g.presets[0]),
+        (HitZone::FocusPreset(1), g.presets[1]),
+        (HitZone::FocusPreset(2), g.presets[2]),
+        (HitZone::FocusMode, g.pomodoro_modes[0]),
+        (HitZone::TimerToggle, g.timer_toggle),
+        (HitZone::BreakMode, g.pomodoro_modes[1]),
+    ]
+}
+fn device_controls(g: &OverlayGeometry) -> impl Iterator<Item = (HitZone, RectDip)> {
+    use super::model::DeviceAction::*;
+    [
+        (HitZone::Device(Bluetooth), g.connect),
+        (HitZone::Device(Output), g.device_mute_hit),
+        (HitZone::DeviceVolumeBar, g.device_vol_hit),
+        (HitZone::DeviceBrightness, g.brightness_hit),
+    ]
+    .into_iter()
+    .filter(|(_, r)| r.width > 0.)
+    .chain(
+        [Wifi, Bluetooth, Dnd, Mic]
+            .map(HitZone::Device)
+            .into_iter()
+            .zip(g.quick),
+    )
+}
+fn done_controls(g: &OverlayGeometry) -> [(HitZone, RectDip); 2] {
+    if g.low_battery {
+        use super::model::DeviceAction::*;
+        return [
+            (HitZone::Device(Dismiss), g.done_actions[0]),
+            (HitZone::Device(SavePower), g.done_actions[1]),
+        ];
+    }
+    [
+        (HitZone::PomodoroDismiss, g.done_actions[0]),
+        (HitZone::PomodoroContinue, g.done_actions[1]),
+    ]
 }

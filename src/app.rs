@@ -47,6 +47,17 @@ use windows::Win32::{
 
 mod audit;
 mod input;
+#[derive(Clone, Copy)]
+struct PickerDrag {
+    from: usize,
+    to: usize,
+    start: u64,
+    last: u64,
+    x: f32,
+    y: f32,
+    tilt: f32,
+    dragging: bool,
+}
 pub(crate) mod widgets;
 
 const MEDIA: u32 = WM_APP + 22;
@@ -96,6 +107,9 @@ struct App {
     settings: Option<SettingsHost>,
     overlay: crate::render::Backend,
     previous: HWND,
+    picker_drag: Option<PickerDrag>,
+    caps_on: bool,
+    caps_down: bool,
     pressed: HitZone,
     focus: HitZone,
     hand: bool,
@@ -111,6 +125,7 @@ struct App {
     precise_wait: bool,
     native_timer: NativeTimerState,
     native_timer_enabled: bool,
+    chime_active: bool,
 }
 
 impl Drop for App {
@@ -305,6 +320,9 @@ pub fn run() -> Result<(), String> {
         overlay,
         previous: HWND::default(),
         settings: None,
+        picker_drag: None,
+        caps_on: unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 },
+        caps_down: false,
         pressed: HitZone::Outside,
         focus: HitZone::Outside,
         hand: false,
@@ -320,6 +338,7 @@ pub fn run() -> Result<(), String> {
         precise_wait: false,
         native_timer: NativeTimerState::new(),
         native_timer_enabled: observe.is_some() || !headless || idle_timer_test_secs.is_some(),
+        chime_active: false,
     };
     if simulate {
         app.sm.handle_event(&ToggleSimulatedMedia, now());
@@ -374,9 +393,21 @@ unsafe fn pump(hwnd: HWND) -> Result<(), String> {
         0,
         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
     );
+    use windows::Win32::UI::Input::{
+        RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE,
+    };
+    let keyboard = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 6,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: hwnd,
+    };
+    let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
+    let listening = RegisterRawInputDevices(&[keyboard], size).is_ok();
     let registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok();
     let _power_notifications: Vec<HPOWERNOTIFY> = [
         GUID_ACDC_POWER_SOURCE,
+        windows::Win32::System::SystemServices::GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS,
         GUID_BATTERY_PERCENTAGE_REMAINING,
         GUID_CONSOLE_DISPLAY_STATE,
     ]
@@ -425,8 +456,19 @@ unsafe fn pump(hwnd: HWND) -> Result<(), String> {
     if registered {
         let _ = WTSUnRegisterSessionNotification(hwnd);
     }
+    if listening {
+        let _ = RegisterRawInputDevices(
+            &[RAWINPUTDEVICE {
+                dwFlags: RIDEV_REMOVE,
+                hwndTarget: HWND::default(),
+                ..keyboard
+            }],
+            size,
+        );
+    }
     let _ = UnhookWinEvent(hook);
     let _ = UnregisterHotKey(Some(hwnd), 1);
+    let _ = UnregisterHotKey(Some(hwnd), 2);
     result
 }
 
@@ -485,6 +527,17 @@ impl App {
         let moving = !self.motion.is_settled(t);
         self.collapsing &= moving;
         let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, &g, t);
+        if let Some(d) = self.picker_drag.filter(|d| d.dragging && ui.mode_grid_open) {
+            let positions = ui.grid_items.iter().map(|i| i.rect).collect::<Vec<_>>();
+            let mut item = ui.grid_items.remove(d.from);
+            item.rect.x = d.x - g.local_body.x - item.rect.w / 2.;
+            item.rect.y = d.y - g.local_body.y - item.rect.h / 2.;
+            for (idx, sibling) in ui.grid_items.iter_mut().enumerate() {
+                sibling.rect = positions[idx + usize::from(idx >= d.to)];
+            }
+            ui.dragged_widget = Some((item.kind, if ui.reduced_motion { 0. } else { d.tilt }));
+            ui.grid_items.push(item);
+        }
         let mut focus = self.focus_rect();
         if focus.width > 0.0 && focus.height > 0.0 {
             focus.x -= g.local_body.x;
@@ -588,8 +641,8 @@ impl App {
                 .set_device_panel_visible(is_widget_panel_visible(s, PanelTab::Device));
         }
         let expanded = s.visual_state == VisualState::Expanded;
-        let guard = expanded && !s.panel_pinned;
-        let clock = expanded || (s.visual_state == VisualState::Idle && !s.config.show_mascot);
+        let guard = (expanded || s.fullscreen_peeked) && !s.panel_pinned;
+        let clock = expanded;
         let ctx = ScheduleContext {
             next_clock_ms: None,
             state_machine_deadline_ms: self.sm.next_deadline_ms(),
@@ -626,15 +679,20 @@ impl App {
         if self.services.is_none() {
             return;
         }
+        let cfg = &self.sm.state().config;
         unsafe {
             let _ = UnregisterHotKey(Some(self.hwnd), 1);
-            if self.sm.state().config.hotkey_enabled {
+            if cfg.hotkey_enabled {
                 let _ = RegisterHotKey(
                     Some(self.hwnd),
                     1,
                     MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
                     b'I' as u32,
                 );
+            }
+            let _ = UnregisterHotKey(Some(self.hwnd), 2);
+            if cfg.auto_hide_fullscreen && cfg.fullscreen_style == FullscreenStyle::TotalHide {
+                let _ = RegisterHotKey(Some(self.hwnd), 2, MOD_ALT | MOD_NOREPEAT, b'G' as u32);
             }
         }
     }
@@ -675,12 +733,15 @@ impl App {
                 CycleMediaSession | SessionPrevClicked | SessionNextClicked
             ) {
                 sys.media
-                    .set_preferred_session(s.selected_session_id.clone());
+                    .set_preferred_session(s.preferred_session_id.clone());
             }
             if matches!(event, ToggleSimulatedMedia) && s.media.is_none() {
                 post(MEDIA);
             }
             let id = &fx.remote_session_id;
+            if let Some(action) = fx.device_action {
+                sys.device.action(action);
+            }
             match fx.remote_cmd {
                 RemoteCmd::PlayPause => sys.media.send_play_pause(id),
                 RemoteCmd::Next => sys.media.send_next(id),
@@ -739,6 +800,7 @@ impl App {
             || fx.track_changed
             || fx.tab_changed
             || fx.mode_changed
+            || fx.grid_changed
             || fx.header_changed
             || fx.lyrics_changed
             || fx.clock_changed
@@ -751,7 +813,14 @@ impl App {
             if prev != g.state {
                 self.collapsing = prev == VisualState::Expanded;
             }
-            if fx.visual_changed || fx.tab_changed || fx.track_changed || fx.theme_changed {
+            if fx.visual_changed
+                || fx.tab_changed
+                || fx.track_changed
+                || fx.theme_changed
+                || fx.grid_changed
+                || fx.lyrics_changed
+                || fx.hud_changed
+            {
                 self.motion.retarget(
                     &g.metrics,
                     g.shape,
@@ -779,6 +848,21 @@ impl App {
             }
             if fx.exit {
                 PostQuitMessage(0);
+            }
+        }
+        if self.services.is_some() {
+            let (timer_finished, is_break) = {
+                let st = self.sm.state();
+                (st.timer.finished, st.timer.mode == PomodoroMode::Break)
+            };
+            if fx.timer_finished {
+                play_pomodoro_chime(is_break);
+                self.chime_active = true;
+                self.arm_shell(ShellTaskId::PomodoroChime, Some(t + 3_500));
+            } else if !timer_finished && self.chime_active {
+                self.chime_active = false;
+                self.arm_shell(ShellTaskId::PomodoroChime, None);
+                stop_pomodoro_chime();
             }
         }
         self.schedule();

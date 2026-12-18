@@ -249,6 +249,9 @@ impl RegionController {
         self.pending_shrink = None;
     }
 
+    pub(super) fn needs_initial_region(&self) -> bool {
+        self.applied.is_none()
+    }
     pub(super) fn pending_settle_delay_ms(&self) -> Option<u64> {
         let (_, deadline) = self.pending_shrink?;
         Some(

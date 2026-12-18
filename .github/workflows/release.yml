@@ -106,8 +106,8 @@ jobs:
           $ver = $env:RELEASE_VERSION
           $tag = "v$ver"
           $sha = (git rev-parse HEAD).Trim()
-          $isPre = if ($ver.StartsWith("0.")) { "true" } else { "false" }
-          $isLat = if ($ver.StartsWith("0.")) { "false" } else { "true" }
+          $isPre = "false"
+          $isLat = "true"
 
           "version=$ver" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
@@ -115,7 +115,7 @@ jobs:
           "is_prerelease=$isPre" >> $env:GITHUB_OUTPUT
           "is_latest=$isLat" >> $env:GITHUB_OUTPUT
 
-          $kindLabel = if ($isPre -eq "true") { "Pre-release · Rust Native (Windows.UI.Composition)" } else { "Stabil" }
+          $kindLabel = "Stabil · Rust Native (Windows.UI.Composition)"
           $exeSha = "${{ steps.pack.outputs.exe_sha256 }}"
           $zipName = "${{ steps.pack.outputs.zip_name }}"
           $zipSha = "${{ steps.pack.outputs.zip_sha256 }}"

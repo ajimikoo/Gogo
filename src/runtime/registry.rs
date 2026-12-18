@@ -76,7 +76,7 @@ pub const PRODUCTION_WIDGETS: WidgetRegistry<3> = WidgetRegistry::new([
     WidgetDescriptor::new(
         "time",
         PanelMode::Focus,
-        "Time",
+        "Pomodoro",
         &[RequiredService::Time],
         true,
         true,

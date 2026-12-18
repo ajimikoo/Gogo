@@ -492,9 +492,165 @@ pub fn query_process_memory_metrics() -> ProcessMemoryMetrics {
     out
 }
 
+const STARTUP_RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const STARTUP_VALUE_NAME: &str = "GogoIsland";
+
+/// Whether GogoIsland is registered to launch automatically on Windows sign-in
+/// via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+pub fn is_startup_enabled() -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = HSTRING::from(STARTUP_RUN_SUBKEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &subkey, Some(0), KEY_READ, &mut hkey).is_err() {
+            return false;
+        }
+        let name = HSTRING::from(STARTUP_VALUE_NAME);
+        let mut cb_data = 0u32;
+        let exists = RegQueryValueExW(hkey, &name, None, None, None, Some(&mut cb_data)).is_ok()
+            && cb_data > 0;
+        let _ = RegCloseKey(hkey);
+        exists
+    }
+}
+
+/// Enable or disable launch-at-login in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+pub fn set_startup_enabled(enabled: bool) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = HSTRING::from(STARTUP_RUN_SUBKEY);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &subkey,
+            Some(0),
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let name = HSTRING::from(STARTUP_VALUE_NAME);
+        let ok = if enabled {
+            match std::env::current_exe() {
+                Ok(exe) => {
+                    let cmd = format!("\"{}\"", exe.display());
+                    let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+                    let bytes = core::slice::from_raw_parts(
+                        wide.as_ptr() as *const u8,
+                        wide.len() * size_of::<u16>(),
+                    );
+                    RegSetValueExW(hkey, &name, Some(0), REG_SZ, Some(bytes)).is_ok()
+                }
+                Err(_) => false,
+            }
+        } else {
+            let _ = RegDeleteValueW(hkey, &name);
+            true
+        };
+        let _ = RegCloseKey(hkey);
+        ok
+    }
+}
+
+/// Synthesize a gentle, non-jarring two-note bell chime as a 16-bit mono PCM WAV in memory.
+fn build_chime_wav(freq1: f32, freq2: f32) -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 22_050;
+    const TOTAL_SAMPLES: usize = (SAMPLE_RATE as usize * 95) / 100; // 0.95 s
+    const NOTE2_START: usize = (SAMPLE_RATE as usize * 22) / 100; // 0.22 s
+    let data_bytes = (TOTAL_SAMPLES * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // Mono
+    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes()); // Byte rate
+    wav.extend_from_slice(&2u16.to_le_bytes()); // Block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // Bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    let note = |t: f32, freq: f32, decay: f32| -> f32 {
+        if t < 0.0 {
+            return 0.0;
+        }
+        let attack = (t / 0.015).min(1.0);
+        let env = attack * (-decay * t).exp();
+        let w = core::f32::consts::TAU * freq * t;
+        env * (w.sin() + 0.16 * (2.0 * w).sin())
+    };
+    for i in 0..TOTAL_SAMPLES {
+        let t1 = i as f32 / SAMPLE_RATE as f32;
+        let t2 = (i as isize - NOTE2_START as isize) as f32 / SAMPLE_RATE as f32;
+        let sample = (note(t1, freq1, 5.2) * 0.22 + note(t2, freq2, 4.4) * 0.26).clamp(-0.95, 0.95);
+        let pcm = (sample * i16::MAX as f32) as i16;
+        wav.extend_from_slice(&pcm.to_le_bytes());
+    }
+    wav
+}
+
+#[link(name = "winmm")]
+extern "system" {
+    fn PlaySoundW(psz_sound: *const u16, hmod: *mut core::ffi::c_void, fdw_sound: u32) -> i32;
+}
+
+/// Play a soft, non-blocking Pomodoro chime asynchronously from memory.
+pub fn play_pomodoro_chime(is_break: bool) {
+    use std::sync::OnceLock;
+    const SND_ASYNC: u32 = 0x0001;
+    const SND_NODEFAULT: u32 = 0x0002;
+    const SND_MEMORY: u32 = 0x0004;
+    static FOCUS_WAV: OnceLock<Vec<u8>> = OnceLock::new();
+    static BREAK_WAV: OnceLock<Vec<u8>> = OnceLock::new();
+    let wav = if is_break {
+        BREAK_WAV.get_or_init(|| build_chime_wav(659.25, 880.0))
+    } else {
+        FOCUS_WAV.get_or_init(|| build_chime_wav(523.25, 783.99))
+    };
+    unsafe {
+        let _ = PlaySoundW(
+            wav.as_ptr() as *const u16,
+            core::ptr::null_mut(),
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
+}
+
+/// Stop any active Pomodoro chime immediately.
+pub fn stop_pomodoro_chime() {
+    unsafe {
+        let _ = PlaySoundW(core::ptr::null(), core::ptr::null_mut(), 0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pomodoro_chime_wav_is_valid_pcm() {
+        let wav = build_chime_wav(523.25, 783.99);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert!(wav.len() > 44);
+    }
 
     #[test]
     fn process_memory_metrics_distinguish_working_set_private_ws_and_commit() {

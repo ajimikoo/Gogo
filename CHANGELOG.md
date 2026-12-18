@@ -4,13 +4,22 @@ Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor ve
 
 ## [Unreleased]
 
-- **Sprint R05 — Rust Native Foundation & Full Migration**:
-  - Mempromosikan aplikasi Rust Native (`Windows.UI.Composition` + D3D11 + D2D + DirectWrite + `windows-rs`) ke root repositori sebagai satu-satunya implementasi produksi (ADR-001).
-  - Menghapus implementasi C++20 lama, renderer Slint (`.slint`, `slint`, `slint-build`), renderer eksperimental Native R04 lama, serta infrastruktur `--renderer` / `renderer.txt`.
-  - Mengganti jendela Pengaturan dengan jendela Win32 dark-mode native murni (`src/ui/settings_window.rs`).
-  - Memangkas dependensi Cargo dari 304 crate menjadi 32 crate (4 dependensi langsung, 0 build-dependencies) dan ukuran biner Release dari 6.05 MiB menjadi 0.77 MiB (806,400 byte).
-  - Menambahkan probe click-through lintas proses berbasis Rust (`examples/click_receiver.rs`), regression test hover collapse + `frame_clock.suspend()`, serta validasi recovery scheduling produksi melalui `DeadlineScheduler` + `NativeTimerState`.
-  - Memigrasikan `build.ps1`, `tools/release.ps1`, CI GitHub Actions, serta otomatisasi rilis/versi (`pr-version.mjs`) ke Rust Native.
+## [v0.3.0] - 2026-12-18
+
+- **Pure Rust Native Foundation (`Windows.UI.Composition` + D3D11 + Direct2D + DirectWrite + Win32)**:
+  - Biner tunggal portabel (~0.9 MiB), zero idle timer wakeup, `WS_EX_NOACTIVATE` click-through penuh, tanpa WebView2/Electron/Slint, tanpa telemetri, dan tanpa perekaman mikrofon.
+- **Tampilan & Identitas 1:1 Apple Dynamic Island**:
+  - Maskot Laguna adaptif (Idle, Hover, Music, Focus, Break, Sleepy), pil header `⚙` / `🔒` / indikator widget, 3 permukaan material (**Apple OLED**, **Frosted Glass**, **Warm Paper**), serta **Widget Picker** 3 aplikasi dengan drag-to-reorder.
+- **Widget Music (Frameless) & Lirik Tersinkronisasi**:
+  - Prioritas sesi GSMTC `Playing > Paused`, artwork adaptif, kontrol transport + seekbar + volume inline, serta lirik `.lrc` lokal dan opt-in `lrclib.net`.
+- **Widget Pomodoro + SFX Lonceng Lembut**:
+  - Tata letak 2 kolom dengan cincin progres menyusut dari `100% → 0%`, preset `15m / 25m / 45m`, indikator `Sesi 1/4`, HUD `PomodoroDone`, dan SFX lonceng dua nada in-memory yang berulang lembut setiap 3,5 detik hingga ditutup.
+- **Widget Device & 5 HUD Kontekstual**:
+  - Strip baterai laptop (read-only) + perangkat Bluetooth, slider pil kapsul Volume & Kecerahan, tombol cepat **Wi-Fi / BT / DND / Mic** (endpoint mute WASAPI saja), serta 5 HUD kontekstual (Charging, Bluetooth Connected, Mic Mute, Caps Lock, Low Battery).
+- **Fullscreen Smart Peek & Total Hide**:
+  - Mode **Smart Peek** (garis tipis `48×3.5 DIP`, zona trigger `180×14 DIP` anti-flicker, hover-to-peek lalu hover-to-expand, tarik otomatis 500 ms, dan tembus HUD penting) serta **Total Hide** dengan pintasan global `Alt + G`.
+- **Pengaturan Win32 Dark-Mode 4 Tab**:
+  - Layout sidebar modern (`Tampilan`, `Widget`, `Perilaku`, `Tentang`) lengkap dengan urutan widget tersinkron 2 arah, pemilih monitor, kecepatan hover (`100 / 170 / 280 ms`), dan opsi Mulai saat Windows Menyala.
 
 ## [v0.2.0] (Pre-release · Prototipe)
 

@@ -358,11 +358,7 @@ fn paint_offscreen_island(
         0.0
     };
 
-    let bg_color = if u.high_contrast {
-        (0u8, 0, 0, 255)
-    } else {
-        (3u8, 3, 5, 255)
-    };
+    let bg_color = super::shell::surface_color(u.skin);
 
     // 1. Paint island shell matching `RetainedShell` (rounded body + concave shoulders).
     unsafe {
@@ -443,9 +439,9 @@ fn paint_offscreen_island(
         if is_notch {
             dc.PopAxisAlignedClip();
         }
-        if u.high_contrast {
-            let hc_brush = dc.CreateSolidColorBrush(&d2d_color((255, 255, 255, 220)), None)?;
-            dc.DrawRoundedRectangle(&rr, &hc_brush, 1.5 * dpi, None);
+        if u.skin == crate::core::model::SurfaceSkin::FrostedGlass {
+            let hc_brush = dc.CreateSolidColorBrush(&d2d_color((255, 255, 255, 31)), None)?;
+            dc.DrawRoundedRectangle(&rr, &hc_brush, 0.75, None);
         }
 
         // Clip content to body bounds (matches `content_container.SetClip(&shell.content_clip)`).
@@ -497,6 +493,25 @@ fn paint_offscreen_island(
                     dpi,
                 )?;
             }
+            Ink::SliderPill {
+                track,
+                fill,
+                frac,
+                radius,
+            } => {
+                super::components::paint_slider_pill_dc(
+                    dc,
+                    &device.d2d_factory,
+                    ox,
+                    oy,
+                    w,
+                    h,
+                    *track,
+                    *fill,
+                    *frac,
+                    *radius,
+                )?;
+            }
             Ink::GradientTile {
                 top,
                 bottom,
@@ -514,7 +529,7 @@ fn paint_offscreen_island(
                 wrap,
             } => {
                 let fmt = text_cache.get_or_create(&device.write, *size, *weight, *align, *wrap)?;
-                paint_text_dc(dc, ox, oy, w, h, text, &fmt, *color)?;
+                paint_text_dc(&device.write, dc, ox, oy, w, h, text, &fmt, *color)?;
             }
             Ink::Glyph(kind, color) => {
                 paint_glyph_dc(dc, &device.d2d_factory, ox, oy, w, h, *kind, *color, dpi)?;

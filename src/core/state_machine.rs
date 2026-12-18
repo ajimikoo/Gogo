@@ -8,18 +8,22 @@ use super::lyrics::{
     simulated_lyrics_for,
 };
 use super::model::{
-    count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceStatus, HudKind,
-    HudState, LyricsState, LyricsStatus, PanelMode, PanelTab, RemoteCmd, VisualState,
+    count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceAction,
+    DeviceStatus, FullscreenStyle, HudKind, HudState, LyricsState, LyricsStatus, PanelMode,
+    PanelTab, RemoteCmd, VisualState,
 };
+use super::model::{PomodoroMode, DEFAULT_WIDGET_ORDER, WIDGET_ORDERS};
 
 pub const HOVER_CLOSE_MS: u64 = 80;
-pub const HUD_HOLD_MS: u64 = 1400;
+pub const PEEK_RETRACT_MS: u64 = 500;
+pub const HUD_HOLD_MS: u64 = 2600;
 pub const TIMER_MIN_MINUTES: u32 = 1;
 pub const TIMER_MAX_MINUTES: u32 = 1439; // 23h 59m
 
 pub struct StateMachine {
     state: AppState,
     hover_leave_deadline_ms: Option<u64>,
+    peek_retract_deadline_ms: Option<u64>,
 }
 
 fn grid_index_for_mode(grid_modes: &[PanelMode], mode: PanelMode) -> i32 {
@@ -49,6 +53,14 @@ impl StateMachine {
         if !initial.active_mode.implemented() {
             initial.active_mode = PanelMode::Music;
         }
+        if !WIDGET_ORDERS.contains(&initial.config.widget_order) {
+            initial.config.widget_order = DEFAULT_WIDGET_ORDER;
+        }
+        initial.grid_modes = initial
+            .config
+            .widget_order
+            .map(PanelMode::from_tab)
+            .to_vec();
         initial.active_tab = initial.active_mode.tab();
         initial.grid_focus_idx = grid_index_for_mode(&initial.grid_modes, initial.active_mode);
         if let Some(media) = initial.media.as_mut() {
@@ -59,6 +71,7 @@ impl StateMachine {
         let mut sm = Self {
             state: initial,
             hover_leave_deadline_ms: None,
+            peek_retract_deadline_ms: None,
         };
         sm.state.visual_state = sm.resolve_visual_state();
         sm
@@ -77,13 +90,49 @@ impl StateMachine {
         self.hover_leave_deadline_ms
     }
 
+    fn is_fullscreen_hiding(&self) -> bool {
+        self.state.fullscreen_suppressed && self.state.config.auto_hide_fullscreen
+    }
+
+    fn is_urgent_hud(kind: HudKind) -> bool {
+        matches!(
+            kind,
+            HudKind::Volume
+                | HudKind::Mute
+                | HudKind::MicMute
+                | HudKind::LowBattery
+                | HudKind::PomodoroDone
+        )
+    }
+
     pub fn resolve_visual_state(&self) -> VisualState {
-        if self.state.tray_paused
-            || self.state.session_locked
-            || self.state.screen_off
-            || self.state.fullscreen_suppressed
-        {
+        if self.state.tray_paused || self.state.session_locked || self.state.screen_off {
             return VisualState::Hidden;
+        }
+        if self.is_fullscreen_hiding() {
+            if self.state.panel_open {
+                return VisualState::Expanded;
+            }
+            if self
+                .state
+                .hud
+                .as_ref()
+                .is_some_and(|h| Self::is_urgent_hud(h.kind))
+            {
+                return VisualState::Hud;
+            }
+            if self.state.fullscreen_peeked {
+                if (self.state.config.lyrics_enabled && self.state.media.is_some())
+                    || self.state.media.as_ref().is_some_and(|m| m.playing)
+                {
+                    return VisualState::CompactMusic;
+                }
+                return VisualState::Idle;
+            }
+            return match self.state.config.fullscreen_style {
+                FullscreenStyle::SmartPeek => VisualState::SmartPeek,
+                FullscreenStyle::TotalHide => VisualState::Hidden,
+            };
         }
         if self.state.panel_open {
             return VisualState::Expanded;
@@ -204,7 +253,9 @@ impl StateMachine {
         if self.state.active_mode != mode {
             fx.mode_switch_dir = if from_grid {
                 0
-            } else if (mode as i32) > (self.state.active_mode as i32) {
+            } else if self.state.grid_focus_idx
+                > grid_index_for_mode(&self.state.grid_modes, self.state.active_mode)
+            {
                 1
             } else {
                 -1
@@ -226,6 +277,44 @@ impl StateMachine {
     }
 
     fn sync_visual_and_effects(&mut self, prev: VisualState, effects: &mut AppEffects) {
+        // The completion survives suppression, hover, and transient device events.
+        if self.state.timer.finished {
+            self.state.panel_open = false;
+            self.state.panel_pinned = false;
+            self.hover_leave_deadline_ms = None;
+            self.state.hud = Some(HudState {
+                kind: HudKind::PomodoroDone,
+                value_pct: 0,
+                flag: self.state.timer.mode == PomodoroMode::Break,
+                expires_ms: u64::MAX,
+            });
+        } else if self
+            .state
+            .hud
+            .as_ref()
+            .is_some_and(|h| h.kind == HudKind::PomodoroDone)
+        {
+            self.state.hud = None;
+            effects.hud_changed = true;
+        }
+        if !self.state.timer.finished && !self.state.panel_open && self.state.low_pending {
+            let low = HudState {
+                kind: HudKind::LowBattery,
+                value_pct: self.state.device.battery_pct,
+                flag: false,
+                expires_ms: u64::MAX,
+            };
+            effects.hud_changed |= self.state.hud.as_ref() != Some(&low);
+            self.state.hud = Some(low);
+        } else if self
+            .state
+            .hud
+            .as_ref()
+            .is_some_and(|h| h.kind == HudKind::LowBattery)
+        {
+            self.state.hud = None;
+            effects.hud_changed = true;
+        }
         let next = self.resolve_visual_state();
         self.state.visual_state = next;
         if next != VisualState::Expanded {
@@ -245,15 +334,30 @@ impl StateMachine {
             self.state.panel_open = false;
             self.state.panel_pinned = false;
             self.state.hover_inside = false;
+            self.state.fullscreen_peeked = false;
             self.state.hud = None;
             self.hover_leave_deadline_ms = None;
+            self.peek_retract_deadline_ms = None;
         } else {
+            self.state.fullscreen_peeked = false;
+            self.peek_retract_deadline_ms = None;
             self.sync_projected_position(now_ms);
         }
         true
     }
 
     pub fn handle_event(&mut self, ev: &AppEvent, now_ms: u64) -> AppEffects {
+        if matches!(
+            ev,
+            AppEvent::TimerToggle | AppEvent::TimerSetMinutes(_) | AppEvent::SelectPomodoroMode(_)
+        ) && self
+            .state
+            .timer
+            .deadline_ms()
+            .is_some_and(|deadline| now_ms >= deadline)
+        {
+            return self.tick(now_ms);
+        }
         if matches!(ev, AppEvent::TickTimers) {
             return self.tick(now_ms);
         }
@@ -368,6 +472,9 @@ impl StateMachine {
             }
             AppEvent::ResetDefaults { language } => {
                 self.state.config = AppConfig::default();
+                self.state.grid_modes = DEFAULT_WIDGET_ORDER.map(PanelMode::from_tab).to_vec();
+                self.state.grid_focus_idx =
+                    grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                 self.state.config.language = *language;
                 self.state.hud = None;
                 self.state.music_volume_open = false;
@@ -426,10 +533,75 @@ impl StateMachine {
                     fx.sync_tray = true;
                 }
             }
+            AppEvent::SetAutoHideFullscreen(flag) => {
+                if self.state.config.auto_hide_fullscreen != *flag {
+                    self.state.config.auto_hide_fullscreen = *flag;
+                    if !*flag {
+                        self.state.fullscreen_peeked = false;
+                        self.peek_retract_deadline_ms = None;
+                    } else if self.state.fullscreen_suppressed {
+                        self.state.panel_open = false;
+                        self.state.panel_pinned = false;
+                        self.state.hover_inside = false;
+                        self.state.fullscreen_peeked = false;
+                        self.hover_leave_deadline_ms = None;
+                        self.peek_retract_deadline_ms = None;
+                    }
+                    fx.visual_changed = true;
+                    fx.hotkey_changed = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetFullscreenStyle(style) => {
+                if self.state.config.fullscreen_style != *style {
+                    self.state.config.fullscreen_style = *style;
+                    if *style == FullscreenStyle::TotalHide && self.is_fullscreen_hiding() {
+                        self.state.fullscreen_peeked = false;
+                        self.peek_retract_deadline_ms = None;
+                    }
+                    fx.visual_changed = true;
+                    fx.hotkey_changed = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetHoverOpenDelayMs(ms) => {
+                let normalized = match *ms {
+                    0..=135 => 100,
+                    136..=225 => 170,
+                    _ => 280,
+                };
+                if self.state.config.hover_open_delay_ms != normalized {
+                    self.state.config.hover_open_delay_ms = normalized;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::ToggleFullscreenPeek => {
+                if self.state.tray_paused || self.state.session_locked || self.state.screen_off {
+                    return;
+                }
+                if self.is_fullscreen_hiding() {
+                    self.hover_leave_deadline_ms = None;
+                    self.peek_retract_deadline_ms = None;
+                    if self.state.fullscreen_peeked || self.state.panel_open {
+                        self.state.fullscreen_peeked = false;
+                        self.state.panel_open = false;
+                        self.state.panel_pinned = false;
+                        self.state.mode_grid_open = false;
+                        self.state.grid_keyboard_focus = false;
+                        self.state.music_volume_open = false;
+                    } else {
+                        self.state.fullscreen_peeked = true;
+                        self.sync_projected_position(now_ms);
+                    }
+                    fx.visual_changed = true;
+                }
+            }
             AppEvent::FullscreenChanged(flag) => {
                 let prev = self.state.fullscreen_suppressed;
                 self.state.fullscreen_suppressed = *flag;
-                self.apply_suppression_change(*flag, prev, now_ms);
+                if self.state.config.auto_hide_fullscreen {
+                    self.apply_suppression_change(*flag, prev, now_ms);
+                }
             }
             AppEvent::SessionLockChanged(flag) => {
                 let prev = self.state.session_locked;
@@ -456,12 +628,43 @@ impl StateMachine {
                 }
             }
             AppEvent::PointerHoverChanged(flag) => {
+                if self.state.timer.finished || (self.state.low_pending && !self.state.panel_open) {
+                    self.state.hover_inside = *flag;
+                    return;
+                }
                 self.state.hover_inside = *flag;
-                if self.state.tray_paused
-                    || self.state.fullscreen_suppressed
-                    || self.state.session_locked
-                    || self.state.screen_off
-                {
+                if self.state.tray_paused || self.state.session_locked || self.state.screen_off {
+                    return;
+                }
+                if self.is_fullscreen_hiding() {
+                    if *flag {
+                        self.hover_leave_deadline_ms = None;
+                        self.peek_retract_deadline_ms = None;
+                        if !self.state.fullscreen_peeked {
+                            if self.state.config.fullscreen_style == FullscreenStyle::SmartPeek {
+                                self.state.fullscreen_peeked = true;
+                                self.sync_projected_position(now_ms);
+                            }
+                        } else if !self.state.panel_open {
+                            self.state.panel_open = true;
+                            self.state.panel_pinned = false;
+                            self.state.hud = None;
+                            if self.state.media.is_some()
+                                && self.state.active_mode == PanelMode::Music
+                            {
+                                self.sync_projected_position(now_ms);
+                            }
+                        }
+                    } else {
+                        if self.state.panel_open && !self.state.panel_pinned {
+                            self.hover_leave_deadline_ms =
+                                Some(now_ms.saturating_add(HOVER_CLOSE_MS));
+                        }
+                        if self.state.fullscreen_peeked && !self.state.panel_pinned {
+                            self.peek_retract_deadline_ms =
+                                Some(now_ms.saturating_add(PEEK_RETRACT_MS));
+                        }
+                    }
                     return;
                 }
                 if *flag {
@@ -481,7 +684,7 @@ impl StateMachine {
             }
             AppEvent::SummonFromKeyboard => {
                 if self.state.tray_paused
-                    || self.state.fullscreen_suppressed
+                    || self.is_fullscreen_hiding()
                     || self.state.session_locked
                     || self.state.screen_off
                 {
@@ -506,6 +709,9 @@ impl StateMachine {
                 }
             }
             AppEvent::EscapePressed => {
+                if !self.state.panel_open && !self.state.timer.finished {
+                    self.state.low_pending = false;
+                }
                 self.hover_leave_deadline_ms = None;
                 if self.state.panel_open {
                     if self.state.mode_grid_open {
@@ -533,6 +739,36 @@ impl StateMachine {
                     self.state.mode_grid_open = false;
                     self.state.grid_keyboard_focus = false;
                     self.state.music_volume_open = false;
+                }
+                if self.is_fullscreen_hiding() && self.state.fullscreen_peeked {
+                    self.state.fullscreen_peeked = false;
+                    self.peek_retract_deadline_ms = None;
+                }
+            }
+            AppEvent::SetSurfaceSkin(skin) => {
+                self.state.config.surface_skin = *skin;
+                fx.theme_changed = true;
+                fx.save_config = true;
+            }
+            AppEvent::SetWidgetOrder(order) => {
+                if WIDGET_ORDERS.contains(order) {
+                    self.state.config.widget_order = *order;
+                    self.state.grid_modes = order.map(PanelMode::from_tab).to_vec();
+                    self.state.grid_focus_idx =
+                        grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
+                    fx.header_changed = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::MoveWidget(from, to) => {
+                if self.state.mode_grid_open && *from < 3 && *to < 3 && from != to {
+                    let mode = self.state.grid_modes.remove(*from);
+                    self.state.grid_modes.insert(*to, mode);
+                    self.state.config.widget_order =
+                        std::array::from_fn(|i| self.state.grid_modes[i].tab());
+                    fx.header_changed = true;
+                    self.state.grid_focus_idx = *to as i32;
+                    fx.save_config = true;
                 }
             }
             AppEvent::SelectTab(tab) => {
@@ -628,8 +864,13 @@ impl StateMachine {
                     self.state.panel_pinned = !self.state.panel_pinned;
                     if self.state.panel_pinned {
                         self.hover_leave_deadline_ms = None;
+                        self.peek_retract_deadline_ms = None;
                     } else if !self.state.hover_inside {
                         self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
+                        if self.is_fullscreen_hiding() && self.state.fullscreen_peeked {
+                            self.peek_retract_deadline_ms =
+                                Some(now_ms.saturating_add(PEEK_RETRACT_MS));
+                        }
                     }
                     fx.header_changed = true;
                 }
@@ -664,8 +905,12 @@ impl StateMachine {
                         (cur_pos + 1) % n
                     };
                     let target_idx = ctrl_indices[next_pos];
-                    self.state.selected_session_id =
-                        Some(self.state.sessions[target_idx].id.clone());
+                    let target = &self.state.sessions[target_idx];
+                    self.state.preferred_session_id = Some(target.id.clone());
+                    if !target.playing && self.state.sessions.iter().any(|s| s.playing) {
+                        return;
+                    }
+                    self.state.selected_session_id = Some(target.id.clone());
                     self.state.lyrics = LyricsState::default();
                     self.state.active_lyric_idx = -1;
                     fx.cancel_lyrics_fetch = true;
@@ -768,19 +1013,21 @@ impl StateMachine {
                 self.state.sessions = sessions.clone();
                 let next_multi = count_controllable_sessions(&self.state.sessions) > 1;
                 fx.track_changed = prev_multi != next_multi;
+                let preferred = self
+                    .state
+                    .sessions
+                    .iter()
+                    .find(|s| Some(&s.id) == self.state.preferred_session_id.as_ref());
+                if preferred.is_none() {
+                    self.state.preferred_session_id = None;
+                }
                 if let Some(new_media) = media {
-                    // Guard against stale async GSMTC responses from a previously selected
-                    // session when the user just switched to another still-present session.
-                    if let Some(selected) = self.state.selected_session_id.as_ref() {
-                        if selected != &new_media.session_id {
-                            let still_present =
-                                self.state.sessions.iter().any(|s| &s.id == selected);
-                            if still_present {
-                                return;
-                            }
-                        }
+                    // Only reject a stale response if the explicit preference still wins.
+                    if preferred.is_some_and(|p| {
+                        p.id != new_media.session_id && (p.playing || !new_media.playing)
+                    }) {
+                        return;
                     }
-
                     let prev_any = self.state.media.is_some();
                     let session_switched =
                         prev_any
@@ -863,6 +1110,25 @@ impl StateMachine {
                 suppress_hud,
             } => {
                 self.apply_device_update(device, fx, now_ms, *suppress_hud);
+            }
+            AppEvent::CapsLock(on) => {
+                if self.can_show_device_hud_kind(HudKind::CapsLock) {
+                    self.state.hud = Some(HudState {
+                        kind: HudKind::CapsLock,
+                        value_pct: 0,
+                        flag: *on,
+                        expires_ms: now_ms.saturating_add(2200),
+                    });
+                    fx.hud_changed = true;
+                }
+            }
+            AppEvent::DeviceAction(action) => {
+                if matches!(action, DeviceAction::SavePower | DeviceAction::Dismiss) {
+                    self.state.low_pending = false;
+                }
+                if *action != DeviceAction::Dismiss {
+                    fx.device_action = Some(*action);
+                }
             }
             AppEvent::DeviceMuteToggleClicked => {
                 if self.state.device.audio_available {
@@ -1041,29 +1307,38 @@ impl StateMachine {
                 fx.exit = true;
             }
             // ---- Waktu (Timer / Stopwatch) ----
-            AppEvent::TimerToggle => {
-                let now = now_ms;
-                if self.state.timer.running {
-                    let rem = self.state.timer.remaining_at(now);
-                    self.state.timer.remaining_ms = rem;
-                    self.state.timer.anchor_mono_ms = now;
-                    if rem == 0 {
-                        self.state.timer.running = false;
-                        self.state.timer.finished = true;
-                        self.state.timer.remaining_ms = 0;
-                    }
+            AppEvent::SelectPomodoroMode(mode) => {
+                if self.state.timer.mode != *mode {
+                    self.state.timer.select_mode(*mode, now_ms);
+                    fx.clock_changed = true;
                 }
+            }
+            AppEvent::PomodoroDismiss | AppEvent::PomodoroContinue => {
                 if self.state.timer.finished {
-                    self.state.timer.reset_to_configured(now);
-                } else if self.state.timer.running {
-                    self.state.timer.running = false;
-                } else {
-                    if self.state.timer.remaining_ms == 0 {
-                        self.state.timer.remaining_ms =
-                            self.state.timer.configured_sec as u64 * 1000;
+                    let start = matches!(ev, AppEvent::PomodoroContinue);
+                    let mode = if start && self.state.timer.mode == PomodoroMode::Focus {
+                        PomodoroMode::Break
+                    } else {
+                        PomodoroMode::Focus
+                    };
+                    self.state.timer.select_mode(mode, now_ms);
+                    if start {
+                        self.state.timer.start(now_ms);
                     }
-                    self.state.timer.running = true;
-                    self.state.timer.anchor_mono_ms = now;
+                    fx.clock_changed = true;
+                    fx.hud_changed = true;
+                }
+            }
+            AppEvent::TimerToggle => {
+                let timer = &mut self.state.timer;
+                if timer.finished {
+                    timer.reset_to_configured(now_ms);
+                } else if timer.running {
+                    timer.remaining_ms = timer.remaining_at(now_ms);
+                    timer.running = false;
+                    timer.anchor_mono_ms = now_ms;
+                } else {
+                    timer.start(now_ms);
                 }
                 fx.visual_changed = true;
                 fx.clock_changed = true;
@@ -1118,6 +1393,20 @@ impl StateMachine {
         }
     }
 
+    fn can_show_device_hud_kind(&self, kind: HudKind) -> bool {
+        if self.state.timer.finished
+            || self.state.panel_open
+            || self.state.tray_paused
+            || self.state.session_locked
+            || self.state.screen_off
+        {
+            return false;
+        }
+        if self.is_fullscreen_hiding() && !self.state.fullscreen_peeked {
+            return Self::is_urgent_hud(kind);
+        }
+        true
+    }
     fn apply_device_update(
         &mut self,
         device: &DeviceStatus,
@@ -1127,6 +1416,23 @@ impl StateMachine {
     ) {
         let prev_dev = self.state.device.clone();
         self.state.device = device.clone();
+        if let Some(p) = self.state.connected.as_ref() {
+            self.state.connected = device
+                .peripherals
+                .iter()
+                .find(|other| other.id == p.id)
+                .cloned();
+            if self.state.connected.is_none()
+                && self
+                    .state
+                    .hud
+                    .as_ref()
+                    .is_some_and(|h| h.kind == HudKind::BluetoothConnected)
+            {
+                self.state.hud = None;
+                fx.hud_changed = true;
+            }
+        }
         let audio_changed = prev_dev.audio_available != device.audio_available
             || prev_dev.volume_pct != device.volume_pct
             || prev_dev.muted != device.muted;
@@ -1137,40 +1443,82 @@ impl StateMachine {
             || prev_dev.battery_pct != device.battery_pct
             || prev_dev.charging != device.charging;
 
-        if audio_changed
-            || bright_changed
-            || bat_changed
-            || prev_dev.output_name != device.output_name
-        {
-            fx.device_changed = true;
-            if bat_changed {
-                fx.clock_changed = true;
-            }
+        fx.device_changed |= prev_dev != *device;
+        fx.clock_changed |= bat_changed;
+        let low =
+            |d: &DeviceStatus| d.has_battery && !d.charging && (0..=15).contains(&d.battery_pct);
+        if !low(device) || !low(&prev_dev) {
+            self.state.low_pending = low(device);
         }
-
-        // Never interrupt active panel input with HUD; discard HUD if fullscreen/paused.
-        let can_hud = !suppress_hud
-            && !self.state.panel_open
-            && !self.state.tray_paused
-            && !self.state.fullscreen_suppressed
-            && !self.state.session_locked
-            && !self.state.screen_off;
-        if can_hud {
-            if audio_changed && device.audio_available && self.state.config.hud_volume_enabled {
+        if self.state.panel_open
+            && self.state.active_tab == PanelTab::Device
+            && prev_dev.output_name != device.output_name
+            && !device.output_name.is_empty()
+        {
+            self.state.flash_until = Some(now_ms.saturating_add(1800));
+        }
+        if !suppress_hud {
+            let new_bt = device
+                .peripherals
+                .iter()
+                .find(|p| !prev_dev.peripherals.iter().any(|old| old.id == p.id));
+            let transient = if let Some(p) = new_bt {
+                if self.can_show_device_hud_kind(HudKind::BluetoothConnected) {
+                    self.state.connected = Some(p.clone());
+                    Some((HudKind::BluetoothConnected, 3000, 0, false))
+                } else {
+                    None
+                }
+            } else if device.has_battery && device.charging && !prev_dev.charging {
+                self.can_show_device_hud_kind(HudKind::Charging).then_some((
+                    HudKind::Charging,
+                    2600,
+                    device.battery_pct,
+                    true,
+                ))
+            } else if prev_dev.mic_muted.is_some()
+                && device.mic_muted.is_some()
+                && prev_dev.mic_muted != device.mic_muted
+            {
+                self.can_show_device_hud_kind(HudKind::MicMute).then_some((
+                    HudKind::MicMute,
+                    2400,
+                    0,
+                    device.mic_muted == Some(true),
+                ))
+            } else {
+                None
+            };
+            if let Some((kind, duration, value_pct, flag)) = transient {
                 self.state.hud = Some(HudState {
-                    kind: if device.muted {
-                        HudKind::Mute
-                    } else {
-                        HudKind::Volume
-                    },
-                    value_pct: device.volume_pct,
-                    flag: device.muted,
-                    expires_ms: now_ms.saturating_add(HUD_HOLD_MS),
+                    kind,
+                    value_pct,
+                    flag,
+                    expires_ms: now_ms.saturating_add(duration),
                 });
                 fx.hud_changed = true;
+            } else if audio_changed
+                && device.audio_available
+                && self.state.config.hud_volume_enabled
+            {
+                let kind = if device.muted {
+                    HudKind::Mute
+                } else {
+                    HudKind::Volume
+                };
+                if self.can_show_device_hud_kind(kind) {
+                    self.state.hud = Some(HudState {
+                        kind,
+                        value_pct: device.volume_pct,
+                        flag: device.muted,
+                        expires_ms: now_ms.saturating_add(HUD_HOLD_MS),
+                    });
+                    fx.hud_changed = true;
+                }
             } else if bright_changed
                 && device.brightness_supported
                 && self.state.config.hud_brightness_enabled
+                && self.can_show_device_hud_kind(HudKind::Brightness)
             {
                 self.state.hud = Some(HudState {
                     kind: HudKind::Brightness,
@@ -1187,10 +1535,23 @@ impl StateMachine {
         let mut fx = AppEffects::default();
         let prev = self.state.visual_state;
 
+        if self.state.flash_until.is_some_and(|d| now_ms >= d) {
+            self.state.flash_until = None;
+            fx.device_changed = true;
+        }
         if let Some(deadline) = self.hover_leave_deadline_ms {
             if now_ms >= deadline {
                 self.hover_leave_deadline_ms = None;
                 if self.state.panel_open && !self.state.panel_pinned && !self.state.hover_inside {
+                    self.state.panel_open = false;
+                }
+            }
+        }
+        if let Some(deadline) = self.peek_retract_deadline_ms {
+            if now_ms >= deadline {
+                self.peek_retract_deadline_ms = None;
+                if !self.state.hover_inside && !self.state.panel_pinned {
+                    self.state.fullscreen_peeked = false;
                     self.state.panel_open = false;
                 }
             }
@@ -1215,6 +1576,10 @@ impl StateMachine {
                 self.state.timer.running = false;
                 self.state.timer.finished = true;
                 self.state.timer.remaining_ms = 0;
+                if self.state.timer.mode == PomodoroMode::Focus {
+                    self.state.timer.sessions_done = (self.state.timer.sessions_done + 1).min(4);
+                }
+                fx.hud_changed = true;
                 fx.timer_finished = true;
                 fx.visual_changed = true;
                 fx.clock_changed = true;
@@ -1246,10 +1611,16 @@ impl StateMachine {
                 None => t,
             });
         };
+        if let Some(d) = self.state.flash_until {
+            consider(d);
+        }
         if let Some(d) = self.hover_leave_deadline_ms {
             consider(d);
         }
-        if let Some(h) = self.state.hud.as_ref() {
+        if let Some(d) = self.peek_retract_deadline_ms {
+            consider(d);
+        }
+        if let Some(h) = self.state.hud.as_ref().filter(|h| h.expires_ms != u64::MAX) {
             consider(h.expires_ms);
         }
         if let Some(d) = self.state.timer.deadline_ms() {

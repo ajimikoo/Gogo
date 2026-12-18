@@ -46,10 +46,10 @@ impl IslandWidget for DeviceWidget {
 
     fn layout_spec(&self, _state: &AppState) -> WidgetLayoutSpec {
         WidgetLayoutSpec {
-            compact_width: 192.0,
-            compact_height: 30.0,
-            expanded_width: 392.0,
-            expanded_height: 132.0,
+            compact_width: 196.0,
+            compact_height: 36.0,
+            expanded_width: 456.0,
+            expanded_height: 198.0,
         }
     }
 
@@ -78,6 +78,8 @@ impl IslandWidget for DeviceWidget {
         matches!(
             event,
             AppEvent::RealDeviceUpdated { .. }
+                | AppEvent::DeviceAction(_)
+                | AppEvent::CapsLock(_)
                 | AppEvent::DeviceMuteToggleClicked
                 | AppEvent::DeviceVolumeRatio(_)
                 | AppEvent::DeviceVolumeDelta(_)
