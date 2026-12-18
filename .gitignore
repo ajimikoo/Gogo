@@ -1,6 +1,7 @@
 /build/
 /out/
 /dist/
+/artifacts/
 /.vs/
 *.pdb
 *.ilk
@@ -9,8 +10,6 @@
 *.tlog
 *.lastbuildstate
 CMakeUserPresets.json
+/target/
 target/
 *.patch
-
-# Rust build outputs
-/rust/target*
