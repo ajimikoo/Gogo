@@ -38,9 +38,11 @@ pub enum VisualState {
     CompactMusic,
     Expanded,
     Hud,
+    SmartPeek,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PanelTab {
     Music,
     Time,
@@ -81,14 +83,14 @@ impl PanelMode {
     pub fn accent(self) -> Rgb {
         match self {
             PanelMode::Music => Rgb {
-                r: 0xFF,
-                g: 0x95,
-                b: 0x85,
+                r: 255,
+                g: 45,
+                b: 85,
             },
             PanelMode::Focus => Rgb {
                 r: 0xFF,
-                g: 0xAC,
-                b: 0x42,
+                g: 159,
+                b: 10,
             },
             PanelMode::Today => Rgb {
                 r: 0xFF,
@@ -111,9 +113,9 @@ impl PanelMode {
                 b: 0xFF,
             },
             PanelMode::Device => Rgb {
-                r: 0x5B,
-                g: 0xEF,
-                b: 0xB1,
+                r: 10,
+                g: 132,
+                b: 255,
             },
             PanelMode::System => Rgb {
                 r: 0xBA,
@@ -292,6 +294,12 @@ pub enum HudKind {
     Volume,
     Mute,
     Brightness,
+    PomodoroDone,
+    Charging,
+    BluetoothConnected,
+    MicMute,
+    CapsLock,
+    LowBattery,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -303,7 +311,30 @@ pub struct HudState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct Peripheral {
+    pub id: String,
+    pub name: String,
+    pub battery: Option<u8>,
+    pub mouse: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceAction {
+    Output,
+    Wifi,
+    Bluetooth,
+    Dnd,
+    Mic,
+    SavePower,
+    Dismiss,
+    Brightness(i32),
+}
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceStatus {
+    pub peripherals: Vec<Peripheral>,
+    pub mic_muted: Option<bool>,
+    pub wifi: Option<bool>,
+    pub bluetooth: Option<bool>,
+    pub dnd: Option<bool>,
     pub audio_available: bool,
     pub volume_pct: i32,
     pub muted: bool,
@@ -315,9 +346,42 @@ pub struct DeviceStatus {
     pub brightness_pct: i32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceSkin {
+    #[default]
+    AppleOled,
+    FrostedGlass,
+    WarmPaper,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullscreenStyle {
+    #[default]
+    SmartPeek,
+    TotalHide,
+}
+
+pub const HOVER_DELAY_PRESETS_MS: [u32; 3] = [100, 170, 280];
+
+pub const WIDGET_ORDERS: [[PanelTab; 3]; 6] = {
+    use PanelTab::*;
+    [
+        [Music, Time, Device],
+        [Music, Device, Time],
+        [Time, Music, Device],
+        [Time, Device, Music],
+        [Device, Music, Time],
+        [Device, Time, Music],
+    ]
+};
+pub const DEFAULT_WIDGET_ORDER: [PanelTab; 3] = WIDGET_ORDERS[0];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    pub surface_skin: SurfaceSkin,
+    pub widget_order: [PanelTab; 3],
     pub shape: OverlayShape,
     pub scale: PanelScale,
     pub hide_when_idle: bool,
@@ -333,11 +397,16 @@ pub struct AppConfig {
     pub first_run_hint_shown: bool,
     pub lyrics_enabled: bool,
     pub lyrics_online_enabled: bool,
+    pub auto_hide_fullscreen: bool,
+    pub fullscreen_style: FullscreenStyle,
+    pub hover_open_delay_ms: u32,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            surface_skin: SurfaceSkin::default(),
+            widget_order: DEFAULT_WIDGET_ORDER,
             shape: OverlayShape::Notch,
             scale: PanelScale::Standard,
             hide_when_idle: false,
@@ -353,13 +422,26 @@ impl Default for AppConfig {
             first_run_hint_shown: false,
             lyrics_enabled: false,
             lyrics_online_enabled: false,
+            auto_hide_fullscreen: true,
+            fullscreen_style: FullscreenStyle::SmartPeek,
+            hover_open_delay_ms: 170,
         }
     }
 }
 
-/// Countdown timer state (Waktu widget, local to the process lifetime).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PomodoroMode {
+    #[default]
+    Focus,
+    Break,
+}
+pub const FOCUS_PRESETS: [u32; 3] = [15, 25, 45];
+pub const BREAK_MINUTES: u32 = 5;
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimerState {
+    pub mode: PomodoroMode,
+    pub sessions_done: u8,
+    pub focus_minutes: u32,
     /// Last configured duration in seconds (default 25 minutes).
     pub configured_sec: u32,
     /// Remaining milliseconds at `anchor_mono_ms` when running, or frozen remaining when paused.
@@ -372,6 +454,9 @@ pub struct TimerState {
 impl Default for TimerState {
     fn default() -> Self {
         Self {
+            mode: PomodoroMode::Focus,
+            sessions_done: 0,
+            focus_minutes: 25,
             configured_sec: 25 * 60,
             remaining_ms: 25 * 60 * 1000,
             running: false,
@@ -382,6 +467,22 @@ impl Default for TimerState {
 }
 
 impl TimerState {
+    pub fn select_mode(&mut self, mode: PomodoroMode, now: u64) {
+        self.mode = mode;
+        self.configured_sec = 60
+            * match mode {
+                PomodoroMode::Focus => self.focus_minutes,
+                PomodoroMode::Break => BREAK_MINUTES,
+            };
+        self.reset_to_configured(now);
+    }
+    pub fn start(&mut self, now: u64) {
+        if self.mode == PomodoroMode::Focus && self.sessions_done == 4 {
+            self.sessions_done = 0;
+        }
+        self.running = true;
+        self.anchor_mono_ms = now;
+    }
     /// Configured duration in whole minutes.
     pub fn configured_minutes(&self) -> u32 {
         self.configured_sec / 60
@@ -418,6 +519,8 @@ impl TimerState {
     /// Set the configured duration (1..=1439 minutes) and reset.
     pub fn set_minutes(&mut self, minutes: u32, now_ms: u64) {
         let clamped = minutes.clamp(1, 1439);
+        self.focus_minutes = clamped;
+        self.mode = PomodoroMode::Focus;
         self.configured_sec = clamped * 60;
         self.anchor_mono_ms = now_ms;
         self.reset_to_configured(now_ms);
@@ -457,10 +560,15 @@ pub struct AppState {
     pub grid_focus_idx: i32,
     pub media: Option<MediaTrack>,
     pub sessions: Vec<MediaSessionInfo>,
+    /// Explicit session choice, independent of the current playback winner.
+    pub preferred_session_id: Option<String>,
     pub selected_session_id: Option<String>,
     pub playlist_index: usize,
     pub playlist: Vec<MediaTrack>,
     pub hud: Option<HudState>,
+    pub low_pending: bool,
+    pub flash_until: Option<u64>,
+    pub connected: Option<Peripheral>,
     pub device: DeviceStatus,
     pub clock_hour: u8,
     pub clock_minute: u8,
@@ -468,6 +576,7 @@ pub struct AppState {
     pub high_contrast: bool,
     pub tray_paused: bool,
     pub fullscreen_suppressed: bool,
+    pub fullscreen_peeked: bool,
     pub session_locked: bool,
     pub screen_off: bool,
     pub system_reduced_motion: bool,
@@ -485,7 +594,7 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            grid_modes: vec![PanelMode::Music, PanelMode::Device, PanelMode::Focus],
+            grid_modes: DEFAULT_WIDGET_ORDER.map(PanelMode::from_tab).to_vec(),
             config: AppConfig::default(),
             visual_state: VisualState::Idle,
             active_tab: PanelTab::Music,
@@ -495,10 +604,14 @@ impl Default for AppState {
             grid_focus_idx: 0,
             media: None,
             sessions: Vec::new(),
+            preferred_session_id: None,
             selected_session_id: None,
             playlist_index: 0,
             playlist: simulated_playlist(),
             hud: None,
+            low_pending: false,
+            flash_until: None,
+            connected: None,
             device: DeviceStatus::default(),
             clock_hour: 9,
             clock_minute: 41,
@@ -506,6 +619,7 @@ impl Default for AppState {
             high_contrast: false,
             tray_paused: false,
             fullscreen_suppressed: false,
+            fullscreen_peeked: false,
             session_locked: false,
             screen_off: false,
             system_reduced_motion: false,
@@ -533,6 +647,12 @@ impl AppState {
     }
 
     /// Width-expanding lyrics layout condition used by the app controller.
+    pub fn has_synced_lyrics(&self) -> bool {
+        matches!(
+            self.lyrics.status,
+            LyricsStatus::Synced | LyricsStatus::Simulated
+        ) && !self.lyrics.lines.is_empty()
+    }
     pub fn lyrics_panel_open(&self) -> bool {
         self.visual_state == VisualState::Expanded
             && self.active_mode == PanelMode::Music
@@ -543,6 +663,8 @@ impl AppState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
+    SetSurfaceSkin(SurfaceSkin),
+    SetWidgetOrder([PanelTab; 3]),
     SetShape(OverlayShape),
     SetScale(PanelScale),
     SetHideWhenIdle(bool),
@@ -562,6 +684,10 @@ pub enum AppEvent {
     SetReducedMotion(bool),
     SetSystemReducedMotion(bool),
     SetSlowMotion(bool),
+    SetAutoHideFullscreen(bool),
+    SetFullscreenStyle(FullscreenStyle),
+    SetHoverOpenDelayMs(u32),
+    ToggleFullscreenPeek,
     FullscreenChanged(bool),
     SessionLockChanged(bool),
     ScreenOffChanged(bool),
@@ -574,6 +700,7 @@ pub enum AppEvent {
     SummonFromKeyboard,
     EscapePressed,
     ClickedOutside,
+    MoveWidget(usize, usize),
     SelectTab(PanelTab),
     SelectMode(PanelMode),
     ToggleModeGrid,
@@ -598,6 +725,8 @@ pub enum AppEvent {
         device: DeviceStatus,
         suppress_hud: bool,
     },
+    CapsLock(bool),
+    DeviceAction(DeviceAction),
     DeviceMuteToggleClicked,
     DeviceVolumeRatio(f32),
     DeviceVolumeDelta(i32),
@@ -611,6 +740,9 @@ pub enum AppEvent {
     TickTimers,
     TrayQuit,
     // Student widgets: Waktu (timer + stopwatch)
+    SelectPomodoroMode(PomodoroMode),
+    PomodoroDismiss,
+    PomodoroContinue,
     TimerToggle,
     TimerReset,
     TimerSetMinutes(u32),
@@ -660,6 +792,7 @@ pub struct AppEffects {
     pub sync_tray: bool,
     pub immediate: bool,
     pub exit: bool,
+    pub device_action: Option<DeviceAction>,
     pub remote_cmd: RemoteCmd,
     pub remote_session_id: String,
     /// Set once when the countdown timer transitions to finished.

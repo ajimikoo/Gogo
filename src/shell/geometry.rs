@@ -17,31 +17,49 @@ pub use crate::core::layout::{
 
 use crate::core::model::{AppState, VisualState};
 
-/// Compute the dynamic compact pill width in DIP (matching C++ character-width
-/// measurement heuristic so 1-line compact lyrics cleanly span 156..392 DIP).
+/// Measure only the current synchronized line. Clock mode uses the base width.
 pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
-    if state.visual_state != VisualState::CompactMusic || !state.config.lyrics_enabled {
-        return 0.0;
+    use crate::core::model::LyricsStatus;
+    if state.visual_state != VisualState::CompactMusic
+        || !state.config.lyrics_enabled
+        || !matches!(
+            state.lyrics.status,
+            LyricsStatus::Synced | LyricsStatus::Simulated
+        )
+    {
+        return 0.;
     }
-    let Some(m) = &state.media else {
-        return 0.0;
-    };
-    let active_text = state
+    let Some(text) = state
         .lyrics
         .lines
         .get(state.active_lyric_idx as usize)
         .map(|l| l.text.trim())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| m.title.trim());
+        .filter(|s| !s.is_empty())
+    else {
+        return 0.;
+    };
+    let width = measure_line(text).unwrap_or_else(|_| text.chars().count() as f32 * 6.5);
+    (width + 64.).clamp(186., 390.) * state.config.scale.factor()
+}
 
-    if active_text.is_empty() {
-        return COMPACT_MUSIC_WIDTH_DIP;
-    }
-
-    // Average ~6.4 DIP per glyph at 12.2sp SemiBold + cover (22) + waveform (20) + chrome padding (~54).
-    let text_dip = active_text.chars().count() as f32 * 6.5;
-    let total = (76.0 + text_dip).clamp(COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP);
-    total * state.config.scale.factor()
+fn measure_line(text: &str) -> windows::core::Result<f32> {
+    use windows::{core::w, Win32::Graphics::DirectWrite::*};
+    thread_local! {static FORMAT:windows::core::Result<(IDWriteFactory,IDWriteTextFormat)>=(||unsafe{
+    let factory:IDWriteFactory=DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+    let format=factory.CreateTextFormat(w!("Segoe UI"),None,DWRITE_FONT_WEIGHT_SEMI_BOLD,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,12.,w!(""))?;
+    Ok((factory,format))})(); }
+    FORMAT.with(|pair| unsafe {
+        let (factory, format) = pair.as_ref().map_err(Clone::clone)?;
+        let layout = factory.CreateTextLayout(
+            &text.encode_utf16().collect::<Vec<_>>(),
+            format,
+            16384.,
+            36.,
+        )?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut metrics)?;
+        Ok(metrics.width)
+    })
 }
 
 /// Convert a surface-local DIP X coordinate along `track` into a `[0.0, 1.0]` ratio.

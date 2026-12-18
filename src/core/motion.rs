@@ -27,12 +27,6 @@ pub struct ShellMotionConfig {
 
 /// Centralized motion tokens for shell and content transitions (R02-D).
 ///
-/// Tuned for continuous, minimal-overshoot Apple-like settling:
-/// - Expand: ~290-340 ms (target 260-360 ms), overshoot <= 2%
-/// - Collapse: ~230-270 ms (target 200-300 ms), slightly faster than expansion
-/// - Compact width & mode navigation: ~200-250 ms (target 180-260 ms)
-/// - Lyrics: ~200-280 ms (target 180-320 ms)
-/// - Press feedback: ~90-130 ms (target 80-150 ms)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionTokens {
     pub shell: ShellMotionConfig,
@@ -44,51 +38,32 @@ pub struct MotionTokens {
     pub reduced_motion_immediate: bool,
 }
 
-pub const SELAT05_MOTION: ShellMotionConfig = ShellMotionConfig {
-    open_width: SpringTuning {
-        damping_ratio: 0.87,
-        period_ms: 36,
-    },
-    open_height: SpringTuning {
-        damping_ratio: 0.89,
-        period_ms: 38,
-    },
-    open_radius: SpringTuning {
-        damping_ratio: 0.88,
-        period_ms: 37,
-    },
-    close_width: SpringTuning {
-        damping_ratio: 0.92,
-        period_ms: 30,
-    },
-    close_height: SpringTuning {
-        damping_ratio: 0.93,
-        period_ms: 28,
-    },
-    close_radius: SpringTuning {
-        damping_ratio: 0.92,
-        period_ms: 29,
-    },
-    tab_resize: SpringTuning {
-        damping_ratio: 0.90,
-        period_ms: 30,
-    },
-    auxiliary: SpringTuning {
-        damping_ratio: 0.90,
-        period_ms: 32,
-    },
+// Unit mass. The public period is rounded to milliseconds for legacy callers.
+pub const ELASTIC: SpringTuning = SpringTuning {
+    damping_ratio: 23. / (2. * 17.029386),
+    period_ms: 59,
 };
-
+pub const CRITICAL: SpringTuning = SpringTuning {
+    damping_ratio: 1.,
+    period_ms: 67,
+};
+pub const SELAT05_MOTION: ShellMotionConfig = ShellMotionConfig {
+    open_width: ELASTIC,
+    open_height: ELASTIC,
+    open_radius: ELASTIC,
+    close_width: ELASTIC,
+    close_height: ELASTIC,
+    close_radius: ELASTIC,
+    tab_resize: CRITICAL,
+    auxiliary: CRITICAL,
+};
 pub const MOTION_TOKENS: MotionTokens = MotionTokens {
     shell: SELAT05_MOTION,
     compact_width: SpringTuning {
         damping_ratio: 0.90,
         period_ms: 29,
     },
-    mode_navigation: SpringTuning {
-        damping_ratio: 0.90,
-        period_ms: 30,
-    },
+    mode_navigation: CRITICAL,
     content_reveal: SpringTuning {
         damping_ratio: 0.94,
         period_ms: 28,
@@ -112,6 +87,7 @@ impl Default for ShellMotionConfig {
 
 #[derive(Clone, Copy, Debug)]
 pub struct SpringScalar {
+    pub natural_frequency: f64,
     pub pos0: f32,
     pub vel0: f32,
     pub target: f32,
@@ -123,6 +99,7 @@ pub struct SpringScalar {
 impl Default for SpringScalar {
     fn default() -> Self {
         Self {
+            natural_frequency: 1000. / 56.,
             pos0: 0.0,
             vel0: 0.0,
             target: 0.0,
@@ -167,8 +144,7 @@ impl SpringScalar {
             return (self.target, 0.0);
         }
         let t = elapsed_ms as f64 / 1000.0;
-        let tau = (self.period_ms as f64 / 1000.0).max(0.001);
-        let wn = 1.0 / tau;
+        let wn = self.natural_frequency;
         let z = (self.damping_ratio as f64).max(0.01);
         let c1 = self.pos0 as f64 - self.target as f64;
         let v0 = self.vel0 as f64;
@@ -227,10 +203,17 @@ impl SpringScalar {
         }
         let (cur_p, cur_v) = self.eval_at(now_ms);
         self.pos0 = cur_p;
-        self.vel0 = cur_v;
+        self.vel0 = if tuning == CRITICAL { 0. } else { cur_v };
         self.target = new_target;
         self.damping_ratio = tuning.damping_ratio;
         self.period_ms = eff_period;
+        self.natural_frequency = if tuning == ELASTIC {
+            290_f64.sqrt()
+        } else if tuning == CRITICAL {
+            225_f64.sqrt()
+        } else {
+            1000. / tuning.period_ms.max(1) as f64
+        } / if slow_motion { 4. } else { 1. };
         self.start_ms = now_ms;
     }
 
@@ -340,11 +323,7 @@ impl ShellMotionModel {
         } else {
             SELAT05_MOTION.tab_resize
         };
-        let r_t = if expanding {
-            SELAT05_MOTION.open_radius
-        } else {
-            SELAT05_MOTION.close_radius
-        };
+        let r_t = w_t;
 
         let launch = expanding && self.is_settled(now_ms) && m.width > self.width.target;
         self.primed = launch && !slow_motion && self.width.target > 0.0;
@@ -357,7 +336,7 @@ impl ShellMotionModel {
         if launch {
             let rate = if slow_motion { 1.0 } else { 4.0 };
             self.width.vel0 = rate * (m.width - self.width.pos0);
-            self.height.vel0 = rate * (m.height - self.height.pos0);
+            self.height.vel0 = rate * 0.5 * (m.height - self.height.pos0);
             // Composition otherwise spends the first submitted frame at the
             // identical resting pose. Start partway through the first interval
             // (3 ms, below half a 144 Hz frame), never on reversals.

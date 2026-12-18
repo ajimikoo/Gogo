@@ -83,12 +83,12 @@ fn idle_notch_metrics_and_surface_placement() {
         false,
     );
     assert!(g.visible);
-    assert!((g.metrics.width - 120.0).abs() < 0.01);
-    assert!((g.metrics.height - 30.0).abs() < 0.01);
-    assert!((g.metrics.corner_radius - 11.0).abs() < 0.01);
-    assert!((g.metrics.shoulder - 10.0).abs() < 0.01);
+    assert!((g.metrics.width - 196.0).abs() < 0.01);
+    assert!((g.metrics.height - 36.0).abs() < 0.01);
+    assert!((g.metrics.corner_radius - 18.0).abs() < 0.01);
+    assert!((g.metrics.shoulder - 14.0).abs() < 0.01);
     assert!((g.metrics.top_gap - 0.0).abs() < 0.01);
-    assert!((g.body_dip.x - (960.0 - 60.0)).abs() < 0.01);
+    assert!((g.body_dip.x - (960.0 - 98.0)).abs() < 0.01);
     assert!((g.body_dip.y - 0.0).abs() < 0.01);
     assert!(g.body_px.width > 0);
     assert_eq!(
@@ -122,9 +122,9 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         false,
     );
-    assert!((cap_idle.metrics.width - 120.0).abs() < 0.01);
-    assert!((cap_idle.metrics.height - 30.0).abs() < 0.01);
-    assert!((cap_idle.metrics.corner_radius - 15.0).abs() < 0.01);
+    assert!((cap_idle.metrics.width - 196.0).abs() < 0.01);
+    assert!((cap_idle.metrics.height - 36.0).abs() < 0.01);
+    assert!((cap_idle.metrics.corner_radius - 18.0).abs() < 0.01);
     assert!((cap_idle.metrics.shoulder - 0.0).abs() < 0.01);
     assert!((cap_idle.metrics.top_gap - 10.0).abs() < 0.01);
     assert!((cap_idle.body_dip.y - 10.0).abs() < 0.01);
@@ -139,8 +139,8 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         true,
     );
-    assert!((compact.metrics.width - 192.0).abs() < 0.01);
-    assert!((compact.metrics.height - 30.0).abs() < 0.01);
+    assert!((compact.metrics.width - 196.0).abs() < 0.01);
+    assert!((compact.metrics.height - 36.0).abs() < 0.01);
 
     let hud = compute_geometry(
         OverlayShape::Capsule,
@@ -152,9 +152,9 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         false,
     );
-    assert!((hud.metrics.width - 244.0).abs() < 0.01);
-    assert!((hud.metrics.height - 48.0).abs() < 0.01);
-    assert!((hud.metrics.corner_radius - 24.0).abs() < 0.01);
+    assert!((hud.metrics.width - 318.0).abs() < 0.01);
+    assert!((hud.metrics.height - 44.0).abs() < 0.01);
+    assert!((hud.metrics.corner_radius - 22.0).abs() < 0.01);
     assert!((hud.metrics.top_gap - 10.0).abs() < 0.01);
 
     let small = compute_geometry(
@@ -167,8 +167,8 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         true,
     );
-    assert!((small.metrics.width - 392.0 * 0.90).abs() < 0.05);
-    assert!((small.metrics.height - 182.0 * 0.90).abs() < 0.05);
+    assert!((small.metrics.width - 412.0 * 0.90).abs() < 0.05);
+    assert!((small.metrics.height - 190.0 * 0.90).abs() < 0.05);
 
     let large = compute_geometry(
         OverlayShape::Notch,
@@ -180,8 +180,8 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Device,
         false,
     );
-    assert!((large.metrics.width - 392.0 * 1.15).abs() < 0.05);
-    assert!((large.metrics.height - 132.0 * 1.15).abs() < 0.05);
+    assert!((large.metrics.width - 456.0 * 1.15).abs() < 0.05);
+    assert!((large.metrics.height - 198.0 * 1.15).abs() < 0.05);
 
     let lyrics = compute_geometry(
         OverlayShape::Notch,
@@ -193,7 +193,7 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         true,
     );
-    assert!((lyrics.metrics.height - 244.0).abs() < 0.01);
+    assert!((lyrics.metrics.height - 250.0).abs() < 0.01);
 }
 
 #[test]
@@ -468,24 +468,9 @@ fn music_volume_open_and_multi_session_hit_targets() {
         ),
         HitZone::MusicVolumeTrack
     );
-    assert_eq!(
-        hit_test_local_dip(
-            &g,
-            g.session_prev_hit.center_x(),
-            g.session_prev_hit.center_y(),
-            PanelTab::Music
-        ),
-        HitZone::SessionPrev
-    );
-    assert_eq!(
-        hit_test_local_dip(
-            &g,
-            g.session_next_hit.center_x(),
-            g.session_next_hit.center_y(),
-            PanelTab::Music
-        ),
-        HitZone::SessionNext
-    );
+    assert_eq!(g.session_prev_hit.width, 0.0);
+    assert_eq!(g.session_next_hit.width, 0.0);
+    assert_eq!(g.badge_rect.width, 0.0);
     // When controls are not clickable (still morphing) clicks fall through to Body.
     let gated = gogoisland::core::layout::hit_test_local_dip_with(
         &g,
@@ -522,7 +507,7 @@ fn device_and_time_and_grid_hit_targets() {
             dev.device_mute_hit.center_y(),
             PanelTab::Device
         ),
-        HitZone::DeviceMute
+        HitZone::Device(DeviceAction::Output)
     );
     assert_eq!(
         hit_test_local_dip(
@@ -559,78 +544,32 @@ fn device_and_time_and_grid_hit_targets() {
         ),
         HitZone::TimerToggle
     );
-    assert_eq!(
-        hit_test_local_dip(
-            &time_timer,
-            time_timer.timer_minus.center_x(),
-            time_timer.timer_minus.center_y(),
-            PanelTab::Time
-        ),
-        HitZone::TimerMinus
-    );
-    assert_eq!(
-        hit_test_local_dip(
-            &time_timer,
-            time_timer.timer_plus.center_x(),
-            time_timer.timer_plus.center_y(),
-            PanelTab::Time
-        ),
-        HitZone::TimerPlus
-    );
-    assert_eq!(
-        hit_test_local_dip(
-            &time_timer,
-            time_timer.timer_reset.center_x(),
-            time_timer.timer_reset.center_y(),
-            PanelTab::Time
-        ),
-        HitZone::TimerReset
-    );
-    assert_eq!(
-        hit_test_local_dip(
-            &time_timer,
-            time_timer.time_subtab_stopwatch.center_x(),
-            time_timer.time_subtab_stopwatch.center_y(),
-            PanelTab::Time
-        ),
-        HitZone::TimeSubtabStopwatch
-    );
-
-    let time_sw = compute_geometry_ext(
-        OverlayShape::Notch,
-        VisualState::Expanded,
-        PanelScale::Standard,
-        wa(),
-        1.0,
-        false,
-        PanelTab::Time,
-        false,
-        false,
-        false,
-        3,
-        0.0,
-        false,
-        true,
-    );
-    assert_eq!(
-        hit_test_local_dip(
-            &time_sw,
-            time_sw.stopwatch_toggle.center_x(),
-            time_sw.stopwatch_toggle.center_y(),
-            PanelTab::Time
-        ),
-        HitZone::StopwatchToggle
-    );
-    assert_eq!(
-        hit_test_local_dip(
-            &time_sw,
-            time_sw.stopwatch_reset.center_x(),
-            time_sw.stopwatch_reset.center_y(),
-            PanelTab::Time
-        ),
-        HitZone::StopwatchReset
-    );
-
+    for (i, rect) in time_timer.presets.iter().enumerate() {
+        assert_eq!(
+            hit_test_local_dip(
+                &time_timer,
+                rect.center_x(),
+                rect.center_y(),
+                PanelTab::Time
+            ),
+            HitZone::FocusPreset(i as u8)
+        );
+    }
+    for (rect, zone) in time_timer
+        .pomodoro_modes
+        .iter()
+        .zip([HitZone::FocusMode, HitZone::BreakMode])
+    {
+        assert_eq!(
+            hit_test_local_dip(
+                &time_timer,
+                rect.center_x(),
+                rect.center_y(),
+                PanelTab::Time
+            ),
+            zone
+        );
+    }
     let grid = compute_geometry_ext(
         OverlayShape::Notch,
         VisualState::Expanded,
@@ -647,7 +586,7 @@ fn device_and_time_and_grid_hit_targets() {
         false,
         false,
     );
-    assert!((grid.metrics.height - 124.0).abs() < 0.01);
+    assert!((grid.metrics.height - 156.0).abs() < 0.01);
     for i in 0..3 {
         let cell = grid.grid_cells[i];
         assert_eq!(
@@ -683,7 +622,7 @@ fn geometry_from_app_state_matches_flags() {
     assert!(g.music_volume_open);
     assert!(g.time_stopwatch_selected);
     assert_eq!(g.visible_grid_count, 3);
-    assert!((g.metrics.height - 244.0).abs() < 0.01);
+    assert!((g.metrics.height - 232.0).abs() < 0.01);
 }
 
 // ---------------------------------------------------------------------------
@@ -771,8 +710,8 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
     let mut m = ShellMotionModel::default();
     m.snap_to(&g0.metrics, OverlayShape::Notch, true, 0);
     assert!(m.is_settled(0));
-    assert!((m.sample(0).width - 120.0).abs() < 0.01);
-    assert!((m.target_width() - 120.0).abs() < 0.01);
+    assert!((m.sample(0).width - 196.0).abs() < 0.01);
+    assert!((m.target_width() - 196.0).abs() < 0.01);
 
     m.retarget(
         &g1.metrics,
@@ -786,9 +725,9 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
     );
     let init = m.initial_motion();
     assert!(init.width > 0.0);
-    assert!(init.initial_width > 120.0);
-    assert!((m.target_width() - 392.0).abs() < 0.01);
-    assert!((m.target_height() - 182.0).abs() < 0.01);
+    assert!(init.initial_width > 196.0);
+    assert!((m.target_width() - 412.0).abs() < 0.01);
+    assert!((m.target_height() - 190.0).abs() < 0.01);
 
     assert!(!m.is_settled(100));
     assert!(!m.controls_clickable(&g1, 100, true));
@@ -798,7 +737,7 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
 
     let live = m.live_contour_geometry(&g1, 150);
     assert!(live.visible);
-    assert!(live.metrics.width > 120.0 && live.metrics.width < 392.0);
+    assert!(live.metrics.width > 196.0 && live.metrics.width < 412.0);
     assert!(
         (live.local_body.x + live.local_body.width * 0.5 - g1.surface_dip.width * 0.5).abs() < 0.01
     );
@@ -922,21 +861,28 @@ fn fullscreen_lock_screenoff_suppress_overlay_and_clear_hud() {
     );
     assert!(fx.hud_changed);
     assert_eq!(sm.state().visual_state, VisualState::Hud);
+    // Under Fase 4, default fullscreen style is SmartPeek; switch to TotalHide
+    // here to verify full suppression behavior.
+    let _ = sm.handle_event(
+        &AppEvent::SetFullscreenStyle(FullscreenStyle::TotalHide),
+        190,
+    );
     let fx = sm.handle_event(&AppEvent::FullscreenChanged(true), 200);
     assert!(sm.state().hud.is_none());
     assert!(!sm.state().panel_open);
     assert_eq!(sm.state().visual_state, VisualState::Hidden);
     assert!(fx.visual_changed);
 
-    // Hover is ignored during suppression.
+    // Hover and Ctrl+Alt+I summon are ignored during TotalHide suppression.
     let _ = sm.handle_event(&AppEvent::PointerHoverChanged(true), 300);
     assert!(!sm.state().panel_open);
     let _ = sm.handle_event(&AppEvent::SummonFromKeyboard, 310);
     assert!(!sm.state().panel_open);
 
-    // A device update while suppressed shows no HUD.
+    // Non-urgent HUD (brightness) while suppressed shows no HUD.
     let mut dev2 = dev.clone();
-    dev2.volume_pct = 70;
+    dev2.brightness_supported = true;
+    dev2.brightness_pct = 70;
     let _ = sm.handle_event(
         &AppEvent::RealDeviceUpdated {
             device: dev2,
@@ -1271,8 +1217,8 @@ fn modes_grid_cycle_and_escape_behavior() {
     assert_eq!(sm.state().grid_focus_idx, 1);
     let _ = sm.handle_event(&AppEvent::GridConfirmFocused, 130);
     assert!(!sm.state().mode_grid_open);
-    assert_eq!(sm.state().active_mode, PanelMode::Device);
-    assert_eq!(sm.state().active_tab, PanelTab::Device);
+    assert_eq!(sm.state().active_mode, PanelMode::Focus);
+    assert_eq!(sm.state().active_tab, PanelTab::Time);
 
     // Escape closes grid first, then panel.
     let _ = sm.handle_event(&AppEvent::ToggleModeGrid, 140);
@@ -1288,7 +1234,7 @@ fn modes_grid_cycle_and_escape_behavior() {
     let _ = sm.handle_event(&AppEvent::SelectMode(PanelMode::Music), 180);
     let fx = sm.handle_event(&AppEvent::CycleModeStep(1), 190);
     assert!(fx.mode_changed);
-    assert_eq!(sm.state().active_mode, PanelMode::Device);
+    assert_eq!(sm.state().active_mode, PanelMode::Focus);
 }
 
 #[test]
@@ -1739,10 +1685,13 @@ fn geometry_scales_across_dpi_ui_scales_and_negative_multimonitor_coords() {
                             <= 1
                     );
                     // Maximum expanded lyrics body height scales cleanly around 244 DIP.
-                    assert!((g.local_body.height - 244.0 * scale.factor()).abs() < 0.05);
+                    assert!((g.local_body.height - 250.0 * scale.factor()).abs() < 0.05);
                     // Lyrics box fits cleanly inside body and strictly above seek track.
                     assert!(g.lyric_rect.right() <= g.local_body.right());
-                    assert!(g.lyric_rect.bottom() <= g.seek_track.y + 1.0);
+                    assert!(
+                        g.lyric_rect.y >= g.play_hit.bottom()
+                            && g.lyric_rect.bottom() <= g.local_body.bottom()
+                    );
                     // Symmetric horizontal placement relative to monitor center.
                     let left_margin = g.local_body.x;
                     let right_margin = g.surface_dip.width - g.local_body.right();
@@ -1869,8 +1818,9 @@ fn multi_session_arrows_appear_only_when_two_plus_controllable_sessions() {
     });
     assert!(s.has_multi_sessions());
     let multi = compute_geometry_for_state(&s, WorkAreaDip::default(), 1.0);
-    assert!(multi.session_prev_hit.width > 0.0);
-    assert!(multi.session_next_hit.width > 0.0);
+    assert_eq!(multi.session_prev_hit.width, 0.0);
+    assert_eq!(multi.session_next_hit.width, 0.0);
+    assert_eq!(multi.cover_x, single.cover_x);
 }
 
 #[test]
@@ -2086,12 +2036,12 @@ fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
 
         let dur = settled_at.expect("expand spring must settle within 200 frames");
         assert!(
-            (180..=450).contains(&dur),
+            (620..=690).contains(&dur),
             "unexpected expand duration {dur}ms at {hz}Hz"
         );
         assert!(
-            max_overshoot <= delta_w * 0.02 + 0.5,
-            "overshoot {max_overshoot} exceeds 2% bound at {hz}Hz"
+            (0.055..0.065).contains(&(max_overshoot / delta_w)),
+            "overshoot {max_overshoot} outside elastic spring envelope at {hz}Hz"
         );
 
         // Analytical spring evaluation must be identical at t = 1_120 regardless of refresh rate.
@@ -2512,5 +2462,363 @@ fn hover_leave_during_artwork_change_and_after_music_session_removal() {
     let fx_idle = sm.tick(idle_deadline);
     assert!(fx_idle.visual_changed);
     assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+}
+
+#[test]
+fn picker_reorder_survives_reload_and_drives_cycle_and_selection() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SummonFromKeyboard, 10);
+    sm.handle_event(&AppEvent::ToggleModeGrid, 20);
+    assert!(!sm.handle_event(&AppEvent::MoveWidget(3, 1), 25).save_config);
+    assert!(sm.handle_event(&AppEvent::MoveWidget(2, 0), 30).save_config);
+    let order = [PanelTab::Device, PanelTab::Music, PanelTab::Time];
+    assert_eq!(sm.state().config.widget_order, order);
+    let mut restored = StateMachine::new(sm.state().clone());
+    restored.handle_event(&AppEvent::GridNavigate(-1), 40);
+    restored.handle_event(&AppEvent::GridConfirmFocused, 50);
+    assert_eq!(restored.state().active_tab, PanelTab::Device);
+    restored.handle_event(&AppEvent::CycleModeStep(1), 60);
+    assert_eq!(restored.state().active_tab, PanelTab::Music);
+    restored.handle_event(
+        &AppEvent::SetWidgetOrder([PanelTab::Music, PanelTab::Device, PanelTab::Time]),
+        70,
+    );
+    restored.handle_event(&AppEvent::CycleModeStep(1), 80);
+    assert_eq!(restored.state().active_tab, PanelTab::Device);
+}
+
+#[test]
+fn playing_youtube_replaces_preferred_paused_spotify_and_returns_when_paused() {
+    let mut sm = StateMachine::default();
+    let update = |spotify, youtube, chosen: &str| AppEvent::RealMediaUpdated {
+        media: Some(MediaTrack {
+            playing: if chosen == "Spotify" {
+                spotify
+            } else {
+                youtube
+            },
+            ..real_track(chosen, "Song", "Artist")
+        }),
+        sessions: vec![
+            MediaSessionInfo {
+                playing: spotify,
+                ..session("Spotify", true)
+            },
+            MediaSessionInfo {
+                playing: youtube,
+                ..session("YouTube", true)
+            },
+        ],
+    };
+    sm.handle_event(&update(true, true, "YouTube"), 10);
+    sm.handle_event(&AppEvent::SessionNextClicked, 11);
+    sm.handle_event(&update(true, true, "Spotify"), 12);
+    sm.handle_event(&update(false, true, "YouTube"), 13);
+    assert_eq!(sm.state().media.as_ref().unwrap().session_id, "YouTube");
+    sm.handle_event(&update(false, false, "Spotify"), 14);
+    assert_eq!(sm.state().media.as_ref().unwrap().session_id, "Spotify");
+}
+
+#[test]
+fn pomodoro_completion_persists_and_counts_only_focus() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::TimerSetMinutes(15), 0);
+    sm.handle_event(&AppEvent::TimerToggle, 1);
+    for session in 1..=4 {
+        let done = sm.next_deadline_ms().unwrap();
+        assert!(sm.tick(done).timer_finished);
+        assert_eq!(sm.state().timer.sessions_done, session);
+        assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::PomodoroDone);
+        assert_eq!(sm.next_deadline_ms(), None);
+        sm.handle_event(&AppEvent::PointerHoverChanged(true), done + 1);
+        // PomodoroDone is an urgent HUD and breaks through over fullscreen.
+        sm.handle_event(&AppEvent::FullscreenChanged(true), done + 2);
+        assert_eq!(sm.state().visual_state, VisualState::Hud);
+        sm.handle_event(&AppEvent::SessionLockChanged(true), done + 2);
+        assert_eq!(sm.state().visual_state, VisualState::Hidden);
+        sm.handle_event(&AppEvent::SessionLockChanged(false), done + 3);
+        sm.handle_event(&AppEvent::FullscreenChanged(false), done + 3);
+        assert!(!sm.tick(done + 120000).timer_finished);
+        assert_eq!(sm.state().visual_state, VisualState::Hud);
+        let g = compute_geometry_for_state(sm.state(), wa(), 1.);
+        assert_eq!((g.metrics.width, g.metrics.height), (376., 52.));
+        for (r, zone) in g
+            .done_actions
+            .iter()
+            .zip([HitZone::PomodoroDismiss, HitZone::PomodoroContinue])
+        {
+            assert_eq!(
+                hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Music),
+                zone
+            );
+        }
+        sm.handle_event(&AppEvent::PomodoroContinue, done + 120001);
+        assert_eq!(sm.state().timer.mode, PomodoroMode::Break);
+        let end = sm.next_deadline_ms().unwrap();
+        assert_eq!(end, done + 120001 + BREAK_MINUTES as u64 * 60000);
+        assert!(sm.tick(end).timer_finished);
+        assert_eq!(sm.state().timer.sessions_done, session);
+        sm.handle_event(&AppEvent::PomodoroContinue, end + 1);
+        assert_eq!(sm.state().timer.mode, PomodoroMode::Focus);
+        assert_eq!(sm.state().timer.configured_minutes(), 15);
+        assert_eq!(sm.state().timer.sessions_done, session % 4);
+    }
+}
+
+#[test]
+fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
+    let mut sm = StateMachine::default();
+    let mut d = DeviceStatus {
+        has_battery: true,
+        battery_pct: 16,
+        mic_muted: Some(false),
+        ..Default::default()
+    };
+    let update = |d: &DeviceStatus| AppEvent::RealDeviceUpdated {
+        device: d.clone(),
+        suppress_hud: false,
+    };
+    sm.handle_event(&update(&d), 0);
+    assert!(sm.state().hud.is_none());
+    let check = |sm: &StateMachine, kind, width, height, deadline| {
+        assert_eq!(sm.state().hud.as_ref().unwrap().kind, kind);
+        let g = compute_geometry_for_state(sm.state(), wa(), 1.);
+        assert_eq!((g.metrics.width, g.metrics.height), (width, height));
+        assert_eq!(sm.next_deadline_ms(), deadline);
+    };
+    sm.handle_event(&AppEvent::CapsLock(true), 1);
+    check(&sm, HudKind::CapsLock, 264., 44., Some(2201));
+    d.mic_muted = Some(true);
+    sm.handle_event(&update(&d), 10);
+    check(&sm, HudKind::MicMute, 264., 44., Some(2410));
+    d.peripherals.push(Peripheral {
+        id: "mouse1".into(),
+        name: "Mouse".into(),
+        mouse: true,
+        battery: None,
+    });
+    sm.handle_event(&update(&d), 20);
+    check(&sm, HudKind::BluetoothConnected, 304., 50., Some(3020));
+    d.peripherals[0].battery = Some(45);
+    sm.handle_event(&update(&d), 30);
+    assert_eq!(sm.next_deadline_ms(), Some(3020));
+    sm.tick(3020);
+    assert!(sm.state().hud.is_none());
+    d.battery_pct = 15;
+    sm.handle_event(&update(&d), 3030);
+    sm.tick(90000);
+    check(&sm, HudKind::LowBattery, 352., 50., None);
+    let g = compute_geometry_for_state(sm.state(), wa(), 1.);
+    for (r, action) in g
+        .done_actions
+        .into_iter()
+        .zip([DeviceAction::Dismiss, DeviceAction::SavePower])
+    {
+        assert_eq!(
+            hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Music),
+            HitZone::Device(action)
+        );
+    }
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 90001);
+    assert!(!sm.state().panel_open);
+    let fx = sm.handle_event(&AppEvent::DeviceAction(DeviceAction::SavePower), 90002);
+    assert_eq!(fx.device_action, Some(DeviceAction::SavePower));
+    d.battery_pct = 12;
+    sm.handle_event(&update(&d), 90003);
+    assert!(sm.state().hud.is_none());
+    d.charging = true;
+    sm.handle_event(&update(&d), 90004);
+    check(&sm, HudKind::Charging, 318., 44., Some(92604));
+    d.charging = false;
+    sm.handle_event(&update(&d), 90005);
+    check(&sm, HudKind::LowBattery, 352., 50., None);
+}
+
+#[test]
+fn laptop_is_read_only_and_only_empty_slots_offer_connect() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 0);
+    sm.handle_event(&AppEvent::SelectMode(PanelMode::Device), 1);
+    let g = compute_geometry_for_state(sm.state(), wa(), 1.);
+    assert_eq!((g.metrics.width, g.metrics.height), (456., 198.));
+    assert_eq!(
+        hit_test_local_dip(
+            &g,
+            g.local_body.x + 36.,
+            g.local_body.y + 61.,
+            PanelTab::Device
+        ),
+        HitZone::Body
+    );
+    let hit = |r: RectDip| hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Device);
+    assert_eq!(hit(g.connect), HitZone::Device(DeviceAction::Bluetooth));
+    assert_eq!(hit(g.brightness_track), HitZone::DeviceBrightness);
+    for (r, action) in g.quick.into_iter().zip([
+        DeviceAction::Wifi,
+        DeviceAction::Bluetooth,
+        DeviceAction::Dnd,
+        DeviceAction::Mic,
+    ]) {
+        assert_eq!(hit(r), HitZone::Device(action));
+    }
+    let device = DeviceStatus {
+        output_name: "USB".into(),
+        peripherals: vec![Peripheral::default()],
+        ..Default::default()
+    };
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device,
+            suppress_hud: false,
+        },
+        10,
+    );
+    assert_eq!(sm.next_deadline_ms(), Some(1810));
+    assert_eq!(
+        compute_geometry_for_state(sm.state(), wa(), 1.)
+            .connect
+            .width,
+        0.
+    );
+    assert!(sm.tick(1810).device_changed);
+    assert_eq!(sm.next_deadline_ms(), None);
+}
+
+#[test]
+fn fullscreen_smart_peek_retract_hit_zone_and_hover_glide() {
+    let mut sm = StateMachine::default();
+    assert!(sm.state().config.auto_hide_fullscreen);
+    assert_eq!(
+        sm.state().config.fullscreen_style,
+        FullscreenStyle::SmartPeek
+    );
+
+    // Entering fullscreen retracts to SmartPeek (48x3.5 DIP handle, 240x24 DIP trigger).
+    let fx = sm.handle_event(&AppEvent::FullscreenChanged(true), 100);
+    assert!(fx.visual_changed);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+
+    let g = compute_geometry_for_state(sm.state(), wa(), 1.0);
+    assert!(g.visible);
+    assert_eq!((g.metrics.width, g.metrics.height), (48.0, 3.5));
+    // Trigger zone is centered 180x14 DIP along top edge; clicks below it pass through.
+    let cx = g.surface_dip.width * 0.5;
+    assert!(point_in_surface_contour(&g, cx, 8.0));
+    assert!(point_in_surface_contour(&g, cx - 85.0, 12.0));
+    assert!(!point_in_surface_contour(&g, cx, 18.0));
+    assert!(!point_in_surface_contour(&g, cx - 95.0, 6.0));
+
+    // Hovering top trigger glides island down to Compact (Idle).
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 200);
+    assert!(sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    // Leaving pointer schedules retract after ~500ms.
+    sm.handle_event(&AppEvent::PointerHoverChanged(false), 300);
+    assert_eq!(sm.next_deadline_ms(), Some(800));
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+    let fx = sm.tick(800);
+    assert!(fx.visual_changed);
+    assert!(!sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+    assert_eq!(sm.next_deadline_ms(), None);
+}
+
+#[test]
+fn fullscreen_urgent_huds_break_through_and_retract() {
+    let mut sm = StateMachine::default();
+    let base_dev = DeviceStatus {
+        audio_available: true,
+        volume_pct: 50,
+        muted: false,
+        brightness_supported: true,
+        brightness_pct: 60,
+        has_battery: true,
+        battery_pct: 40,
+        charging: false,
+        mic_muted: Some(false),
+        ..Default::default()
+    };
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: base_dev.clone(),
+            suppress_hud: true,
+        },
+        50,
+    );
+    sm.handle_event(&AppEvent::FullscreenChanged(true), 100);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+
+    // Urgent Volume HUD breaks through over fullscreen and returns to SmartPeek when done.
+    let mut vol_dev = base_dev.clone();
+    vol_dev.volume_pct = 75;
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: vol_dev.clone(),
+            suppress_hud: false,
+        },
+        200,
+    );
+    assert_eq!(sm.state().visual_state, VisualState::Hud);
+    assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::Volume);
+    let deadline = sm.next_deadline_ms().unwrap();
+    sm.tick(deadline);
+    assert!(sm.state().hud.is_none());
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+
+    // Urgent MicMute HUD breaks through.
+    let mut mic_dev = vol_dev.clone();
+    mic_dev.mic_muted = Some(true);
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: mic_dev.clone(),
+            suppress_hud: false,
+        },
+        4000,
+    );
+    assert_eq!(sm.state().visual_state, VisualState::Hud);
+    assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::MicMute);
+
+    // Urgent LowBattery HUD breaks through.
+    let mut low_dev = mic_dev;
+    low_dev.battery_pct = 12;
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: low_dev,
+            suppress_hud: false,
+        },
+        4100,
+    );
+    assert_eq!(sm.state().visual_state, VisualState::Hud);
+    assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::LowBattery);
+}
+
+#[test]
+fn fullscreen_total_hide_and_alt_g_manual_peek() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(
+        &AppEvent::SetFullscreenStyle(FullscreenStyle::TotalHide),
+        10,
+    );
+    sm.handle_event(&AppEvent::FullscreenChanged(true), 100);
+    assert_eq!(sm.state().visual_state, VisualState::Hidden);
+    let g = compute_geometry_for_state(sm.state(), wa(), 1.0);
+    assert!(!g.visible);
+
+    // Alt+G toggles manual peek on/off.
+    sm.handle_event(&AppEvent::ToggleFullscreenPeek, 200);
+    assert!(sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+    sm.handle_event(&AppEvent::ToggleFullscreenPeek, 300);
+    assert!(!sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::Hidden);
+}
+
+#[test]
+fn fullscreen_auto_hide_disabled_keeps_island_visible() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SetAutoHideFullscreen(false), 10);
+    sm.handle_event(&AppEvent::FullscreenChanged(true), 100);
     assert_eq!(sm.state().visual_state, VisualState::Idle);
 }

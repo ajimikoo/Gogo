@@ -4,10 +4,6 @@ use HitZone::*;
 
 impl App {
     fn activate(&mut self, z: HitZone) {
-        let s = self.sm.state();
-        if z == HitZone::TimerToggle && s.timer.finished {
-            self.sm.handle_event(&AppEvent::TimerReset, now());
-        }
         let Some(event) = zone_activation_event(z, self.sm.state()) else {
             return;
         };
@@ -49,17 +45,38 @@ impl App {
         let live = self.motion.live_contour_geometry(&g, t);
         let (local_x, local_y) = (x as f32 / g.dpi_scale, y as f32 / g.dpi_scale);
         let inside = point_in_surface_contour(&live, local_x, local_y);
+        if id == WM_MOUSEMOVE && !inside && self.sm.state().hover_inside {
+            self.hover(false);
+            return;
+        }
         if id == WM_MOUSEMOVE && inside && !self.sm.state().hover_inside {
+            let s = self.sm.state();
+            let is_smart_peek = s.visual_state == VisualState::SmartPeek;
+            let use_hover_delay = self.services.is_some()
+                && !s.panel_open
+                && !is_smart_peek
+                && s.config.hover_open_delay_ms > 0;
+            let arm_expand_hover = is_smart_peek && self.services.is_some();
             let mut tracking = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
+                dwFlags: if use_hover_delay || arm_expand_hover {
+                    TME_LEAVE | TME_HOVER
+                } else {
+                    TME_LEAVE
+                },
                 hwndTrack: self.hwnd,
-                dwHoverTime: 0,
+                dwHoverTime: if use_hover_delay || arm_expand_hover {
+                    s.config.hover_open_delay_ms.max(170)
+                } else {
+                    0
+                },
             };
             unsafe {
                 let _ = TrackMouseEvent(&mut tracking);
             }
-            self.hover(true);
+            if !use_hover_delay {
+                self.hover(true);
+            }
             return;
         }
         let s = self.sm.state();
@@ -81,17 +98,38 @@ impl App {
         match id {
             WM_MOUSEWHEEL => {
                 let delta = (w.0 >> 16) as i16 as i32;
-                if matches!(zone, DeviceMute | DeviceVolumeBar | MusicVolumeTrack) {
+                if zone == DeviceBrightness {
+                    self.dispatch(DeviceAction(crate::core::model::DeviceAction::Brightness(
+                        (s.device.brightness_pct + 2 * delta.signum()).clamp(0, 100),
+                    )));
+                } else if matches!(zone, DeviceMute | DeviceVolumeBar | MusicVolumeTrack) {
                     self.dispatch(DeviceVolumeDelta(
                         2 * delta.signum() * (delta.abs() / 120).max(1),
                     ));
                 } else if !matches!(zone, Outside | SeekBar) && t - self.last_wheel >= 320 {
                     self.last_wheel = t;
-                    self.dispatch(CycleModeStep(-delta.signum()));
+                    self.dispatch(if s.mode_grid_open {
+                        GridNavigate(-delta.signum())
+                    } else {
+                        CycleModeStep(-delta.signum())
+                    });
                 }
                 return;
             }
             WM_LBUTTONDOWN if zone.is_control() => {
+                if zone.is_grid_cell_zone() {
+                    let from = zone.grid_cell_index() as usize;
+                    self.picker_drag = Some(PickerDrag {
+                        from,
+                        to: from,
+                        start: t,
+                        last: t,
+                        x: local_x,
+                        y: local_y,
+                        tilt: 0.,
+                        dragging: false,
+                    });
+                }
                 self.pressed = zone;
                 self.focus = Outside;
                 unsafe {
@@ -100,6 +138,44 @@ impl App {
             }
             WM_LBUTTONDOWN => return,
             _ => {}
+        }
+        if let Some(mut drag) = self.picker_drag.take().filter(|_| s.mode_grid_open) {
+            if id == WM_MOUSEMOVE && t - drag.start >= 180 {
+                let dx = local_x - drag.x;
+                drag.dragging |= dx.abs() > 3. || (local_y - drag.y).abs() > 3.;
+                if drag.dragging {
+                    drag.to = (0..3)
+                        .min_by(|&a, &b| {
+                            (local_x - g.grid_cells[a].center_x())
+                                .abs()
+                                .total_cmp(&(local_x - g.grid_cells[b].center_x()).abs())
+                        })
+                        .unwrap_or(drag.from);
+                    drag.tilt = (dx / (t - drag.last).max(1) as f32 * 5.).clamp(-9., 9.);
+                    drag.x = local_x;
+                    drag.y = local_y;
+                    drag.last = t;
+                }
+            }
+            if id != WM_LBUTTONUP {
+                self.picker_drag = Some(drag);
+                if drag.dragging {
+                    self.draw();
+                    return;
+                }
+            } else if drag.dragging {
+                self.pressed = Outside;
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if inside {
+                    self.dispatch(MoveWidget(drag.from, drag.to));
+                } else {
+                    self.hover(false);
+                }
+                self.draw();
+                return;
+            }
         }
         let pressed = self.pressed;
         if id == WM_LBUTTONUP {
@@ -111,7 +187,7 @@ impl App {
             }
         }
         match pressed {
-            SeekBar | DeviceVolumeBar | MusicVolumeTrack => {
+            SeekBar | DeviceBrightness | DeviceVolumeBar | MusicVolumeTrack => {
                 if let Some(ev) = slider_event(&g, pressed, local_x) {
                     if id == WM_LBUTTONUP || pressed != SeekBar {
                         self.dispatch(ev);
@@ -142,7 +218,15 @@ impl App {
                 self.draw();
             }
             VK_SPACE | VK_RETURN if self.focus.is_control() => self.activate(self.focus),
-            VK_SPACE | VK_RETURN if s.active_tab == PanelTab::Music => {
+            VK_SPACE | VK_RETURN if s.mode_grid_open => self.dispatch(GridConfirmFocused),
+            VK_LEFT | VK_RIGHT if s.mode_grid_open => {
+                self.dispatch(GridNavigate(if key == VK_LEFT { -1 } else { 1 }))
+            }
+            VK_SPACE | VK_RETURN if s.timer.finished => self.dispatch(AppEvent::PomodoroContinue),
+            VK_SPACE | VK_RETURN if s.active_tab == PanelTab::Time => {
+                self.dispatch(AppEvent::TimerToggle)
+            }
+            VK_SPACE | VK_RETURN if s.active_tab == PanelTab::Music && s.media.is_some() => {
                 self.dispatch(PlayPauseClicked)
             }
             VK_LEFT | VK_RIGHT => {
@@ -160,9 +244,9 @@ impl App {
                     _ => self.dispatch(CycleModeStep(dir)),
                 }
             }
-            VK_1 => self.dispatch(SelectTab(PanelTab::Music)),
-            VK_2 => self.dispatch(SelectTab(PanelTab::Time)),
-            VK_3 => self.dispatch(SelectTab(PanelTab::Device)),
+            VK_1 => self.dispatch(SelectTab(s.config.widget_order[0])),
+            VK_2 => self.dispatch(SelectTab(s.config.widget_order[1])),
+            VK_3 => self.dispatch(SelectTab(s.config.widget_order[2])),
             VK_M => self.dispatch(CycleModeStep(1)),
             _ => {}
         }
@@ -210,6 +294,16 @@ impl App {
                 TaskKey::Shell(ShellTaskId::CompositorSettle) => {
                     self.overlay.compositor_settle_region();
                 }
+                TaskKey::Shell(ShellTaskId::PomodoroChime) => {
+                    let s = self.sm.state();
+                    if self.services.is_some() && s.timer.finished && self.chime_active {
+                        play_pomodoro_chime(s.timer.mode == PomodoroMode::Break);
+                        self.arm_shell(ShellTaskId::PomodoroChime, Some(t + 3_500));
+                    } else {
+                        self.chime_active = false;
+                        self.arm_shell(ShellTaskId::PomodoroChime, None);
+                    }
+                }
                 TaskKey::Widget {
                     widget_id,
                     local_id,
@@ -253,8 +347,21 @@ impl App {
                 )
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL => self.mouse(id, w, l),
+            0x02a1 => {
+                let s = self.sm.state();
+                if self.pressed == Outside
+                    && (!s.hover_inside || (s.fullscreen_peeked && !s.panel_open))
+                {
+                    self.dispatch(PointerHoverChanged(true));
+                }
+            }
             0x02a3 => self.hover(false),
-            WM_CAPTURECHANGED => self.pressed = Outside,
+            WM_CAPTURECHANGED => {
+                self.pressed = Outside;
+                if self.picker_drag.take().is_some() {
+                    self.draw();
+                }
+            }
             WM_SETCURSOR => unsafe {
                 SetCursor(LoadCursorW(None, if self.hand { IDC_HAND } else { IDC_ARROW }).ok());
                 return Some(1);
@@ -265,6 +372,7 @@ impl App {
                 self.dispatch(ClickedOutside)
             }
             WM_HOTKEY if w.0 == 1 => self.dispatch(SummonFromKeyboard),
+            WM_HOTKEY if w.0 == 2 => self.dispatch(ToggleFullscreenPeek),
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
                 let _ = self.position();
             }
@@ -281,6 +389,8 @@ impl App {
                     }
                     (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND)
                     | (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => {
+                        self.caps_down = false;
+                        self.caps_on = unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 };
                         self.suppress_until = now() + 1200;
                         self.frame_clock
                             .on_resume(&self.monitor.device_name, self.monitor.dpi_scale);
@@ -292,6 +402,7 @@ impl App {
                         if let Some(sys) = &self.services {
                             sys.media.request_refresh();
                             sys.device.refresh_audio_endpoint();
+                            sys.device.refresh_wireless();
                             sys.device.refresh_power_and_brightness();
                         }
                         self.system_update();
@@ -307,12 +418,25 @@ impl App {
             FOREGROUND => self.dispatch(FullscreenChanged(is_fullscreen_foreground(self.hwnd))),
             SETTINGS => {
                 for a in ACTIONS.with(|q| q.take()) {
-                    if a == SettingsAction::Close {
-                        if let Some(win) = &mut self.settings {
-                            win.hide();
+                    match a {
+                        SettingsAction::Close => {
+                            if let Some(win) = &mut self.settings {
+                                win.hide();
+                            }
                         }
-                    } else if let Some(e) = widgets::setting_event(a, &self.sm.state().config) {
-                        self.dispatch(e);
+                        SettingsAction::SetStartupEnabled(enabled) => {
+                            let _ = set_startup_enabled(enabled);
+                            if let Some(win) = &mut self.settings {
+                                win.apply(&widgets::settings(&self.sm.state().config));
+                            }
+                        }
+                        SettingsAction::CheckUpdate => {}
+                        other => {
+                            if let Some(e) = widgets::setting_event(other, &self.sm.state().config)
+                            {
+                                self.dispatch(e);
+                            }
+                        }
                     }
                 }
             }
@@ -326,6 +450,36 @@ impl App {
                         sessions: snap.sessions,
                     });
                 }
+            }
+            WM_INPUT => {
+                use windows::Win32::UI::Input::{
+                    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT,
+                    RIM_TYPEKEYBOARD,
+                };
+                let mut raw = RAWINPUT::default();
+                let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+                // Inspect only the Caps Lock transition. No key history or text translation.
+                unsafe {
+                    let read = GetRawInputData(
+                        HRAWINPUT(l.0 as _),
+                        RID_INPUT,
+                        Some((&raw mut raw).cast()),
+                        &mut size,
+                        std::mem::size_of::<RAWINPUTHEADER>() as u32,
+                    );
+                    if read != u32::MAX
+                        && raw.header.dwType == RIM_TYPEKEYBOARD.0
+                        && raw.data.keyboard.VKey == VK_CAPITAL.0
+                    {
+                        let down = raw.data.keyboard.Flags & 1 == 0;
+                        if down && !self.caps_down {
+                            self.caps_on = !self.caps_on;
+                            self.dispatch(CapsLock(self.caps_on));
+                        }
+                        self.caps_down = down;
+                    }
+                }
+                return None;
             }
             DEVICE => self.dispatch(RealDeviceUpdated {
                 device: self.services.as_ref()?.device.snapshot(),
@@ -524,6 +678,25 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     click_rect(g.header_mode_hit, g.dpi_scale);
     check(|s| s.mode_grid_open, "mode_grid_open")?;
     let g = geom();
+    // Exercise the production capture, preview and drop path, then restore the order.
+    for (from, to) in [(0, 2), (2, 0)] {
+        let cell = g.grid_cells[from];
+        let dest = g.grid_cells[to];
+        send(
+            WM_LBUTTONDOWN,
+            cell.center_x(),
+            cell.center_y(),
+            g.dpi_scale,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(190));
+        send(WM_MOUSEMOVE, dest.center_x(), dest.center_y(), g.dpi_scale);
+        send(WM_LBUTTONUP, dest.center_x(), dest.center_y(), g.dpi_scale);
+        if !APP.with(|a| {
+            a.borrow().as_ref().unwrap().sm.state().config.widget_order[to] == PanelTab::Music
+        }) {
+            return Err("picker drag failed".into());
+        }
+    }
     let time_idx = APP.with(|a| {
         a.borrow()
             .as_ref()
@@ -542,18 +715,20 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     )?;
 
     let g = geom();
-    click_rect(g.timer_plus, g.dpi_scale);
+    click_rect(g.presets[2], g.dpi_scale);
     click_rect(g.timer_toggle, g.dpi_scale);
     check(
-        |s| s.timer.running && s.timer.configured_minutes() == 26,
+        |s| s.timer.running && s.timer.configured_minutes() == 45,
         "timer",
     )?;
 
     let g = geom();
-    click_rect(g.time_subtab_stopwatch, g.dpi_scale);
-    let g = geom();
-    click_rect(g.stopwatch_toggle, g.dpi_scale);
-    check(|s| s.stopwatch.running, "stopwatch")?;
+    click_rect(g.pomodoro_modes[1], g.dpi_scale);
+    click_rect(g.timer_toggle, g.dpi_scale);
+    check(
+        |s| s.timer.running && s.timer.mode == PomodoroMode::Break,
+        "break",
+    )?;
 
     // Switch to Device via Mode Grid.
     let g = geom();
@@ -586,6 +761,32 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         "no_island_rclick_menu",
     )?;
 
+    // Exercise both actions with real window messages and an elapsed timer.
+    for primary in [true, false] {
+        APP.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let app = slot.as_mut().unwrap();
+            app.sm.state_mut().timer.remaining_ms = 0;
+            app.dispatch(TickTimers);
+        });
+        check(
+            |s| s.visual_state == VisualState::Hud && s.timer.finished,
+            "persistent completion",
+        )?;
+        let g = geom();
+        click_rect(g.done_actions[usize::from(primary)], g.dpi_scale);
+        if primary {
+            check(
+                |s| s.timer.running && s.timer.mode == PomodoroMode::Focus,
+                "start focus",
+            )?;
+        } else {
+            check(
+                |s| !s.timer.running && !s.timer.finished && s.timer.sessions_done == 1,
+                "skip break",
+            )?;
+        }
+    }
     println!("overlay clicks passed");
     Ok(())
 }

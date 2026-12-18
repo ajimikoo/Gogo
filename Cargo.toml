@@ -1,6 +1,6 @@
 [package]
 name = "gogoisland"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "GogoIsland — native Windows Dynamic Island utility (Rust + windows-rs + Windows.UI.Composition)"
@@ -17,6 +17,9 @@ path = "src/lib.rs"
 [dependencies]
 windows-numerics = "0.101"
 windows = { version = "0.101", features = [
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
     "Graphics_Capture",
@@ -27,7 +30,10 @@ windows = { version = "0.101", features = [
     "System",
     "UI_Composition",
     "UI_Composition_Desktop",
+    "UI_Notifications",
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D_Common",

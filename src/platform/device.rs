@@ -2,8 +2,8 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::thread::{self, JoinHandle, ThreadId};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use windows::core::{implement_decl, IUnknown, GUID, PCWSTR};
@@ -11,7 +11,7 @@ use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,
 };
-use windows::Win32::Foundation::{CloseHandle, HANDLE, POINT, PROPERTYKEY};
+use windows::Win32::Foundation::{POINT, PROPERTYKEY};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
@@ -27,11 +27,21 @@ use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, STGM_READ,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_LPWSTR;
 
-use crate::core::model::DeviceStatus;
+use crate::core::model::{DeviceAction, DeviceStatus, Peripheral};
 use crate::runtime::metrics;
+use windows::Win32::Media::Audio::{eCapture, DEVICE_STATE_ACTIVE};
+use windows::{
+    core::{Interface, HSTRING},
+    Devices::{
+        Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice},
+        Enumeration::DeviceInformation,
+        Radios::{Radio, RadioKind, RadioState},
+    },
+    Foundation::TypedEventHandler,
+    UI::Notifications::{ToastNotificationManager, ToastNotificationMode},
+};
 
 const CLSID_MM_DEVICE_ENUMERATOR: GUID = GUID::from_u128(0xbcde0395_e52f_467c_8e3d_c4579291692e);
 const PKEY_DEVICE_FRIENDLY_NAME_FMTID: GUID =
@@ -42,44 +52,6 @@ const REBIND_FALLBACK_WITH_NOTIFY: Duration = Duration::from_secs(60);
 const REBIND_FALLBACK_NO_NOTIFY: Duration = Duration::from_secs(5);
 const POWER_FALLBACK_WITH_BRIGHTNESS: Duration = Duration::from_secs(10);
 const POWER_FALLBACK_POWER_ONLY: Duration = Duration::from_secs(30);
-
-/// Auto-reset Win32 event handle used to wake the device worker without locks.
-struct WakeEvent(HANDLE);
-
-unsafe impl Send for WakeEvent {}
-unsafe impl Sync for WakeEvent {}
-
-impl WakeEvent {
-    fn new() -> Self {
-        let handle = unsafe { CreateEventW(None, false, false, None) }.unwrap_or(HANDLE::default());
-        Self(handle)
-    }
-
-    fn signal(&self) {
-        if !self.0.is_invalid() && !self.0 .0.is_null() {
-            let _ = unsafe { SetEvent(self.0) };
-        }
-    }
-
-    fn wait_timeout(&self, timeout: Duration) {
-        if self.0.is_invalid() || self.0 .0.is_null() {
-            thread::sleep(timeout.min(Duration::from_millis(250)));
-            return;
-        }
-        let ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
-        unsafe {
-            let _ = WaitForSingleObject(self.0, ms);
-        }
-    }
-}
-
-impl Drop for WakeEvent {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() && !self.0 .0.is_null() {
-            let _ = unsafe { CloseHandle(self.0) };
-        }
-    }
-}
 
 /// Pure notification health state used to compute deterministic fallback delays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +104,9 @@ where
     (notify_ok, state)
 }
 
+#[derive(Default)]
 struct Commands {
+    actions: Vec<DeviceAction>,
     req_volume_pct: Option<i32>,
     req_mute_toggles: u32,
 }
@@ -143,16 +117,19 @@ struct Shared {
     stopping: AtomicBool,
     dirty_rebind: AtomicBool,
     dirty_volume: AtomicBool,
+    dirty_wireless: AtomicBool,
     dirty_power: AtomicBool,
     device_panel_visible: AtomicBool,
-    wake_event: WakeEvent,
+
     on_update: Box<dyn Fn() + Send + Sync>,
-    worker_tid: Mutex<Option<ThreadId>>,
+    worker_thread: OnceLock<Thread>,
 }
 
 impl Shared {
     fn signal(&self) {
-        self.wake_event.signal();
+        if let Some(worker) = self.worker_thread.get() {
+            worker.unpark();
+        }
     }
 
     /// Lock-free notification path safe to call from arbitrary WASAPI COM threads.
@@ -172,7 +149,7 @@ impl Shared {
     }
 
     fn publish_if_changed(&self, local: &mut DeviceStatus, candidate: DeviceStatus) {
-        if *local == candidate {
+        if self.stopping.load(Ordering::Acquire) || *local == candidate {
             return;
         }
         *local = candidate;
@@ -193,18 +170,16 @@ impl DeviceBridge {
     pub fn new<F: Fn() + Send + Sync + 'static>(on_update: F) -> Self {
         let shared = Arc::new(Shared {
             status: Mutex::new(DeviceStatus::default()),
-            cmd: Mutex::new(Commands {
-                req_volume_pct: None,
-                req_mute_toggles: 0,
-            }),
+            cmd: Mutex::new(Commands::default()),
             stopping: AtomicBool::new(false),
             dirty_rebind: AtomicBool::new(true),
             dirty_volume: AtomicBool::new(false),
+            dirty_wireless: AtomicBool::new(true),
             dirty_power: AtomicBool::new(true),
             device_panel_visible: AtomicBool::new(false),
-            wake_event: WakeEvent::new(),
+
             on_update: Box::new(on_update),
-            worker_tid: Mutex::new(None),
+            worker_thread: OnceLock::new(),
         });
         let worker_shared = Arc::clone(&shared);
         let handle = thread::Builder::new()
@@ -230,8 +205,12 @@ impl DeviceBridge {
             .shared
             .device_panel_visible
             .swap(visible, Ordering::AcqRel);
-        if visible && !prev && !self.shared.stopping.load(Ordering::Acquire) {
-            self.shared.dirty_power.store(true, Ordering::Release);
+        if visible != prev && !self.shared.stopping.load(Ordering::Acquire) {
+            if visible {
+                self.shared.dirty_wireless.store(true, Ordering::Release);
+                self.shared.dirty_power.store(true, Ordering::Release);
+                self.shared.dirty_rebind.store(true, Ordering::Release);
+            }
             self.shared.signal();
         }
     }
@@ -244,6 +223,10 @@ impl DeviceBridge {
         self.shared.signal();
     }
 
+    pub fn refresh_wireless(&self) {
+        self.shared.dirty_wireless.store(true, Ordering::Release);
+        self.shared.signal();
+    }
     pub fn refresh_audio_endpoint(&self) {
         if self.shared.stopping.load(Ordering::Acquire) {
             return;
@@ -278,6 +261,19 @@ impl DeviceBridge {
         self.shared.signal();
     }
 
+    pub fn action(&self, action: DeviceAction) {
+        if self.shared.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let mut cmd = self.shared.cmd.lock().unwrap();
+        if matches!(action, DeviceAction::Brightness(_)) {
+            cmd.actions
+                .retain(|a| !matches!(a, DeviceAction::Brightness(_)));
+        }
+        cmd.actions.push(action);
+        drop(cmd);
+        self.shared.signal();
+    }
     pub fn stop(&self) {
         self.shared.stopping.store(true, Ordering::Release);
         self.shared.dirty_rebind.store(false, Ordering::Release);
@@ -293,11 +289,12 @@ impl DeviceBridge {
     }
 
     fn join_worker(&self) {
-        let on_worker = {
-            let tid = self.shared.worker_tid.lock().unwrap();
-            *tid == Some(thread::current().id())
-        };
-        if on_worker {
+        if self
+            .shared
+            .worker_thread
+            .get()
+            .is_some_and(|worker| worker.id() == thread::current().id())
+        {
             return;
         }
         let handle = self.worker.lock().unwrap().take();
@@ -314,7 +311,7 @@ impl Drop for DeviceBridge {
 }
 
 fn worker_loop(shared: Arc<Shared>) {
-    *shared.worker_tid.lock().unwrap() = Some(thread::current().id());
+    let _ = shared.worker_thread.set(thread::current());
     let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
     worker_body(&shared);
     if com_initialized {
@@ -325,8 +322,10 @@ fn worker_loop(shared: Arc<Shared>) {
 }
 
 struct Pending {
+    actions: Vec<DeviceAction>,
     do_rebind: bool,
     do_volume_refresh: bool,
+    do_wireless: bool,
     do_power: bool,
     explicit_power_refresh: bool,
     volume_pct: Option<i32>,
@@ -368,6 +367,7 @@ impl IMMNotificationClient_Impl for EndpointNotifyCallback_Impl {
         Ok(())
     }
     fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
+        self.trigger_rebind();
         Ok(())
     }
     fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
@@ -380,7 +380,7 @@ impl IMMNotificationClient_Impl for EndpointNotifyCallback_Impl {
         _role: ERole,
         _pwstrdefaultdeviceid: &PCWSTR,
     ) -> windows::core::Result<()> {
-        if flow == eRender {
+        if flow == eRender || flow == eCapture {
             self.trigger_rebind();
         }
         Ok(())
@@ -407,6 +407,8 @@ struct EndpointHandles {
     enumerator: Option<IMMDeviceEnumerator>,
     enumerator_notify: Option<IMMNotificationClient>,
     endpoint: Option<IMMDevice>,
+    mic: Option<IAudioEndpointVolume>,
+    mic_cb: Option<IAudioEndpointVolumeCallback>,
     volume: Option<IAudioEndpointVolume>,
     volume_notify: Option<IAudioEndpointVolumeCallback>,
     shared: Weak<Shared>,
@@ -418,6 +420,8 @@ impl EndpointHandles {
             enumerator: None,
             enumerator_notify: None,
             endpoint: None,
+            mic: None,
+            mic_cb: None,
             volume: None,
             volume_notify: None,
             shared,
@@ -425,6 +429,9 @@ impl EndpointHandles {
     }
 
     fn unregister_volume_notify(&mut self) {
+        if let (Some(m), Some(cb)) = (self.mic.take(), self.mic_cb.take()) {
+            let _ = unsafe { m.UnregisterControlChangeNotify(&cb) };
+        }
         if let (Some(vol), Some(cb)) = (self.volume.as_ref(), self.volume_notify.take()) {
             let _ = unsafe { vol.UnregisterControlChangeNotify(&cb) };
         }
@@ -481,7 +488,22 @@ impl EndpointHandles {
             return unavailable_audio_status();
         };
 
-        // Strictly render (output) endpoints only; never capture/microphone.
+        // Capture endpoint control only. Never activate an audio client or open a stream.
+        self.mic = unsafe {
+            enumerator
+                .GetDefaultAudioEndpoint(eCapture, eConsole)
+                .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_INPROC_SERVER, None))
+                .ok()
+        };
+        if let Some(m) = &self.mic {
+            let cb: IAudioEndpointVolumeCallback = VolumeCallback {
+                shared: self.shared.clone(),
+            }
+            .into();
+            if unsafe { m.RegisterControlChangeNotify(&cb) }.is_ok() {
+                self.mic_cb = Some(cb);
+            }
+        }
         let endpoint = unsafe {
             enumerator
                 .GetDefaultAudioEndpoint(eRender, eMultimedia)
@@ -609,18 +631,306 @@ fn read_friendly_name(endpoint: &IMMDevice) -> Option<String> {
     }
 }
 
+fn settings(page: &str) {
+    let uri = HSTRING::from(format!("ms-settings:{page}"));
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            None,
+            &uri,
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+    }
+}
+
+// Windows exposes endpoint enumeration through MMDevice, but switching the
+// default requires the optional, undocumented PolicyConfig COM interface.
+windows::core::imp::define_interface!(
+    IPolicyConfig,
+    PolicyTable,
+    0xf8679f50_850a_41cf_9c72_430f290290c8
+);
+#[repr(C)]
+pub struct PolicyTable {
+    base: windows::core::IUnknown_Vtbl,
+    preceding: [usize; 10],
+    set_default: unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> windows::core::HRESULT,
+}
+fn endpoint_id(d: &IMMDevice) -> Option<String> {
+    unsafe {
+        let id = d.GetId().ok()?;
+        let s = id.to_string().ok();
+        CoTaskMemFree(Some(id.0.cast()));
+        s
+    }
+}
+fn cycle_output(h: &EndpointHandles) -> bool {
+    let (Some(e), Some(current)) = (&h.enumerator, h.endpoint.as_ref().and_then(endpoint_id))
+    else {
+        return false;
+    };
+    unsafe {
+        let Ok(list) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            return false;
+        };
+        let ids: Vec<_> = (0..list.GetCount().unwrap_or(0))
+            .filter_map(|i| endpoint_id(&list.Item(i).ok()?))
+            .collect();
+        let Some(index) = ids.iter().position(|s| s == &current) else {
+            return false;
+        };
+        if ids.len() < 2 {
+            return false;
+        }
+        let id = HSTRING::from(&ids[(index + 1) % ids.len()]);
+        let Ok(policy) = CoCreateInstance::<_, IPolicyConfig>(
+            &GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9),
+            None::<&IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        ) else {
+            return false;
+        };
+        [eMultimedia, eConsole].into_iter().all(|role| {
+            (policy.vtable().set_default)(policy.as_raw(), PCWSTR(id.as_ptr()), role).is_ok()
+        })
+    }
+}
+
+fn selectors() -> impl Iterator<Item = HSTRING> {
+    let connected = BluetoothConnectionStatus::Connected;
+    [
+        BluetoothDevice::GetDeviceSelectorFromConnectionStatus(connected),
+        BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(connected),
+    ]
+    .into_iter()
+    .flatten()
+}
+fn changed<S: windows::core::RuntimeType + 'static, T: windows::core::RuntimeType + 'static>(
+    shared: &Arc<Shared>,
+) -> TypedEventHandler<S, T> {
+    let weak = Arc::downgrade(shared);
+    TypedEventHandler::new(move |_, _| {
+        if let Some(s) = weak.upgrade() {
+            s.dirty_wireless.store(true, Ordering::Release);
+            s.signal();
+        }
+        Ok(())
+    })
+}
+#[derive(Default)]
+struct Subscriptions(Vec<Box<dyn FnOnce()>>);
+impl Drop for Subscriptions {
+    fn drop(&mut self) {
+        for revoke in self.0.drain(..) {
+            revoke();
+        }
+    }
+}
+fn subscribe_devices(shared: &Arc<Shared>) -> Subscriptions {
+    let mut subs = Subscriptions::default();
+    for selector in selectors() {
+        if let Ok(w) = DeviceInformation::CreateWatcherAqsFilter(&selector) {
+            let added = w.Added(&changed(shared));
+            let removed = w.Removed(&changed(shared));
+            let updated = w.Updated(&changed(shared));
+            let _ = w.Start();
+            subs.0.push(Box::new(move || {
+                if let Ok(t) = added {
+                    let _ = w.RemoveAdded(t);
+                }
+                if let Ok(t) = removed {
+                    let _ = w.RemoveRemoved(t);
+                }
+                if let Ok(t) = updated {
+                    let _ = w.RemoveUpdated(t);
+                }
+                let _ = w.Stop();
+            }));
+        }
+    }
+    if let Ok(radios) = Radio::GetRadiosAsync().and_then(|op| op.join()) {
+        for r in radios {
+            if let Ok(t) = r.StateChanged(&changed(shared)) {
+                subs.0.push(Box::new(move || {
+                    let _ = r.RemoveStateChanged(t);
+                }));
+            }
+        }
+    }
+    if let Ok(m) = ToastNotificationManager::GetDefault() {
+        if let Ok(t) = m.NotificationModeChanged(&changed(shared)) {
+            subs.0.push(Box::new(move || {
+                let _ = m.RemoveNotificationModeChanged(t);
+            }));
+        }
+    }
+    subs
+}
+
+fn refresh_wireless(d: &mut DeviceStatus) {
+    d.dnd = ToastNotificationManager::GetDefault()
+        .and_then(|m| m.NotificationMode())
+        .ok()
+        .map(|m| m != ToastNotificationMode::Unrestricted);
+    d.wifi = None;
+    d.bluetooth = None;
+    if let Ok(radios) = Radio::GetRadiosAsync().and_then(|op| op.join()) {
+        for r in radios {
+            let (Ok(kind), Ok(state)) = (r.Kind(), r.State()) else {
+                continue;
+            };
+            let slot = match kind {
+                RadioKind::WiFi => &mut d.wifi,
+                RadioKind::Bluetooth => &mut d.bluetooth,
+                _ => continue,
+            };
+            *slot = Some(slot.unwrap_or(false) || state == RadioState::On);
+        }
+    }
+    let mut devices = Vec::<Peripheral>::new();
+    if d.bluetooth != Some(false) {
+        for selector in selectors() {
+            if let Ok(list) =
+                DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.join())
+            {
+                for item in list {
+                    let (Ok(name), Ok(id)) = (item.Name(), item.Id()) else {
+                        continue;
+                    };
+                    let name = name.to_string_lossy();
+                    let id = id.to_string_lossy().to_ascii_lowercase();
+                    let address = id.rsplit('-').next().unwrap_or_default().replace(':', "");
+                    let id =
+                        if address.len() == 12 && address.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            address
+                        } else {
+                            id
+                        };
+                    if name.is_empty() || devices.iter().any(|p| p.id == id) {
+                        continue;
+                    }
+                    let mouse = name.to_lowercase().contains("mouse");
+                    devices.push(Peripheral {
+                        id,
+                        name,
+                        mouse,
+                        battery: None,
+                    });
+                }
+            }
+        }
+    }
+    devices.sort_by(|a, b| a.id.cmp(&b.id));
+    if !devices.is_empty() {
+        read_bt_batteries(&mut devices);
+    }
+    d.peripherals = devices;
+}
+
+fn read_bt_batteries(devices: &mut [Peripheral]) {
+    use windows::Win32::{
+        Devices::{DeviceAndDriverInstallation::*, Properties::DEVPROP_TYPE_BYTE},
+        Foundation::DEVPROPKEY,
+    };
+    const BATTERY: DEVPROPKEY = DEVPROPKEY {
+        fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5),
+        pid: 2,
+    };
+    unsafe {
+        for bus in ["BTHENUM", "BTHLE", "BTHLEDEVICE"] {
+            let bus = HSTRING::from(bus);
+            let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+            let mut len = 0;
+            if CM_Get_Device_ID_List_SizeW(&mut len, &bus, flags) != CR_SUCCESS {
+                continue;
+            }
+            let mut ids = vec![0; len as usize];
+            if CM_Get_Device_ID_ListW(&bus, &mut ids, flags) != CR_SUCCESS {
+                continue;
+            }
+            for raw in ids
+                .split_inclusive(|v| *v == 0)
+                .filter(|s| s.len() > 1 && s.last() == Some(&0))
+            {
+                let id = String::from_utf16_lossy(raw).to_ascii_lowercase();
+                let Some(p) = devices
+                    .iter_mut()
+                    .find(|p| p.id.len() == 12 && id.contains(&p.id))
+                else {
+                    continue;
+                };
+                let mut node = 0;
+                if CM_Locate_DevNodeW(&mut node, PCWSTR(raw.as_ptr()), CM_LOCATE_DEVNODE_NORMAL)
+                    != CR_SUCCESS
+                {
+                    continue;
+                }
+                let mut ty = Default::default();
+                let mut value = 0;
+                let mut size = 1;
+                if CM_Get_DevNode_PropertyW(node, &BATTERY, &mut ty, Some(&mut value), &mut size, 0)
+                    == CR_SUCCESS
+                    && ty == DEVPROP_TYPE_BYTE
+                    && size == 1
+                    && value <= 100
+                {
+                    p.battery = Some(value);
+                }
+            }
+        }
+    }
+}
+
 fn worker_body(shared: &Arc<Shared>) {
     let mut local = DeviceStatus::default();
     let mut handles = EndpointHandles::new(Arc::downgrade(shared));
     let mut next_rebind = Instant::now();
     let mut next_power = Instant::now();
     let mut brightness_probed = false;
+    let _subscriptions = subscribe_devices(shared);
 
     while let Some(pending) = wait_for_work(shared, next_rebind, next_power) {
         metrics::record_worker_wakeup();
 
         let mut candidate = local.clone();
 
+        let mut saving = false;
+        let mut brightness = None;
+        for action in pending.actions {
+            match action {
+                DeviceAction::Output => {
+                    if cycle_output(&handles) {
+                        shared.notify_endpoint_changed();
+                    } else {
+                        settings("sound")
+                    }
+                }
+                DeviceAction::Wifi => settings("network-wifi"),
+                DeviceAction::Bluetooth => settings("bluetooth"),
+                DeviceAction::Dnd => settings("notifications"),
+                DeviceAction::Dismiss => {}
+                DeviceAction::Mic => {
+                    if let Some(m) = &handles.mic {
+                        unsafe {
+                            let _ = m
+                                .GetMute()
+                                .and_then(|v| m.SetMute(!v.as_bool(), std::ptr::null()));
+                        }
+                    }
+                }
+                DeviceAction::Brightness(p) => brightness = Some(p),
+                DeviceAction::SavePower => {
+                    if local.brightness_supported {
+                        saving = true;
+                        brightness = Some((local.brightness_pct * 2 / 3).min(25))
+                    } else {
+                        settings("batterysaver")
+                    }
+                }
+            }
+        }
         if pending.do_rebind {
             let fresh = handles.rebind();
             candidate.audio_available = fresh.audio_available;
@@ -638,15 +948,34 @@ fn worker_body(shared: &Arc<Shared>) {
             }
         }
 
-        if pending.do_power {
+        candidate.mic_muted = handles
+            .mic
+            .as_ref()
+            .and_then(|m| unsafe { m.GetMute().ok() })
+            .map(|v| v.as_bool());
+        if pending.do_wireless {
+            refresh_wireless(&mut candidate);
+        }
+        if pending.do_power || brightness.is_some() {
             let panel_visible = shared.device_panel_visible.load(Ordering::Acquire);
-            let query_ddc = !brightness_probed || panel_visible || pending.explicit_power_refresh;
+            let query_ddc = brightness.is_some()
+                || !brightness_probed
+                || panel_visible
+                || pending.explicit_power_refresh;
             let (has_battery, battery_pct, charging) = query_battery();
             candidate.has_battery = has_battery;
             candidate.battery_pct = battery_pct;
             candidate.charging = charging;
             if query_ddc {
-                let (brightness_supported, brightness_pct) = query_brightness();
+                let (brightness_supported, brightness_pct) = if has_battery {
+                    internal_brightness(brightness)
+                } else {
+                    None
+                }
+                .map_or_else(|| query_brightness(brightness), |v| (true, v));
+                if saving && (!brightness_supported || brightness_pct >= local.brightness_pct) {
+                    settings("batterysaver");
+                }
                 candidate.brightness_supported = brightness_supported;
                 candidate.brightness_pct = brightness_pct;
                 brightness_probed = true;
@@ -692,17 +1021,20 @@ fn take_pending_work(
     if shared.stopping.load(Ordering::Acquire) {
         return None;
     }
-    let rebind_due = now >= next_rebind;
-    let power_due = now >= next_power;
+    let visible = shared.device_panel_visible.load(Ordering::Acquire);
+    let rebind_due = visible && now >= next_rebind;
+    let power_due = visible && now >= next_power;
     let req_rebind = shared.dirty_rebind.swap(false, Ordering::AcqRel);
     let req_volume_refresh = shared.dirty_volume.swap(false, Ordering::AcqRel);
+    let do_wireless = shared.dirty_wireless.swap(false, Ordering::AcqRel) || power_due;
     let req_power = shared.dirty_power.swap(false, Ordering::AcqRel);
 
-    let (volume_pct, mute_toggles) = {
+    let (volume_pct, mute_toggles, actions) = {
         let mut cmd = shared.cmd.lock().unwrap();
         (
             cmd.req_volume_pct.take(),
             std::mem::take(&mut cmd.req_mute_toggles),
+            std::mem::take(&mut cmd.actions),
         )
     };
 
@@ -710,8 +1042,17 @@ fn take_pending_work(
     let do_volume_refresh = req_volume_refresh;
     let do_power = req_power || power_due;
 
-    if do_rebind || do_volume_refresh || do_power || volume_pct.is_some() || mute_toggles > 0 {
+    if do_wireless
+        || !actions.is_empty()
+        || do_rebind
+        || do_volume_refresh
+        || do_power
+        || volume_pct.is_some()
+        || mute_toggles > 0
+    {
         Some(Pending {
+            do_wireless,
+            actions,
             do_rebind,
             do_volume_refresh,
             do_power,
@@ -733,9 +1074,16 @@ fn wait_for_work(shared: &Shared, next_rebind: Instant, next_power: Instant) -> 
         if let Some(pending) = take_pending_work(shared, now, next_rebind, next_power) {
             return Some(pending);
         }
-        let sleep_until = next_rebind.min(next_power);
-        let timeout = sleep_until.saturating_duration_since(Instant::now());
-        shared.wake_event.wait_timeout(timeout);
+        if shared.device_panel_visible.load(Ordering::Acquire) {
+            thread::park_timeout(
+                next_rebind
+                    .min(next_power)
+                    .saturating_duration_since(Instant::now()),
+            );
+        } else {
+            // unpark retains a token even if a notification races this check.
+            thread::park();
+        }
     }
 }
 
@@ -759,7 +1107,105 @@ fn parse_battery_status(sps: &SYSTEM_POWER_STATUS) -> (bool, i32, bool) {
     (true, pct, charging)
 }
 
-fn query_brightness() -> (bool, i32) {
+// Built-in panels typically expose brightness via the monitor WMI provider
+// instead of DDC/CI. Query only the active panel and confirm changes by reading it.
+fn internal_brightness(target: Option<i32>) -> Option<i32> {
+    use windows::core::{w, BSTR};
+    use windows::Win32::System::{
+        Com::{CoSetProxyBlanket, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE},
+        Variant::VARIANT,
+        Wmi::*,
+    };
+    unsafe {
+        let locator: IWbemLocator =
+            CoCreateInstance(&WbemLocator, None::<&IUnknown>, CLSCTX_INPROC_SERVER).ok()?;
+        let empty = BSTR::default();
+        let svc = locator
+            .ConnectServer(
+                &BSTR::from(r"ROOT\WMI"),
+                &empty,
+                &empty,
+                &empty,
+                0,
+                &empty,
+                None,
+            )
+            .ok()?;
+        // RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE using the current identity.
+        CoSetProxyBlanket(
+            &svc,
+            10,
+            0,
+            None,
+            RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        )
+        .ok()?;
+        let first = |class: &str| {
+            let query = BSTR::from(format!("SELECT * FROM {class} WHERE Active=TRUE"));
+            let rows = svc
+                .ExecQuery(
+                    &BSTR::from("WQL"),
+                    &query,
+                    WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                    None,
+                )
+                .ok()?;
+            let mut row = [None];
+            let mut count = 0;
+            rows.Next(750, &mut row, &mut count).ok().ok()?;
+            row[0].take()
+        };
+        if let Some(level) = target {
+            let methods = first("WmiMonitorBrightnessMethods")?;
+            let mut path = VARIANT::default();
+            methods
+                .Get(w!("__RELPATH"), 0, &mut path, None, None)
+                .ok()?;
+            let mut class = None;
+            svc.GetObject(
+                &BSTR::from("WmiMonitorBrightnessMethods"),
+                Default::default(),
+                None,
+                Some(&mut class),
+                None,
+            )
+            .ok()?;
+            let mut signature = None;
+            let mut output = None;
+            class?
+                .GetMethod(w!("WmiSetBrightness"), 0, &mut signature, &mut output)
+                .ok()?;
+            let args = signature?.SpawnInstance(0).ok()?;
+            args.Put(w!("Timeout"), 0, &VARIANT::from("0"), 0).ok()?;
+            args.Put(
+                w!("Brightness"),
+                0,
+                &VARIANT::from(level.clamp(0, 100) as u8),
+                0,
+            )
+            .ok()?;
+            svc.ExecMethod(
+                &BSTR::try_from(&path).ok()?,
+                &BSTR::from("WmiSetBrightness"),
+                Default::default(),
+                None,
+                &args,
+                None,
+                None,
+            )
+            .ok()?;
+        }
+        let mut current = VARIANT::default();
+        first("WmiMonitorBrightness")?
+            .Get(w!("CurrentBrightness"), 0, &mut current, None, None)
+            .ok()?;
+        Some(u32::try_from(&current).ok()?.min(100) as i32)
+    }
+}
+fn query_brightness(target: Option<i32>) -> (bool, i32) {
     unsafe {
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         if mon.0.is_null() {
@@ -786,6 +1232,22 @@ fn query_brightness() -> (bool, i32) {
                 &mut max_b,
             );
             if ok != 0 && max_b > min_b {
+                if let Some(pct) = target {
+                    let level = min_b
+                        + ((max_b - min_b) as f64 * pct.clamp(0, 100) as f64 / 100.).round() as u32;
+                    if windows::Win32::Devices::Display::SetMonitorBrightness(
+                        monitors[0].hPhysicalMonitor,
+                        level,
+                    ) != 0
+                    {
+                        GetMonitorBrightness(
+                            monitors[0].hPhysicalMonitor,
+                            &mut min_b,
+                            &mut cur_b,
+                            &mut max_b,
+                        );
+                    }
+                }
                 supported = true;
                 out_pct = brightness_to_pct(cur_b, min_b, max_b);
             }
@@ -974,18 +1436,16 @@ mod tests {
     fn com_callback_notifications_are_lock_free_while_cmd_mutex_is_held() {
         let shared = Arc::new(Shared {
             status: Mutex::new(DeviceStatus::default()),
-            cmd: Mutex::new(Commands {
-                req_volume_pct: None,
-                req_mute_toggles: 0,
-            }),
+            cmd: Mutex::new(Commands::default()),
             stopping: AtomicBool::new(false),
             dirty_rebind: AtomicBool::new(false),
             dirty_volume: AtomicBool::new(false),
+            dirty_wireless: AtomicBool::new(false),
             dirty_power: AtomicBool::new(false),
             device_panel_visible: AtomicBool::new(false),
-            wake_event: WakeEvent::new(),
+
             on_update: Box::new(|| {}),
-            worker_tid: Mutex::new(None),
+            worker_thread: OnceLock::new(),
         });
 
         // Hold cmd mutex on the current thread to prove callback helpers never lock it.
@@ -1003,6 +1463,7 @@ mod tests {
         assert!(pending.do_volume_refresh);
         assert!(!pending.do_power);
 
+        assert!(take_pending_work(&shared, future, future, future).is_none());
         // Once stopping is set, callbacks are ignored cleanly.
         shared.stopping.store(true, Ordering::Release);
         shared.notify_volume_changed();
@@ -1013,17 +1474,17 @@ mod tests {
 
     #[test]
     fn lifecycle_and_snapshot_do_not_panic() {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let cb_calls = Arc::clone(&calls);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let bridge = DeviceBridge::new(move || {
-            cb_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = tx.try_send(());
         });
         let initial = bridge.snapshot();
         assert!(initial.volume_pct >= 0 && initial.volume_pct <= 100);
 
         bridge.refresh_audio_endpoint();
         bridge.refresh_power_and_brightness();
-        thread::sleep(Duration::from_millis(150));
+        // Machines without any endpoints may never publish a change.
+        let _ = rx.recv_timeout(Duration::from_secs(2));
 
         let snap = bridge.snapshot();
         assert!(snap.volume_pct >= 0 && snap.volume_pct <= 100);
@@ -1034,6 +1495,7 @@ mod tests {
         }
 
         bridge.stop();
+        let snap = bridge.snapshot();
         bridge.stop();
         // New requests after stop are ignored.
         bridge.refresh_audio_endpoint();

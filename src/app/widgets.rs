@@ -22,18 +22,6 @@ pub fn snapshot_with_target(
         .iter()
         .position(|&m| m == s.active_mode)
         .unwrap_or(0);
-    let mode_acc = if s.active_mode == PanelMode::Music {
-        s.media.as_ref().map_or_else(
-            || Rgb {
-                r: 0x39,
-                g: 0xBC,
-                b: 0xFF,
-            },
-            |m| m.accent,
-        )
-    } else {
-        s.active_mode.accent()
-    };
     let grid_items = s
         .grid_modes
         .iter()
@@ -44,7 +32,12 @@ pub fn snapshot_with_target(
             let acc = mode.accent();
             GridModeView {
                 kind: mode as i32,
-                name: strings.mode_names[m_idx].into(),
+                name: if mode == PanelMode::Focus {
+                    "Pomodoro"
+                } else {
+                    strings.mode_names[m_idx]
+                }
+                .into(),
                 accent: (acc.r, acc.g, acc.b),
                 selected: mode == s.active_mode,
                 focused: s.grid_keyboard_focus && s.grid_focus_idx == idx as i32,
@@ -54,6 +47,10 @@ pub fn snapshot_with_target(
         .collect();
 
     let mut ui = UiState {
+        indonesian: c.language == Language::Id,
+        break_mode: s.timer.mode == PomodoroMode::Break,
+        sessions_done: s.timer.sessions_done,
+        timer_remaining_ms: s.timer.remaining_at(now),
         reduced_motion: s.effective_reduced_motion(),
         layout,
         high_contrast: s.high_contrast,
@@ -61,7 +58,13 @@ pub fn snapshot_with_target(
         multi_session: s.has_multi_sessions(),
         mode_grid_open: s.mode_grid_open,
         active_mode_name: strings.mode_names[mode_idx].into(),
-        active_mode_accent: (mode_acc.r, mode_acc.g, mode_acc.b),
+        skin: if s.high_contrast {
+            SurfaceSkin::AppleOled
+        } else {
+            c.surface_skin
+        },
+        hover: s.hover_inside,
+        active_mode_accent: (10, 132, 255),
         grid_items,
         music_volume_open: s.music_volume_open,
         visible: live.visible,
@@ -81,12 +84,17 @@ pub fn snapshot_with_target(
         corner_radius: live.metrics.corner_radius,
         shoulder: live.metrics.shoulder,
         top_gap: live.metrics.top_gap,
-        clock_text: s.clock_text.clone(),
+        clock_text: current_clock().2,
         show_mascot: c.show_mascot,
         show_battery: c.show_battery,
         labels: UiLabels::from_ui_strings(strings),
+        device: d.clone(),
+        connected: s.connected.clone(),
+        flash: s.flash_until.is_some(),
+
         hud: s.hud.as_ref().map(|h| HudView {
-            kind: h.kind as i32,
+            kind: h.kind,
+            flag: h.flag,
             value_pct: h.value_pct,
         }),
         audio_available: d.audio_available,
@@ -100,38 +108,27 @@ pub fn snapshot_with_target(
         brightness_pct: d.brightness_pct,
         ..Default::default()
     };
-    let mut accent = s.active_mode.accent();
+
     if s.active_tab == PanelTab::Music || s.visual_state == VisualState::CompactMusic {
         if let Some(m) = &s.media {
-            accent = m.accent;
             music(&mut ui, s, m, now);
         }
     }
-    ui.accent = (accent.r, accent.g, accent.b);
+    ui.accent = (10, 132, 255);
     time(&mut ui, s, now);
-    if s.visual_state == VisualState::Idle {
-        match s.active_tab {
-            PanelTab::Time if s.timer.finished || s.timer.running || s.stopwatch.running => {
-                ui.show_mascot = false;
-                ui.show_battery = false;
-                ui.clock_text = if s.timer.finished {
-                    ui.labels.timer_finished.clone()
-                } else if s.stopwatch.running && (s.time_subtab_stopwatch || !s.timer.running) {
-                    ui.stopwatch_text.clone()
-                } else {
-                    ui.timer_text.clone()
-                };
-            }
-            PanelTab::Device if d.audio_available => {
-                ui.show_mascot = false;
-                ui.clock_text = if d.muted {
-                    ui.labels.hud_muted.clone()
-                } else {
-                    format_percent(d.volume_pct)
-                };
-            }
-            _ => {}
-        }
+    let duration = s.timer.configured_sec.max(1) as u64 * 1000;
+    ui.timer_progress = (s.timer.remaining_at(now).min(duration) * 100 / duration) as u8;
+    if s.visual_state == VisualState::Expanded {
+        let lt = unsafe { GetLocalTime() };
+        let days = if c.language == Language::Id {
+            ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+        } else {
+            ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        };
+        ui.clock_text = format!(
+            "{} {} · {}",
+            days[lt.wDayOfWeek as usize], lt.wDay, ui.clock_text
+        );
     }
     ui
 }
@@ -172,6 +169,9 @@ fn music(ui: &mut UiState, s: &AppState, m: &MediaTrack, now: u64) {
         } else {
             (s.active_lyric_idx.max(0) as usize).min(s.lyrics.lines.len() - 1)
         };
+        if s.active_lyric_idx < 0 && s.has_synced_lyrics() {
+            ui.lyrics_next_line = s.lyrics.lines[0].text.clone();
+        }
         if s.active_lyric_idx >= 0 || s.lyrics.status == LyricsStatus::Unsynced {
             ui.lyrics_line = s.lyrics.lines[idx].text.clone();
         }
@@ -203,17 +203,30 @@ fn time(ui: &mut UiState, s: &AppState, now: u64) {
 }
 
 pub fn settings(c: &AppConfig) -> SettingsState {
+    let monitors = refresh_monitors()
+        .into_iter()
+        .map(|m| {
+            let label = monitor_label(&m);
+            (m.device_name, label)
+        })
+        .collect();
     SettingsState {
         shape: c.shape as i32,
+        skin: c.surface_skin as i32,
+        widget_order: c.widget_order,
         scale: c.scale as i32,
         language: c.language as i32,
         hide_when_idle: c.hide_when_idle,
         reduced_motion: c.reduced_motion,
-        show_mascot: c.show_mascot,
-        show_battery: c.show_battery,
         hotkey_enabled: c.hotkey_enabled,
         lyrics_enabled: c.lyrics_enabled,
         lyrics_online_enabled: c.lyrics_online_enabled,
+        monitor_device: c.monitor_device.clone(),
+        monitors,
+        hover_open_delay_ms: c.hover_open_delay_ms,
+        auto_hide_fullscreen: c.auto_hide_fullscreen,
+        fullscreen_style: c.fullscreen_style,
+        startup_enabled: is_startup_enabled(),
         labels: SettingsLabels::from_language(c.language as i32),
     }
 }
@@ -221,6 +234,15 @@ pub fn settings(c: &AppConfig) -> SettingsState {
 pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
     use SettingsAction as A;
     Some(match a {
+        A::SetSkin(v) => SetSurfaceSkin(
+            *[
+                SurfaceSkin::AppleOled,
+                SurfaceSkin::FrostedGlass,
+                SurfaceSkin::WarmPaper,
+            ]
+            .get(v as usize)?,
+        ),
+        A::SetWidgetOrder(order) => SetWidgetOrder(order),
         A::SetShape(v) => SetShape(if v == 1 {
             OverlayShape::Capsule
         } else {
@@ -234,11 +256,13 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
         A::SetLanguage(v) => SetLanguage(if v == 1 { Language::En } else { Language::Id }),
         A::SetHideWhenIdle(v) => SetHideWhenIdle(v),
         A::SetReducedMotion(v) => SetReducedMotion(v),
-        A::SetShowMascot(v) => SetShowMascot(v),
-        A::SetShowBattery(v) => SetShowBattery(v),
         A::SetHotkeyEnabled(v) => SetHotkeyEnabled(v),
         A::SetLyricsOnlineEnabled(v) => SetLyricsOnlineEnabled(v),
         A::SetLyricsEnabled(v) if v != c.lyrics_enabled => ToggleLyricsClicked,
+        A::SetMonitorDevice(dev) => SetMonitorDevice(dev),
+        A::SetHoverOpenDelayMs(ms) => SetHoverOpenDelayMs(ms),
+        A::SetAutoHideFullscreen(v) => SetAutoHideFullscreen(v),
+        A::SetFullscreenStyle(style) => SetFullscreenStyle(style),
         A::ResetDefaults => ResetDefaults {
             language: c.language,
         },
@@ -329,13 +353,13 @@ mod tests {
     }
 
     #[test]
-    fn music_header_accent_uses_media_or_cyan_instead_of_coral() {
+    fn brand_accent_is_independent_of_media_and_widget() {
         let mut state = AppState {
             active_mode: PanelMode::Music,
             ..Default::default()
         };
         let view_empty = snapshot(&state, &OverlayGeometry::default(), 0);
-        assert_eq!(view_empty.active_mode_accent, (0x39, 0xBC, 0xFF));
+        assert_eq!(view_empty.active_mode_accent, (10, 132, 255));
 
         let media = MediaTrack {
             accent: Rgb {
@@ -347,10 +371,10 @@ mod tests {
         };
         state.media = Some(media);
         let view_playing = snapshot(&state, &OverlayGeometry::default(), 0);
-        assert_eq!(view_playing.active_mode_accent, (0x05, 0xCE, 0xEC));
+        assert_eq!(view_playing.active_mode_accent, (10, 132, 255));
 
         state.active_mode = PanelMode::Device;
         let view_device = snapshot(&state, &OverlayGeometry::default(), 0);
-        assert_eq!(view_device.active_mode_accent, (0x5B, 0xEF, 0xB1));
+        assert_eq!(view_device.active_mode_accent, (10, 132, 255));
     }
 }

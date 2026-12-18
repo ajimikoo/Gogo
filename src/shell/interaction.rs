@@ -52,6 +52,11 @@ pub fn slider_event(geom: &OverlayGeometry, zone: HitZone, local_dip_x: f32) -> 
             geom.music_vol_track,
             local_dip_x,
         ))),
+        HitZone::DeviceBrightness => Some(AppEvent::DeviceAction(
+            crate::core::model::DeviceAction::Brightness(
+                (track_ratio(geom.brightness_track, local_dip_x) * 100.).round() as i32,
+            ),
+        )),
         HitZone::DeviceVolumeBar => Some(AppEvent::DeviceVolumeRatio(track_ratio(
             geom.device_vol_track,
             local_dip_x,
@@ -69,14 +74,11 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
         HitZone::HeaderMode => Some(AppEvent::ToggleModeGrid),
         HitZone::HeaderPin => Some(AppEvent::TogglePinClicked),
         HitZone::HeaderSettings => Some(AppEvent::SettingsClicked),
-        HitZone::GridCell0 => state.grid_modes.first().copied().map(AppEvent::SelectMode),
-        HitZone::GridCell1 => state.grid_modes.get(1).copied().map(AppEvent::SelectMode),
-        HitZone::GridCell2 => state.grid_modes.get(2).copied().map(AppEvent::SelectMode),
-        HitZone::GridCell3 => state.grid_modes.get(3).copied().map(AppEvent::SelectMode),
-        HitZone::GridCell4 => state.grid_modes.get(4).copied().map(AppEvent::SelectMode),
-        HitZone::GridCell5 => state.grid_modes.get(5).copied().map(AppEvent::SelectMode),
-        HitZone::GridCell6 => state.grid_modes.get(6).copied().map(AppEvent::SelectMode),
-        HitZone::GridCell7 => state.grid_modes.get(7).copied().map(AppEvent::SelectMode),
+        zone if zone.is_grid_cell_zone() => state
+            .grid_modes
+            .get(zone.grid_cell_index() as usize)
+            .copied()
+            .map(AppEvent::SelectMode),
         HitZone::SessionPrev => Some(AppEvent::SessionPrevClicked),
         HitZone::SessionNext | HitZone::SessionCycle => Some(AppEvent::SessionNextClicked),
         HitZone::MusicLyric => Some(AppEvent::ToggleLyricsClicked),
@@ -84,21 +86,21 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
         HitZone::PlayPause => Some(AppEvent::PlayPauseClicked),
         HitZone::Prev => Some(AppEvent::PrevTrackClicked),
         HitZone::Next => Some(AppEvent::NextTrackClicked),
+        HitZone::Device(action) => Some(AppEvent::DeviceAction(action)),
         HitZone::DeviceMute => Some(AppEvent::DeviceMuteToggleClicked),
-        HitZone::TimeSubtabTimer => Some(AppEvent::TimeSelectStopwatch(false)),
-        HitZone::TimeSubtabStopwatch => Some(AppEvent::TimeSelectStopwatch(true)),
-        HitZone::TimerToggle => {
-            if state.timer.finished {
-                Some(AppEvent::TimerReset)
-            } else {
-                Some(AppEvent::TimerToggle)
-            }
-        }
-        HitZone::TimerMinus => Some(AppEvent::TimerAddMinutes(-1)),
-        HitZone::TimerPlus => Some(AppEvent::TimerAddMinutes(1)),
-        HitZone::TimerReset => Some(AppEvent::TimerReset),
-        HitZone::StopwatchToggle => Some(AppEvent::StopwatchToggle),
-        HitZone::StopwatchReset => Some(AppEvent::StopwatchReset),
+        HitZone::FocusPreset(i) => crate::core::model::FOCUS_PRESETS
+            .get(i as usize)
+            .copied()
+            .map(AppEvent::TimerSetMinutes),
+        HitZone::FocusMode => Some(AppEvent::SelectPomodoroMode(
+            crate::core::model::PomodoroMode::Focus,
+        )),
+        HitZone::BreakMode => Some(AppEvent::SelectPomodoroMode(
+            crate::core::model::PomodoroMode::Break,
+        )),
+        HitZone::TimerToggle => Some(AppEvent::TimerToggle),
+        HitZone::PomodoroDismiss => Some(AppEvent::PomodoroDismiss),
+        HitZone::PomodoroContinue => Some(AppEvent::PomodoroContinue),
         _ => None,
     }
 }

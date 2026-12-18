@@ -33,6 +33,7 @@ pub enum ShellTaskId {
     StateMachineDeadline,
     Recovery,
     CompositorSettle,
+    PomodoroChime,
 }
 
 /// Typed, collision-free scheduler task key for both shell and widget-owned work.
@@ -48,9 +49,10 @@ pub fn shell_task_priority(id: ShellTaskId) -> TaskPriority {
         ShellTaskId::Frame | ShellTaskId::Guard | ShellTaskId::CompositorSettle => {
             TaskPriority::Visual
         }
-        ShellTaskId::Clock | ShellTaskId::StateMachineDeadline | ShellTaskId::Recovery => {
-            TaskPriority::Background
-        }
+        ShellTaskId::Clock
+        | ShellTaskId::StateMachineDeadline
+        | ShellTaskId::Recovery
+        | ShellTaskId::PomodoroChime => TaskPriority::Background,
     }
 }
 

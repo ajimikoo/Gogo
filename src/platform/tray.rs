@@ -15,10 +15,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    LoadIconW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, HICON,
-    HMENU, ICONINFO, IDI_APPLICATION, MENU_ITEM_FLAGS, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_NULL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    GetSystemMetrics, LoadIconW, LoadImageW, PostMessageW, RegisterWindowMessageW,
+    SetForegroundWindow, TrackPopupMenu, HICON, HMENU, ICONINFO, IDI_APPLICATION, IMAGE_ICON,
+    LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MF_CHECKED, MF_SEPARATOR, MF_STRING, SM_CXSMICON,
+    SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_CONTEXTMENU,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 use crate::core::i18n::ui_strings;
@@ -100,7 +101,7 @@ pub struct TrayManager {
 impl TrayManager {
     /// Register the tray icon (`uID = 1`) with callback message `callback_msg`.
     pub fn new(hwnd: HWND, callback_msg: u32) -> Self {
-        let (icon, owns_icon) = match create_app_icon() {
+        let (icon, owns_icon) = match load_resource_icon().or_else(create_app_icon) {
             Some(icon) => (icon, true),
             None => match unsafe { LoadIconW(None, IDI_APPLICATION) } {
                 Ok(icon) => (icon, false),
@@ -444,7 +445,30 @@ fn rounded_rect_coverage(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r
     (0.5 - dist).clamp(0.0, 1.0)
 }
 
-/// Generate a 32x32 rounded blue (#146EFF) app icon with a cyan (#64D2FF) pill.
+/// Load the small Laguna icon from the running executable.
+fn load_resource_icon() -> Option<HICON> {
+    const IDI_TRAY_ICON: usize = 103;
+    const IDI_APP_ICON: usize = 101;
+    // LR_SHARED is intentionally absent. TrayManager owns and destroys this icon.
+    unsafe {
+        let module = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).ok()?;
+        let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        [IDI_TRAY_ICON, IDI_APP_ICON].into_iter().find_map(|id| {
+            LoadImageW(
+                Some(module.into()),
+                PCWSTR(id as *const u16),
+                IMAGE_ICON,
+                cx,
+                cy,
+                LR_DEFAULTCOLOR,
+            )
+            .ok()
+            .map(|handle| HICON(handle.0))
+        })
+    }
+}
+
+/// Procedural fallback for executables built without native resources.
 fn create_app_icon() -> Option<HICON> {
     const SIZE: i32 = 32;
     unsafe {

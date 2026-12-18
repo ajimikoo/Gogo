@@ -24,17 +24,14 @@ pub(super) const FG_SECONDARY: Rgba = (184, 182, 194, 255);
 pub(super) const FG_DIM: Rgba = (138, 137, 146, 255);
 pub(super) const CTRL_BG: Rgba = (255, 255, 255, 26);
 
-pub(super) const CTRL_BG_HC: Rgba = (24, 24, 24, 255);
-
 pub(super) const CARD_BG_HC: Rgba = (18, 18, 18, 255);
 pub(super) const TRACK_BG: Rgba = (255, 255, 255, 36);
 pub(super) const TRACK_BG_HC: Rgba = (64, 64, 64, 255);
-pub(super) const FOCUS_BLUE: Rgba = (57, 188, 255, 255);
-pub(super) const HUD_CYAN: Rgba = (5, 206, 236, 255);
-pub(super) const FOCUS_AMBER: Rgba = (255, 172, 66, 255);
-pub(super) const BATTERY_GREEN: Rgba = (76, 217, 100, 255);
-pub(super) const BATTERY_LOW: Rgba = (255, 82, 82, 255);
-pub(super) const DARK_GLYPH: Rgba = (6, 18, 26, 255);
+pub(super) const FOCUS_BLUE: Rgba = (10, 132, 255, 255);
+pub(super) const HUD_CYAN: Rgba = FOCUS_BLUE;
+pub(super) const FOCUS_AMBER: Rgba = (255, 159, 10, 255);
+pub(super) const BATTERY_GREEN: Rgba = (48, 209, 88, 255);
+pub(super) const BATTERY_LOW: Rgba = (255, 69, 58, 255);
 
 pub(super) const BORDER_HC: Rgba = (255, 255, 255, 220);
 
@@ -66,35 +63,24 @@ impl RevealGroup {
 pub(super) enum ElementId {
     // Shared & Idle
     MascotEye(u8),
+    ClockDigits(bool),
     CompactClock,
-    CompactBatteryBody,
-    CompactBatteryTip,
-    CompactBatteryFill,
+    MiniRing,
     VisualizerBar(u8),
 
     // Shared Music
     Cover,
-    SourceBadgeBg,
-    SourceBadgeIcon,
     TrackTitle,
     TrackArtist,
 
     // Expanded Header
     HeaderModePill,
+    HeaderModeIcon,
+    HeaderModeLabel,
     HeaderModeDot(u8),
-    HeaderModeText,
-    HeaderModeChevron,
     HeaderClock,
-    HeaderPinBg,
     HeaderPinIcon,
-    HeaderSettingsBg,
     HeaderSettingsIcon,
-
-    // Multi-session arrows
-    SessionPrevBg,
-    SessionPrevIcon,
-    SessionNextBg,
-    SessionNextIcon,
 
     // Lyrics
     LyricsBoxBg,
@@ -108,7 +94,6 @@ pub(super) enum ElementId {
     SeekThumb,
     TimeElapsed,
     TimeDuration,
-    MusicVolMuteBg,
     MusicVolMuteIcon,
     MusicVolTrack,
     MusicVolFill,
@@ -116,42 +101,55 @@ pub(super) enum ElementId {
     MusicVolPct,
 
     // Playback Controls (5 buttons: Lyrics, Prev, Play/Pause, Next, Volume)
-    PlaybackBtnBg(u8),
     PlaybackBtnIcon(u8),
 
     // No Media
-    NoMediaTile,
+    NoMediaNote,
 
     NoMediaTitle,
 
-    // Time / Focus (Timer + Stopwatch)
-    TimeCard,
-    TimeSubtabTimerBg,
-    TimeSubtabTimerText,
-    TimeSubtabStopwatchBg,
-    TimeSubtabStopwatchText,
     TimeMainDisplay,
-    TimeStatusBadge,
-    TimeBtnBg(u8),
+    TimeRing,
+    TimeSymbol,
+    TimeSessionTag,
+    TimeStatusText,
+    TimePreset(u8),
+    TimePresetText(u8),
+    SessionDot(u8),
+    TimeModePill(u8),
+    TimeToggleBg,
     TimeBtnLabel(u8),
+    DoneAction(u8),
+    DoneLabel(u8),
 
     // Device
-    DeviceCard,
-    DeviceOutputName,
+    DeviceStripBg,
+    BatteryRing(u8),
+    BatteryIcon(u8),
+    BatteryName(u8),
+    BatteryValue(u8),
+    ChargingBolt,
+    QuickBg(u8),
+    QuickIcon(u8),
+    QuickLabel(u8),
+    ConnectButton,
+    ConnectLabel,
+    BrightIcon,
+    BrightTrack,
+    BrightPct,
+    HudDetail,
+    HudBadge,
+    HudStatus,
     DeviceMeta,
     DeviceVolMuteIcon,
 
     DeviceVolPct,
     DeviceVolTrack,
-    DeviceVolFill,
 
     // Mode Grid (supports up to 8 modes cleanly)
-    ModeGridCardBg(u8),
     ModeGridTile(u8),
     ModeGridIcon(u8),
     ModeGridLabel(u8),
-
-    ModeGridCheckIcon(u8),
 
     // HUD (Volume / Mute / Brightness)
     HudIcon,
@@ -172,20 +170,21 @@ impl ElementId {
                 | Self::TrackTitle
                 | Self::TrackArtist
                 | Self::MascotEye(_)
+                | Self::ModeGridIcon(_)
+                | Self::ModeGridLabel(_)
+                | Self::ModeGridTile(_)
                 | Self::HeaderModePill
+                | Self::HeaderModeIcon
+                | Self::HeaderModeLabel
                 | Self::HeaderModeDot(_)
-                | Self::HeaderModeText
                 | Self::HeaderClock
-                | Self::HeaderPinBg
                 | Self::HeaderPinIcon
-                | Self::HeaderSettingsBg
                 | Self::HeaderSettingsIcon
                 | Self::SeekTrack
                 | Self::SeekFill
                 | Self::SeekThumb
                 | Self::TimeElapsed
                 | Self::TimeDuration
-                | Self::PlaybackBtnBg(_)
                 | Self::PlaybackBtnIcon(_)
         )
     }
@@ -193,7 +192,7 @@ impl ElementId {
     pub(super) fn animates_size(self) -> bool {
         matches!(
             self,
-            Self::Cover | Self::SeekFill | Self::HudFill | Self::DeviceVolFill | Self::MusicVolFill
+            Self::Cover | Self::SeekFill | Self::HudFill | Self::MusicVolFill
         )
     }
 
@@ -205,6 +204,7 @@ impl ElementId {
             Self::TimeMainDisplay
                 | Self::TimeElapsed
                 | Self::TimeDuration
+                | Self::ClockDigits(_)
                 | Self::CompactClock
                 | Self::HeaderClock
                 | Self::HudValue
@@ -221,24 +221,28 @@ pub(super) enum GlyphKind {
     Pause,
     Next,
     Lyrics,
-    Pin,
+    Lock(bool),
+    Eye(bool),
+    Ring(u8),
     Settings,
-    ChevronLeft,
-    ChevronRight,
-    ChevronDown,
     Speaker,
     SpeakerMuted,
     Sun,
 
     MusicNote,
-    Spotify,
-    Video,
     Clock,
+    Bolt,
+    Laptop,
+    Mouse,
+    Battery,
+    Mic(bool),
+    Caps,
+    Wifi,
+    Bluetooth,
+    Moon,
     Device,
     Check,
-    Minus,
-    Plus,
-    Reset,
+    Break,
 }
 
 #[derive(Clone, PartialEq)]
@@ -249,6 +253,12 @@ pub(super) enum Ink {
         radius: f32,
         border: Option<Rgba>,
         border_width: f32,
+    },
+    SliderPill {
+        track: Rgba,
+        fill: Rgba,
+        frac: f32,
+        radius: f32,
     },
     GradientTile {
         top: Rgba,
@@ -304,6 +314,18 @@ impl Ink {
                 (radius * 10.0).round().to_bits().hash(&mut h);
                 border.hash(&mut h);
                 (border_width * 10.0).round().to_bits().hash(&mut h);
+            }
+            Self::SliderPill {
+                track,
+                fill,
+                frac,
+                radius,
+            } => {
+                6u8.hash(&mut h);
+                track.hash(&mut h);
+                fill.hash(&mut h);
+                (frac * 1000.0).round().to_bits().hash(&mut h);
+                (radius * 10.0).round().to_bits().hash(&mut h);
             }
             Self::GradientTile {
                 top,
@@ -408,6 +430,31 @@ impl SceneBuilder {
                 radius,
                 border,
                 border_width: 1.5,
+            },
+            1.0,
+            reveal,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn slider_pill(
+        &mut self,
+        id: ElementId,
+        rect: UiRect,
+        track: Rgba,
+        fill: Rgba,
+        frac: f32,
+        radius: f32,
+        reveal: RevealGroup,
+    ) {
+        self.push(
+            id,
+            rect,
+            Ink::SliderPill {
+                track,
+                fill,
+                frac: frac.clamp(0.0, 1.0),
+                radius,
             },
             1.0,
             reveal,
@@ -553,6 +600,67 @@ pub(super) fn paint_pill_dc(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn paint_slider_pill_dc(
+    dc: &ID2D1DeviceContext,
+    factory: &ID2D1Factory1,
+    ox: f32,
+    oy: f32,
+    w: f32,
+    h: f32,
+    track: Rgba,
+    fill: Rgba,
+    frac: f32,
+    radius: f32,
+) -> Result<()> {
+    // SAFETY: valid D2D DeviceContext + Factory inside BeginDraw/EndDraw transaction.
+    unsafe {
+        dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        let r = radius.min(w * 0.5).min(h * 0.5);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: ox,
+                top: oy,
+                right: ox + w,
+                bottom: oy + h,
+            },
+            radiusX: r,
+            radiusY: r,
+        };
+        let track_brush = dc.CreateSolidColorBrush(&d2d_color(track), None)?;
+        dc.FillRoundedRectangle(&rr, &track_brush);
+        let clamped = frac.clamp(0.0, 1.0);
+        if clamped > 0.001 && fill.3 > 0 {
+            let fill_w = (w * clamped).max(h).min(w);
+            let track_geom = factory.CreateRoundedRectangleGeometry(&rr)?;
+            let fill_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: ox,
+                    top: oy,
+                    right: ox + fill_w,
+                    bottom: oy + h,
+                },
+                radiusX: r,
+                radiusY: r,
+            };
+            let fill_geom = factory.CreateRoundedRectangleGeometry(&fill_rr)?;
+            let clipped = factory.CreatePathGeometry()?;
+            let sink = clipped.Open()?;
+            track_geom.CombineWithGeometry(
+                &fill_geom,
+                D2D1_COMBINE_MODE_INTERSECT,
+                None,
+                0.25,
+                &sink,
+            )?;
+            sink.Close()?;
+            let fill_brush = dc.CreateSolidColorBrush(&d2d_color(fill), None)?;
+            dc.FillGeometry(&clipped, &fill_brush, None);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_gradient_tile_dc(
     dc: &ID2D1DeviceContext,
     ox: f32,
@@ -617,6 +725,7 @@ pub(super) fn paint_gradient_tile_dc(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_text_dc(
+    write: &IDWriteFactory,
     dc: &ID2D1DeviceContext,
     ox: f32,
     oy: f32,
@@ -631,6 +740,28 @@ pub(super) fn paint_text_dc(
         dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         let brush = dc.CreateSolidColorBrush(&d2d_color(color), None)?;
         let wide: Vec<u16> = text.encode_utf16().collect();
+        if text.bytes().any(|v| v.is_ascii_digit()) {
+            let layout = write.CreateTextLayout(&wide, fmt, w, h)?;
+            let typography = write.CreateTypography()?;
+            typography.AddFontFeature(DWRITE_FONT_FEATURE {
+                nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                parameter: 1,
+            })?;
+            layout.SetTypography(
+                &typography,
+                DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: wide.len() as u32,
+                },
+            )?;
+            dc.DrawTextLayout(
+                Vector2 { x: ox, y: oy },
+                &layout,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            );
+            return Ok(());
+        }
         let rect = D2D_RECT_F {
             left: ox,
             top: oy,
@@ -706,7 +837,101 @@ pub(super) fn paint_glyph_dc(
             });
             stroke(&points, width)
         };
+        let block = |x: f32, y: f32, w: f32, h: f32, r: f32| {
+            dc.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx + s * x,
+                        top: cy + s * y,
+                        right: cx + s * (x + w),
+                        bottom: cy + s * (y + h),
+                    },
+                    radiusX: r * s,
+                    radiusY: r * s,
+                },
+                &brush,
+            );
+        };
         match kind {
+            GlyphKind::Laptop => {
+                block(-0.37, -0.32, 0.74, 0.54, 0.07);
+                block(-0.46, 0.27, 0.92, 0.1, 0.05);
+            }
+            GlyphKind::Mouse => {
+                block(-0.29, -0.42, 0.25, 0.29, 0.12);
+                block(0.04, -0.42, 0.25, 0.29, 0.12);
+                block(-0.29, -0.08, 0.58, 0.52, 0.19);
+            }
+            GlyphKind::Battery => {
+                block(-0.46, -0.24, 0.78, 0.48, 0.07);
+                block(0.36, -0.12, 0.09, 0.24, 0.04);
+            }
+            GlyphKind::Bolt => {
+                fill_tri(
+                    (cx + s * 0.13, cy - s * 0.48),
+                    (cx - s * 0.32, cy + s * 0.06),
+                    (cx + s * 0.04, cy + s * 0.06),
+                )?;
+                fill_tri(
+                    (cx - s * 0.13, cy + s * 0.48),
+                    (cx + s * 0.32, cy - s * 0.06),
+                    (cx - s * 0.04, cy - s * 0.06),
+                )?;
+            }
+            GlyphKind::Mic(muted) => {
+                block(-0.15, -0.44, 0.3, 0.54, 0.15);
+                arc((0., -0.06), 0.27, 0., 180., s * 0.08)?;
+                block(-0.05, 0.2, 0.1, 0.2, 0.03);
+                block(-0.19, 0.36, 0.38, 0.08, 0.04);
+                if muted {
+                    stroke(&[(-0.41, -0.4), (0.41, 0.4)], s * 0.12)?;
+                }
+            }
+            GlyphKind::Caps => {
+                fill_tri(
+                    (cx, cy - s * 0.43),
+                    (cx - s * 0.44, cy),
+                    (cx + s * 0.44, cy),
+                )?;
+                block(-0.23, -0.03, 0.46, 0.24, 0.02);
+                block(-0.23, 0.28, 0.46, 0.11, 0.02);
+            }
+            GlyphKind::Wifi => {
+                for r in [0.18, 0.4, 0.62] {
+                    arc((0., 0.34), r, 226., 314., s * 0.14)?;
+                }
+            }
+            GlyphKind::Bluetooth => stroke(
+                &[
+                    (-0.28, -0.24),
+                    (0.26, 0.2),
+                    (0., 0.41),
+                    (0., -0.41),
+                    (0.26, -0.2),
+                    (-0.28, 0.24),
+                ],
+                s * 0.095,
+            )?,
+            GlyphKind::Moon => {
+                let outer = factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
+                    point: Vector2 { x: cx, y: cy },
+                    radiusX: 0.40 * s,
+                    radiusY: 0.40 * s,
+                })?;
+                let cut = factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
+                    point: Vector2 {
+                        x: cx + 0.19 * s,
+                        y: cy - 0.12 * s,
+                    },
+                    radiusX: 0.35 * s,
+                    radiusY: 0.35 * s,
+                })?;
+                let path = factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                outer.CombineWithGeometry(&cut, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
+                sink.Close()?;
+                dc.FillGeometry(&path, &brush, None);
+            }
             GlyphKind::Play => {
                 fill_tri(
                     (cx - s * 0.20, cy - s * 0.28),
@@ -791,136 +1016,173 @@ pub(super) fn paint_glyph_dc(
                     );
                 }
             }
-            GlyphKind::Pin => {
-                stroke(&[(-0.125, -0.23), (0.125, -0.23)], sw)?;
-                stroke(
-                    &[
-                        (-0.075, -0.23),
-                        (-0.108, -0.008),
-                        (-0.19, 0.075),
-                        (0.19, 0.075),
-                        (0.108, -0.008),
-                        (0.075, -0.23),
-                    ],
-                    sw,
-                )?;
-                stroke(&[(0., 0.075), (0., 0.267)], sw)?;
-            }
-            GlyphKind::Settings => {
+            GlyphKind::Ring(pct) => {
+                let large = s >= 60. * dpi;
+                let ring_sw = if large {
+                    6.0 * dpi
+                } else {
+                    (s * 0.095).clamp(2.0 * dpi, 3.0 * dpi)
+                };
+                let r = if large { 0.43 * s } else { 0.41 * s };
+                let track_rgba = if color.0 == 28 && color.1 == 28 && color.2 == 30 {
+                    (0, 0, 0, 26)
+                } else {
+                    (255, 255, 255, 26)
+                };
+                let track_brush = dc.CreateSolidColorBrush(&d2d_color(track_rgba), None)?;
                 dc.DrawEllipse(
                     &D2D1_ELLIPSE {
                         point: Vector2 { x: cx, y: cy },
-                        radiusX: s * 0.22,
-                        radiusY: s * 0.22,
+                        radiusX: r,
+                        radiusY: r,
                     },
-                    &brush,
-                    sw,
+                    &track_brush,
+                    ring_sw,
                     None,
                 );
-                for k in 0..6 {
-                    let a = (k as f32) * std::f32::consts::PI / 3.0;
-                    let (sa, ca) = a.sin_cos();
-                    dc.DrawLine(
-                        Vector2 {
-                            x: cx + ca * s * 0.23,
-                            y: cy + sa * s * 0.23,
-                        },
-                        Vector2 {
-                            x: cx + ca * s * 0.34,
-                            y: cy + sa * s * 0.34,
+                if pct >= 100 {
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { x: cx, y: cy },
+                            radiusX: r,
+                            radiusY: r,
                         },
                         &brush,
-                        sw,
+                        ring_sw,
                         None,
                     );
+                } else if pct > 0 {
+                    let round_props = D2D1_STROKE_STYLE_PROPERTIES1 {
+                        startCap: D2D1_CAP_STYLE_ROUND,
+                        endCap: D2D1_CAP_STYLE_ROUND,
+                        dashCap: D2D1_CAP_STYLE_ROUND,
+                        lineJoin: D2D1_LINE_JOIN_ROUND,
+                        ..Default::default()
+                    };
+                    let round = factory.CreateStrokeStyle(&round_props, None)?;
+                    let steps = if large { 64usize } else { 32usize };
+                    let sweep = 3.6 * pct as f32;
+                    let path = factory.CreatePathGeometry()?;
+                    let sink = path.Open()?;
+                    for i in 0..=steps {
+                        let a = (-90.0 + sweep * i as f32 / steps as f32).to_radians();
+                        let pt = Vector2 {
+                            x: cx + r * a.cos(),
+                            y: cy + r * a.sin(),
+                        };
+                        if i == 0 {
+                            sink.BeginFigure(pt, D2D1_FIGURE_BEGIN_HOLLOW);
+                        } else {
+                            sink.AddLine(pt);
+                        }
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink.Close()?;
+                    dc.DrawGeometry(&path, &brush, ring_sw, &round);
                 }
             }
-            GlyphKind::ChevronLeft => {
-                let d = s * 0.22;
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx + d * 0.5,
-                        y: cy - d,
-                    },
-                    Vector2 {
-                        x: cx - d * 0.5,
-                        y: cy,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx - d * 0.5,
-                        y: cy,
-                    },
-                    Vector2 {
-                        x: cx + d * 0.5,
-                        y: cy + d,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
+            GlyphKind::Eye(light) => {
+                let p = |x: f32, y: f32| Vector2 {
+                    x: cx + x * w / 32.,
+                    y: cy + y * h / 66.,
+                };
+                let path = factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.BeginFigure(p(-16., 0.), D2D1_FIGURE_BEGIN_FILLED);
+                for (a, b, c) in [
+                    (p(-16., -22.), p(-11., -33.), p(0., -33.)),
+                    (p(11., -33.), p(16., -22.), p(16., 0.)),
+                    (p(16., 22.), p(11., 33.), p(0., 33.)),
+                    (p(-11., 33.), p(-16., 22.), p(-16., 0.)),
+                ] {
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: a,
+                        point2: b,
+                        point3: c,
+                    });
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                dc.FillGeometry(&path, &brush, None);
+                let path = factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.BeginFigure(p(-15.8, 5.), D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                    point1: p(-8.8, 11.),
+                    point2: p(1., 5.),
+                });
+                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                    point1: p(10.8, -1.),
+                    point2: p(15.9, 4.),
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: p(15.5, 23.),
+                    point2: p(10., 33.),
+                    point3: p(0., 33.),
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: p(-10., 33.),
+                    point2: p(-15.5, 22.),
+                    point3: p(-15.8, 5.),
+                });
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                let wave_rgba = if color.0 == 255 && color.1 == 159 && color.2 == 10 {
+                    (255, 213, 128, color.3)
+                } else if color.0 == 48 && color.1 == 209 && color.2 == 88 {
+                    (167, 243, 208, color.3)
+                } else if light {
+                    (56, 189, 248, color.3)
+                } else {
+                    (164, 246, 255, color.3)
+                };
+                brush.SetColor(&d2d_color(wave_rgba));
+                dc.FillGeometry(&path, &brush, None);
             }
-            GlyphKind::ChevronRight => {
-                let d = s * 0.22;
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx - d * 0.5,
-                        y: cy - d,
+            GlyphKind::Lock(locked) => {
+                let lsw = (s * 0.11).max(1.5 * dpi);
+                arc((0., -0.08), 0.22, 180., 360., lsw)?;
+                let body = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx - s * 0.33,
+                        right: cx + s * 0.33,
+                        top: cy - s * 0.08,
+                        bottom: cy + s * 0.40,
                     },
-                    Vector2 {
-                        x: cx + d * 0.5,
-                        y: cy,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx + d * 0.5,
-                        y: cy,
-                    },
-                    Vector2 {
-                        x: cx - d * 0.5,
-                        y: cy + d,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
+                    radiusX: s * 0.09,
+                    radiusY: s * 0.09,
+                };
+                if locked {
+                    dc.FillRoundedRectangle(&body, &brush)
+                } else {
+                    dc.DrawRoundedRectangle(&body, &brush, lsw, None)
+                }
             }
-            GlyphKind::ChevronDown => {
-                let d = s * 0.18;
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx - d,
-                        y: cy - d * 0.4,
-                    },
-                    Vector2 {
-                        x: cx,
-                        y: cy + d * 0.5,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx,
-                        y: cy + d * 0.5,
-                    },
-                    Vector2 {
-                        x: cx + d,
-                        y: cy - d * 0.4,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
+            GlyphKind::Settings => {
+                // An eight-tooth silhouette with a punched-out hub.
+                let path = factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                for (count, inner) in [(32, false), (32, true)] {
+                    for i in 0..count {
+                        let theta = i as f32 * std::f32::consts::TAU / count as f32;
+                        let radius = if inner {
+                            0.145
+                        } else if i % 4 < 2 {
+                            0.44
+                        } else {
+                            0.33
+                        };
+                        let pt = point(theta.cos() * radius, theta.sin() * radius);
+                        if i == 0 {
+                            sink.BeginFigure(pt, D2D1_FIGURE_BEGIN_FILLED);
+                        } else {
+                            sink.AddLine(pt);
+                        }
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                }
+                sink.Close()?;
+                dc.FillGeometry(&path, &brush, None);
             }
             GlyphKind::Speaker | GlyphKind::SpeakerMuted => {
                 let path = factory.CreatePathGeometry()?;
@@ -971,15 +1233,13 @@ pub(super) fn paint_glyph_dc(
                 }
             }
             GlyphKind::Sun => {
-                dc.DrawEllipse(
+                dc.FillEllipse(
                     &D2D1_ELLIPSE {
-                        point: Vector2 { x: cx, y: cy },
+                        point: point(0., 0.),
                         radiusX: s * 0.18,
                         radiusY: s * 0.18,
                     },
                     &brush,
-                    sw,
-                    None,
                 );
                 for k in 0..8 {
                     let a = (k as f32) * std::f32::consts::FRAC_PI_4;
@@ -1063,155 +1323,86 @@ pub(super) fn paint_glyph_dc(
                     None,
                 );
             }
-            GlyphKind::Spotify => {
-                for (i, dy) in [-0.14f32, 0.0, 0.14f32].iter().enumerate() {
-                    let half = s * (0.26 - i as f32 * 0.04);
-                    dc.DrawLine(
-                        Vector2 {
-                            x: cx - half,
-                            y: cy + s * dy,
-                        },
-                        Vector2 {
-                            x: cx + half,
-                            y: cy + s * dy + s * 0.04,
-                        },
-                        &brush,
-                        sw,
-                        None,
-                    );
-                }
-            }
-            GlyphKind::Video => {
-                fill_tri(
-                    (cx - s * 0.16, cy - s * 0.22),
-                    (cx + s * 0.24, cy),
-                    (cx - s * 0.16, cy + s * 0.22),
-                )?;
-            }
             GlyphKind::Clock => {
+                let r_sw = (s * 0.095).max(1.4 * dpi);
+                let round_props = D2D1_STROKE_STYLE_PROPERTIES1 {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    ..Default::default()
+                };
+                let round = factory.CreateStrokeStyle(&round_props, None)?;
                 dc.DrawEllipse(
                     &D2D1_ELLIPSE {
                         point: Vector2 { x: cx, y: cy },
-                        radiusX: s * 0.30,
-                        radiusY: s * 0.30,
+                        radiusX: 0.39 * s,
+                        radiusY: 0.39 * s,
                     },
                     &brush,
-                    sw,
+                    r_sw,
                     None,
                 );
-                dc.DrawLine(
-                    Vector2 { x: cx, y: cy },
-                    Vector2 {
-                        x: cx,
-                        y: cy - s * 0.18,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
-                dc.DrawLine(
-                    Vector2 { x: cx, y: cy },
-                    Vector2 {
-                        x: cx + s * 0.14,
-                        y: cy + s * 0.06,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
+                let path = factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.BeginFigure(point(0.0, -0.21), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddLine(point(0.0, 0.02));
+                sink.AddLine(point(0.17, 0.11));
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                sink.Close()?;
+                dc.DrawGeometry(&path, &brush, r_sw, &round);
             }
             GlyphKind::Device => {
-                arc((0., 0.08), 0.2, 180., 360., 1.9 * dpi)?;
-                for dx in [-0.2, 0.2] {
+                let band_w = (s * 0.11).max(1.8 * dpi);
+                arc((0., 0.02), 0.31, 180., 360., band_w)?;
+                for dx in [-0.30, 0.30] {
                     dc.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
-                                left: cx + s * (dx - 0.067),
-                                right: cx + s * (dx + 0.067),
-                                top: cy - s * 0.017,
-                                bottom: cy + s * 0.22,
+                                left: cx + s * (dx - 0.085),
+                                right: cx + s * (dx + 0.085),
+                                top: cy - s * 0.02,
+                                bottom: cy + s * 0.34,
                             },
-                            radiusX: 0.067 * s,
-                            radiusY: 0.067 * s,
+                            radiusX: 0.075 * s,
+                            radiusY: 0.075 * s,
                         },
                         &brush,
                     );
                 }
             }
             GlyphKind::Check => {
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx - s * 0.22,
-                        y: cy + s * 0.02,
-                    },
-                    Vector2 {
-                        x: cx - s * 0.04,
-                        y: cy + s * 0.20,
-                    },
-                    &brush,
-                    sw * 1.15,
-                    None,
-                );
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx - s * 0.04,
-                        y: cy + s * 0.20,
-                    },
-                    Vector2 {
-                        x: cx + s * 0.24,
-                        y: cy - s * 0.18,
-                    },
-                    &brush,
-                    sw * 1.15,
-                    None,
-                );
+                let path = factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.BeginFigure(point(-0.4, 0.), D2D1_FIGURE_BEGIN_FILLED);
+                for (x, y) in [
+                    (-0.29, -0.11),
+                    (-0.1, 0.08),
+                    (0.3, -0.34),
+                    (0.41, -0.23),
+                    (-0.1, 0.31),
+                ] {
+                    sink.AddLine(point(x, y));
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                dc.FillGeometry(&path, &brush, None);
             }
-            GlyphKind::Minus => {
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx - s * 0.24,
-                        y: cy,
-                    },
-                    Vector2 {
-                        x: cx + s * 0.24,
-                        y: cy,
-                    },
-                    &brush,
-                    sw * 1.15,
-                    None,
-                );
-            }
-            GlyphKind::Plus => {
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx - s * 0.24,
-                        y: cy,
-                    },
-                    Vector2 {
-                        x: cx + s * 0.24,
-                        y: cy,
+            GlyphKind::Break => {
+                arc((0.19, -0.02), 0.135, -90., 90., s * 0.065)?;
+                dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: cx - s * 0.31,
+                            right: cx + s * 0.2,
+                            top: cy - s * 0.18,
+                            bottom: cy + s * 0.21,
+                        },
+                        radiusX: s * 0.08,
+                        radiusY: s * 0.08,
                     },
                     &brush,
-                    sw * 1.15,
-                    None,
                 );
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx,
-                        y: cy - s * 0.24,
-                    },
-                    Vector2 {
-                        x: cx,
-                        y: cy + s * 0.24,
-                    },
-                    &brush,
-                    sw * 1.15,
-                    None,
-                );
-            }
-            GlyphKind::Reset => {
-                arc((0., 0.), 0.25, 224., 393., sw)?;
-                stroke(&[(-0.29, -0.16), (-0.17, -0.18), (-0.16, -0.30)], sw)?;
+                stroke(&[(-0.35, 0.28), (0.32, 0.28)], s * 0.055)?;
             }
         }
     }
@@ -1299,7 +1490,14 @@ fn body_relative_placement_across_modes() {
         (3, 0, 1, false, false),
         (3, 0, 1, false, true),
     ] {
+        let state_model = crate::core::model::AppState {
+            visual_state: crate::core::model::VisualState::Expanded,
+            ..Default::default()
+        };
+        let geometry =
+            crate::core::layout::compute_geometry_for_state(&state_model, Default::default(), 1.);
         let u = crate::ui::UiState {
+            layout: crate::ui::UiLayout::from_geometry(&geometry, 1.),
             visible: true,
             visual_state: state,
             shape,

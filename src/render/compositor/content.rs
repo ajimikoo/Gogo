@@ -16,16 +16,17 @@
 //!   (`RevealGroup::delay_ms`) completely driven by the Windows Compositor.
 
 use super::components::{
-    paint_glyph_dc, paint_gradient_tile_dc, paint_pill_dc, paint_text_dc,
+    paint_glyph_dc, paint_gradient_tile_dc, paint_pill_dc, paint_slider_pill_dc, paint_text_dc,
     upload_rgba_cover_surface, ElementId, Ink,
 };
 use super::counters::CounterBank;
 use super::d2d::{BrushCache, CoverLru, SurfaceCache, TextFormatCache, MAX_SURFACE_CACHE};
 use super::shell::eval_ease_out;
-use super::widgets::build_full_scene;
+use super::widgets::{build_full_scene, mood, Mood};
 use crate::ui::UiState;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
+use windows::UI::Color;
 use windows::{
     core::{Result, HSTRING},
     Foundation::Size,
@@ -315,6 +316,85 @@ impl Reveals {
     }
 }
 
+// The ring's geometry stays on the compositor between countdown ticks.
+struct ProgressRing {
+    arc: CompositionEllipseGeometry,
+    brush: CompositionColorBrush,
+    size: Vector2,
+}
+impl ProgressRing {
+    fn new(c: &Compositor, sprite: &SpriteVisual, size: Vector2) -> Result<Self> {
+        let host = c.CreateShapeVisual()?;
+        host.SetSize(size)?;
+        let center = Vector2 {
+            x: size.x / 2.,
+            y: size.y / 2.,
+        };
+        let radius = Vector2 {
+            x: size.x * 0.455,
+            y: size.y * 0.455,
+        };
+        host.SetCenterPoint(Vector3 {
+            x: center.x,
+            y: center.y,
+            z: 0.,
+        })?;
+        host.SetRotationAngleInDegrees(-90.)?;
+        let circle = |color: Color| -> Result<_> {
+            let arc = c.CreateEllipseGeometry()?;
+            arc.SetCenter(center)?;
+            arc.SetRadius(radius)?;
+            let shape = c.CreateSpriteShapeWithGeometry(&arc)?;
+            let brush = c.CreateColorBrushWithColor(color)?;
+            shape.SetStrokeBrush(&brush)?;
+            shape.SetStrokeThickness(size.x * 0.06)?;
+            shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            host.Shapes()?.Append(&shape)?;
+            Ok((arc, brush))
+        };
+        circle(Color {
+            A: 54,
+            R: 136,
+            G: 136,
+            B: 144,
+        })?;
+        let (arc, brush) = circle(Color::default())?;
+        sprite.Children()?.RemoveAll()?;
+        sprite.Children()?.InsertAtTop(&host)?;
+        Ok(Self { arc, brush, size })
+    }
+    fn sync(&self, c: &Compositor, ui: &UiState) -> Result<()> {
+        let (r, g, b, a) = if ui.break_mode {
+            super::components::BATTERY_GREEN
+        } else {
+            super::components::FOCUS_AMBER
+        };
+        self.brush.SetColor(Color {
+            A: a,
+            R: r,
+            G: g,
+            B: b,
+        })?;
+        let remaining_frac = (ui.timer_remaining_ms as f32
+            / (ui.timer_minutes.max(1) as f32 * 60000.))
+            .clamp(0., 1.);
+        let property = HSTRING::from("TrimEnd");
+        self.arc.StopAnimation(&property)?;
+        self.arc.SetTrimEnd(remaining_frac)?;
+        if ui.timer_running && !ui.reduced_motion && ui.timer_remaining_ms > 0 {
+            let anim = c.CreateScalarKeyFrameAnimation()?;
+            anim.InsertKeyFrame(0., remaining_frac)?;
+            anim.InsertKeyFrameWithEasingFunction(1., 0., &c.CreateLinearEasingFunction()?)?;
+            let mut duration = anim.Duration()?;
+            duration.duration = ui.timer_remaining_ms as i64 * TICKS_PER_MS;
+            anim.SetDuration(duration)?;
+            self.arc.StartAnimation(&property, &anim)?;
+        }
+        Ok(())
+    }
+}
+
 struct RetainedLayer {
     pulse: Option<usize>,
     sprite: SpriteVisual,
@@ -335,6 +415,9 @@ struct RetainedLayer {
 }
 
 pub(super) struct ContentScene {
+    ring: Option<ProgressRing>,
+    reduced_motion: bool,
+    previous_tab: Option<usize>,
     reveals: Reveals,
     offset: Vector3KeyFrameAnimation,
     size: Vector2KeyFrameAnimation,
@@ -350,6 +433,9 @@ impl ContentScene {
     pub(super) fn new(c: &Compositor, counters: &CounterBank) -> Result<Self> {
         CounterBank::add(&counters.animation_creations, 2);
         Ok(Self {
+            ring: None,
+            reduced_motion: false,
+            previous_tab: None,
             reveals: Reveals::new(c, counters)?,
             offset: c.CreateVector3KeyFrameAnimation()?,
             size: c.CreateVector2KeyFrameAnimation()?,
@@ -364,6 +450,7 @@ impl ContentScene {
 
     pub(super) fn clear(&mut self, container: &ContainerVisual) -> Result<()> {
         container.Children()?.RemoveAll()?;
+        self.ring = None;
         self.layers.clear();
         self.active_count = 0;
         self.brush_cache.clear();
@@ -373,6 +460,12 @@ impl ContentScene {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn marquee_active(&self) -> bool {
+        self.layers
+            .get(&ElementId::TrackTitle)
+            .is_some_and(|layer| layer.visible && !layer.exiting && layer.owned_surface.is_some())
+    }
     pub(super) fn layer_count(&self) -> usize {
         self.active_count
     }
@@ -454,7 +547,21 @@ impl ContentScene {
         CounterBank::inc(&counters.layer_sync_calls);
 
         let build_t0 = Instant::now();
+        let motion_changed = self.reduced_motion != ui.reduced_motion;
+        self.reduced_motion = ui.reduced_motion;
         let items = build_full_scene(ui);
+        let tab = (ui.visual_state == crate::ui::view_model::visual_state::EXPANDED
+            && !ui.mode_grid_open)
+            .then(|| ui.grid_items.iter().position(|i| i.selected))
+            .flatten();
+        let slide = if animate_ms > 0 {
+            tab.zip(self.previous_tab).map_or(0., |(new, old)| {
+                (new as f32 - old as f32).signum() * if new == old { 0. } else { 8. * dpi }
+            })
+        } else {
+            0.
+        };
+        self.previous_tab = tab;
         CounterBank::add(
             &counters.stage_scene_build_us,
             build_t0.elapsed().as_micros() as u64,
@@ -498,7 +605,28 @@ impl ContentScene {
                 y: if snap_px { px_dim.1 as f32 } else { h_px },
             };
 
+            let tile = match item.id {
+                ElementId::ModeGridIcon(i)
+                | ElementId::ModeGridTile(i)
+                | ElementId::ModeGridLabel(i) => Some(i as i32),
+                _ => None,
+            };
+            let drag = ui.dragged_widget.filter(|(kind, _)| Some(*kind) == tile);
             if let Some(mut existing) = self.layers.remove(&item.id) {
+                if tile.is_some() {
+                    existing.sprite.SetCenterPoint(Vector3 {
+                        x: w_px * 0.5,
+                        y: h_px * 0.5,
+                        z: 0.,
+                    })?;
+                    existing
+                        .sprite
+                        .SetRotationAngleInDegrees(drag.map_or(0., |(_, angle)| angle))?;
+                    if drag.is_some() {
+                        children.Remove(&existing.sprite)?;
+                        children.InsertAtTop(&existing.sprite)?;
+                    }
+                }
                 let was_exiting = existing.exiting;
                 let was_hidden = !existing.visible;
                 if was_exiting {
@@ -513,7 +641,10 @@ impl ContentScene {
                     any_changed = true;
                 }
 
-                let ink_changed = existing.ink != item.ink || (existing.dpi - dpi).abs() > 0.01;
+                let ink_changed = ((motion_changed || was_hidden || was_exiting)
+                    && item.id == ElementId::TrackTitle)
+                    || existing.ink != item.ink
+                    || (existing.dpi - dpi).abs() > 0.01;
                 let size_repaint = !item.id.animates_size()
                     && !matches!(item.ink, Ink::Solid(_))
                     && existing.px_dim != px_dim;
@@ -549,7 +680,7 @@ impl ContentScene {
                     || (animate_ms == 0 && existing.offset_track.is_in_flight(now))
                     || was_hidden
                 {
-                    if !was_hidden && item.id.is_shared() {
+                    if drag.is_none() && !was_hidden && item.id.is_shared() {
                         if let Some(ref ease) = easing {
                             if existing.offset_track.is_in_flight(now) {
                                 CounterBank::inc(&counters.reversal_retargets);
@@ -712,8 +843,117 @@ impl ContentScene {
                 );
                 any_changed = true;
             }
+            if let Some(layer) = self.layers.get(&item.id) {
+                let sprite = &layer.sprite;
+                if item.id == ElementId::TimeRing {
+                    if self.ring.as_ref().is_none_or(|r| r.size != target_sz) {
+                        self.ring = Some(ProgressRing::new(c, sprite, target_sz)?);
+                    }
+                    if let Some(ring) = &self.ring {
+                        ring.sync(c, ui)?;
+                    }
+                }
+                if ui.reduced_motion {
+                    sprite.StopAnimation(&HSTRING::from("Offset"))?;
+                    sprite.SetOffset(target_off)?;
+                }
+                if slide != 0.
+                    && !matches!(
+                        item.id,
+                        ElementId::HeaderSettingsIcon
+                            | ElementId::HeaderPinIcon
+                            | ElementId::HeaderModePill
+                            | ElementId::HeaderClock
+                            | ElementId::HeaderModeDot(_)
+                    )
+                {
+                    let anim = c.CreateVector3KeyFrameAnimation()?;
+                    let linear = c.CreateLinearEasingFunction()?;
+                    for i in 0..=40 {
+                        let u = i as f32 / 40.;
+                        anim.InsertKeyFrameWithEasingFunction(
+                            u,
+                            Vector3 {
+                                x: target_off.x
+                                    + slide * (1. - super::shell::spring_progress(u, true)),
+                                ..target_off
+                            },
+                            &linear,
+                        )?;
+                    }
+                    let mut span = anim.Duration()?;
+                    span.duration = super::shell::SETTLE_MS as i64 * TICKS_PER_MS;
+                    anim.SetDuration(span)?;
+                    sprite.StartAnimation(&HSTRING::from("Offset"), &anim)?;
+                }
+                if matches!(
+                    item.id,
+                    ElementId::MascotEye(_) | ElementId::VisualizerBar(_)
+                ) {
+                    let scale = HSTRING::from("Scale");
+                    sprite.StopAnimation(&scale)?;
+                    sprite.SetScale(Vector3 {
+                        x: 1.,
+                        y: 1.,
+                        z: 1.,
+                    })?;
+                    let gaze = HSTRING::from("AnchorPoint");
+                    sprite.StopAnimation(&gaze)?;
+                    sprite.SetAnchorPoint(Vector2::default())?;
+                    if !ui.reduced_motion
+                        && matches!(item.id, ElementId::MascotEye(_))
+                        && mood(ui) == Mood::Idle
+                    {
+                        let glance = c.CreateVector2KeyFrameAnimation()?;
+                        for (t, x) in [
+                            (0., 0.),
+                            (0.45, 0.),
+                            (0.47, -0.12),
+                            (0.56, -0.12),
+                            (0.58, 0.),
+                            (1., 0.),
+                        ] {
+                            glance.InsertKeyFrame(t, Vector2 { x, y: 0. })?;
+                        }
+                        let mut span = glance.Duration()?;
+                        span.duration = 6800 * TICKS_PER_MS;
+                        glance.SetDuration(span)?;
+                        glance.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                        sprite.StartAnimation(&gaze, &glance)?;
+                    }
+                    sprite.SetCenterPoint(Vector3 {
+                        x: w_px / 2.,
+                        y: h_px / 2.,
+                        z: 0.,
+                    })?;
+                    if !ui.reduced_motion {
+                        let anim = c.CreateVector3KeyFrameAnimation()?;
+                        let mut span = anim.Duration()?;
+                        let wave = matches!(item.id, ElementId::VisualizerBar(_));
+                        let groove = mood(ui) == Mood::Music;
+                        let ms = match item.id {
+                            ElementId::VisualizerBar(i) => 490 + 61 * i as i64,
+                            _ if groove => 1100,
+                            _ => 4800,
+                        };
+                        span.duration = ms * TICKS_PER_MS;
+                        anim.SetDuration(span)?;
+                        let frames = if wave {
+                            [(0., 1.), (0.45, 0.35), (0.7, 0.8), (1., 1.)]
+                        } else if groove {
+                            [(0., 1.), (0.4, 0.8), (0.6, 1.06), (1., 1.)]
+                        } else {
+                            [(0., 1.), (0.95, 1.), (0.975, 0.12), (1., 1.)]
+                        };
+                        for (t, y) in frames {
+                            anim.InsertKeyFrame(t, Vector3 { x: 1., y, z: 1. })?;
+                        }
+                        anim.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                        sprite.StartAnimation(&scale, &anim)?;
+                    }
+                }
+            }
         }
-
         // Coordinated exit for secondary layers on animated collapse/mode switch,
         // and immediate hide on reduced-motion/snap or once an exit fade finishes.
         let mut exit_pulse = if self.layers.values().any(|l| {
@@ -726,6 +966,16 @@ impl ContentScene {
         let exit_ms = (animate_ms / 2).clamp(60, 95);
         for (&id, layer) in &mut self.layers {
             if !active_ids.contains(&id) && layer.visible {
+                if id == ElementId::TrackTitle && !layer.exiting {
+                    if let Some((_, brush, _)) = layer.owned_surface.as_ref() {
+                        brush.StopAnimation(&HSTRING::from("Offset"))?;
+                    }
+                }
+                if id == ElementId::TimeRing && !layer.exiting {
+                    if let Some(ring) = &self.ring {
+                        ring.arc.StopAnimation(&HSTRING::from("TrimEnd"))?;
+                    }
+                }
                 if animate_ms == 0 || (layer.exiting && layer.exit_end.is_none_or(|e| now >= e)) {
                     if layer.pulse.is_none() {
                         let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
@@ -738,6 +988,23 @@ impl ContentScene {
                     CounterBank::inc(&counters.layer_hides);
                     any_changed = true;
                 } else if !layer.exiting {
+                    if matches!(id, ElementId::MascotEye(_)) && ui.hover && !ui.reduced_motion {
+                        let perk = c.CreateVector3KeyFrameAnimation()?;
+                        perk.InsertKeyFrame(
+                            1.,
+                            Vector3 {
+                                x: 1.,
+                                y: 1.16,
+                                z: 1.,
+                            },
+                        )?;
+                        let mut duration = perk.Duration()?;
+                        duration.duration = 60 * TICKS_PER_MS;
+                        perk.SetDuration(duration)?;
+                        layer
+                            .sprite
+                            .StartAnimation(&HSTRING::from("Scale"), &perk)?;
+                    }
                     let live_op = layer.opacity_track.sample(now);
                     if live_op <= 0.02 {
                         if layer.pulse.is_none() {
@@ -799,6 +1066,9 @@ impl ContentScene {
         dpi: f32,
         counters: &CounterBank,
     ) -> Result<()> {
+        if id == ElementId::TimeRing {
+            return Ok(());
+        }
         match ink {
             Ink::Solid(rgba) => {
                 let brush = self.brush_cache.get_or_create(c, *rgba, counters)?;
@@ -907,6 +1177,33 @@ impl ContentScene {
                 sprite.SetBrush(&brush)?;
                 Ok(())
             }
+            Ink::SliderPill {
+                track,
+                fill,
+                frac,
+                radius,
+            } => {
+                let key = ink.surface_cache_key(px_dim, dpi).unwrap_or(0);
+                let w = px_dim.0.max(1) as f32;
+                let h = px_dim.1.max(1) as f32;
+                let r = *radius * dpi;
+                let brush = self.surface_cache.get_or_paint(
+                    c,
+                    graphics,
+                    key,
+                    px_dim,
+                    counters,
+                    |dc, ox, oy| {
+                        unsafe {
+                            dc.SetDpi(96.0, 96.0);
+                            dc.Clear(None);
+                        }
+                        paint_slider_pill_dc(dc, d2d_factory, ox, oy, w, h, *track, *fill, *frac, r)
+                    },
+                )?;
+                sprite.SetBrush(&brush)?;
+                Ok(())
+            }
             Ink::GradientTile {
                 top,
                 bottom,
@@ -947,6 +1244,169 @@ impl ContentScene {
                         .get_or_create(write, *size * dpi, *weight, *align, *wrap)?;
                 let w = px_dim.0.max(1) as f32;
                 let h = px_dim.1.max(1) as f32;
+                if id == ElementId::TrackTitle {
+                    *owned_surface = None;
+                    let pad_left = 2.5 * dpi;
+                    if !self.reduced_motion {
+                        let mut metrics =
+                            windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+                        unsafe {
+                            write
+                                .CreateTextLayout(
+                                    &text.encode_utf16().collect::<Vec<_>>(),
+                                    &fmt,
+                                    65536.,
+                                    h,
+                                )?
+                                .GetMetrics(&mut metrics)?;
+                        }
+                        if metrics.width + pad_left > w {
+                            let fade = (12. * dpi).min(w * 0.2);
+                            let width = (metrics.width.ceil() + pad_left + fade).min(8192.);
+                            let surface = graphics.CreateDrawingSurface(
+                                Size {
+                                    Width: width,
+                                    Height: h,
+                                },
+                                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                                DirectXAlphaMode::Premultiplied,
+                            )?;
+                            CounterBank::inc(&counters.surface_creations);
+                            super::d2d::with_surface_dc(&surface, counters, |dc, ox, oy| {
+                                unsafe {
+                                    dc.SetDpi(96., 96.);
+                                    dc.Clear(None);
+                                }
+                                paint_text_dc(
+                                    write,
+                                    dc,
+                                    ox + pad_left,
+                                    oy,
+                                    width - pad_left - fade,
+                                    h,
+                                    text,
+                                    &fmt,
+                                    *color,
+                                )
+                            })?;
+                            let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+                            brush.SetStretch(CompositionStretch::None)?;
+                            brush.SetHorizontalAlignmentRatio(0.)?;
+                            let mask = c.CreateLinearGradientBrush()?;
+                            mask.SetStartPoint(Vector2::default())?;
+                            mask.SetEndPoint(Vector2 { x: 1., y: 0. })?;
+                            for (pos, alpha) in [(0., 255), (1. - fade / w, 255), (1., 0)] {
+                                mask.ColorStops()?.Append(
+                                    &c.CreateColorGradientStopWithOffsetAndColor(
+                                        pos,
+                                        Color {
+                                            A: alpha,
+                                            R: 255,
+                                            G: 255,
+                                            B: 255,
+                                        },
+                                    )?,
+                                )?;
+                            }
+                            let clipped = c.CreateMaskBrush()?;
+                            clipped.SetSource(&brush)?;
+                            clipped.SetMask(&mask)?;
+                            let scroll = c.CreateVector2KeyFrameAnimation()?;
+                            let linear = c.CreateLinearEasingFunction()?;
+                            let distance = (width - w).max(0.);
+                            for (t, x) in [
+                                (0., 0.),
+                                (0.1, 0.),
+                                (0.5, -distance),
+                                (0.6, -distance),
+                                (1., 0.),
+                            ] {
+                                scroll.InsertKeyFrameWithEasingFunction(
+                                    t,
+                                    Vector2 { x, y: 0. },
+                                    &linear,
+                                )?;
+                            }
+                            let mut span = scroll.Duration()?;
+                            span.duration =
+                                ((distance / dpi / 28. * 2500.).max(5500.) as i64) * TICKS_PER_MS;
+                            scroll.SetDuration(span)?;
+                            scroll.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                            brush.StartAnimation(&HSTRING::from("Offset"), &scroll)?;
+                            sprite.SetBrush(&clipped)?;
+                            *owned_surface = Some((surface, brush, (width as i32, px_dim.1)));
+                            return Ok(());
+                        }
+                    }
+                }
+                // Two pre-rendered strips advance at wall-clock boundaries on the
+                // compositor. No Win32 clock deadline is needed while compact.
+                if let ElementId::ClockDigits(hour) = id {
+                    let lt = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+                    let (count, step, first) = if hour {
+                        (24, 3600000i64, lt.wHour as i32)
+                    } else {
+                        (60, 60000i64, lt.wMinute as i32)
+                    };
+                    let elapsed = lt.wMilliseconds as i64
+                        + 1000 * lt.wSecond as i64
+                        + if hour { 60000 * lt.wMinute as i64 } else { 0 };
+                    let surface = graphics.CreateDrawingSurface(
+                        Size {
+                            Width: w,
+                            Height: h * count as f32,
+                        },
+                        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                        DirectXAlphaMode::Premultiplied,
+                    )?;
+                    CounterBank::inc(&counters.surface_creations);
+                    super::d2d::with_surface_dc(&surface, counters, |dc, ox, oy| {
+                        unsafe {
+                            dc.SetDpi(96., 96.);
+                            dc.Clear(None);
+                        }
+                        for i in 0..count {
+                            paint_text_dc(
+                                write,
+                                dc,
+                                ox,
+                                oy + i as f32 * h,
+                                w,
+                                h,
+                                &format!("{:02}", (first + i) % count),
+                                &fmt,
+                                *color,
+                            )?;
+                        }
+                        Ok(())
+                    })?;
+                    let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+                    brush.SetStretch(CompositionStretch::None)?;
+                    brush.SetVerticalAlignmentRatio(0.)?;
+                    let ticks = c.CreateVector2KeyFrameAnimation()?;
+                    let hold = c.CreateStepEasingFunctionWithStepCount(1)?;
+                    ticks.InsertKeyFrame(0., Vector2::default())?;
+                    let period = step * count as i64;
+                    for i in 1..=count {
+                        let fraction = (step * i as i64 - elapsed) as f32 / period as f32;
+                        ticks.InsertKeyFrameWithEasingFunction(
+                            fraction,
+                            Vector2 {
+                                x: 0.,
+                                y: -h * (i % count) as f32,
+                            },
+                            &hold,
+                        )?;
+                    }
+                    let mut duration = ticks.Duration()?;
+                    duration.duration = period * TICKS_PER_MS;
+                    ticks.SetDuration(duration)?;
+                    ticks.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                    brush.StartAnimation(&HSTRING::from("Offset"), &ticks)?;
+                    sprite.SetBrush(&brush)?;
+                    *owned_surface = Some((surface, brush, px_dim));
+                    return Ok(());
+                }
                 if id.is_volatile_text() {
                     let need_new = owned_surface
                         .as_ref()
@@ -976,13 +1436,18 @@ impl ContentScene {
                                 dc.SetDpi(96.0, 96.0);
                                 dc.Clear(None);
                             }
-                            paint_text_dc(dc, ox, oy, w, h, text, &fmt, *color)
+                            paint_text_dc(write, dc, ox, oy, w, h, text, &fmt, *color)
                         })?;
                         sprite.SetBrush(brush)?;
                     }
                     return Ok(());
                 }
                 let key = ink.surface_cache_key(px_dim, dpi).unwrap_or(0);
+                let pad_left = if id == ElementId::TrackTitle {
+                    2.5 * dpi
+                } else {
+                    0.0
+                };
                 let brush = self.surface_cache.get_or_paint(
                     c,
                     graphics,
@@ -994,7 +1459,17 @@ impl ContentScene {
                             dc.SetDpi(96.0, 96.0);
                             dc.Clear(None);
                         }
-                        paint_text_dc(dc, ox, oy, w, h, text, &fmt, *color)
+                        paint_text_dc(
+                            write,
+                            dc,
+                            ox + pad_left,
+                            oy,
+                            (w - pad_left).max(1.0),
+                            h,
+                            text,
+                            &fmt,
+                            *color,
+                        )
                     },
                 )?;
                 sprite.SetBrush(&brush)?;
