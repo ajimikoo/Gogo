@@ -406,6 +406,45 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     check(|s| s.panel_open, "hover")?;
 
     let g = geom();
+    if std::env::var_os("GOGO_RECEIVER_PROBE").is_some() {
+        APP.with(|slot| {
+            let mut app = slot.borrow_mut();
+            let app = app.as_mut().unwrap();
+            app.sm.handle_event(&SetReducedMotion(true), now());
+            let g = app.geometry();
+            app.motion.snap_to(&g.metrics, g.shape, g.visible, now());
+            let _ = app.draw();
+            app.overlay.show_overlay();
+        });
+        let g = geom();
+        let screen_x = |x: f32| g.surface_px.x + (x * g.dpi_scale).round() as i32;
+        let screen_y = |y: f32| g.surface_px.y + (y * g.dpi_scale).round() as i32;
+        println!(
+            "probe {} {} {} {} {}",
+            hwnd.0 as usize,
+            screen_x(g.local_body.x + 1.),
+            screen_y(g.local_body.bottom() - 2.),
+            screen_x(g.play_hit.center_x()),
+            screen_y(g.play_hit.center_y())
+        );
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(6) {
+            crate::render::pump_capture();
+            if APP.with(|a| {
+                a.borrow()
+                    .as_ref()
+                    .unwrap()
+                    .sm
+                    .state()
+                    .media
+                    .as_ref()
+                    .is_some_and(|m| !m.playing)
+            }) {
+                return Ok(());
+            }
+        }
+        return Err("No external pause click received".into());
+    }
     click_rect(g.play_hit, g.dpi_scale);
     check(|s| s.media.as_ref().is_some_and(|m| !m.playing), "pause")?;
 
