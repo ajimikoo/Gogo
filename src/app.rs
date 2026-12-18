@@ -1,0 +1,786 @@
+use crate::{
+    core::{
+        i18n::ui_strings,
+        model::{AppEvent::*, *},
+        motion::ShellMotionModel,
+        state_machine::StateMachine,
+    },
+    platform::{
+        device::DeviceBridge, gsmtc::GsmtcBridge, lyrics_bridge::LyricsBridge, settings_store::*,
+        single_instance::*, tray::*, win_util::*,
+    },
+    runtime::{
+        frame_clock::FrameClock,
+        metrics,
+        registry::PRODUCTION_WIDGETS,
+        scheduler::{DeadlineScheduler, NativeTimerAction, NativeTimerState},
+    },
+    services::ServiceBundle,
+    shell::geometry::{
+        compute_geometry_for_state_with_width, estimate_compact_width_dip,
+        point_in_surface_contour, HitZone, OverlayGeometry, RectDip,
+    },
+    shell::interaction::{focus_rect, slider_event, step_focus, zone_activation_event},
+    ui::*,
+    widgets::{
+        is_widget_panel_visible, shell_task_priority, ScheduleContext, ShellTaskId, TaskKey,
+        WidgetRuntime, WidgetTaskAction, SCHEDULER_TIMER_ID,
+    },
+};
+use std::{
+    cell::RefCell,
+    sync::atomic::{AtomicIsize, Ordering},
+};
+use windows::core::w;
+use windows::Win32::{
+    Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+    System::{
+        Power::{RegisterPowerSettingNotification, HPOWERNOTIFY},
+        RemoteDesktop::*,
+        SystemInformation::{GetLocalTime, GetTickCount64},
+        SystemServices::{
+            GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_CONSOLE_DISPLAY_STATE,
+        },
+    },
+    UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+mod audit;
+mod input;
+pub(crate) mod widgets;
+
+const MEDIA: u32 = WM_APP + 22;
+const DEVICE: u32 = WM_APP + 23;
+const LYRICS: u32 = WM_APP + 24;
+const FOREGROUND: u32 = WM_APP + 20;
+const SETTINGS: u32 = WM_APP + 25;
+const SCHEDULER_TIMER: usize = SCHEDULER_TIMER_ID;
+static TARGET: AtomicIsize = AtomicIsize::new(0);
+thread_local! {
+    static APP:RefCell<Option<App>>=const { RefCell::new(None) };
+    static ACTIONS:RefCell<Vec<SettingsAction>>=const { RefCell::new(Vec::new()) };
+}
+fn now() -> u64 {
+    static EPOCH: std::sync::OnceLock<(u64, std::time::Instant)> = std::sync::OnceLock::new();
+    let (base, start) =
+        EPOCH.get_or_init(|| (unsafe { GetTickCount64() }, std::time::Instant::now()));
+    base + start.elapsed().as_millis() as u64
+}
+fn post(id: u32) {
+    let raw = TARGET.load(Ordering::Acquire);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(raw as _)), id, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+unsafe extern "system" fn foreground(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    post(FOREGROUND);
+}
+
+struct App {
+    hwnd: HWND,
+    sm: StateMachine,
+    motion: ShellMotionModel,
+    monitor: MonitorInfo,
+    widgets: WidgetRuntime,
+    services: Option<ServiceBundle>,
+    settings: Option<SettingsHost>,
+    overlay: crate::render::Backend,
+    previous: HWND,
+    pressed: HitZone,
+    focus: HitZone,
+    hand: bool,
+    last_wheel: u64,
+    suppress_until: u64,
+    summon: u32,
+    collapsing: bool,
+    ui_content_dirty: bool,
+    frame_clock: FrameClock,
+    scheduler: DeadlineScheduler<TaskKey>,
+    batching: bool,
+    redraw: bool,
+    precise_wait: bool,
+    native_timer: NativeTimerState,
+    native_timer_enabled: bool,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.disarm_native_timer();
+    }
+}
+
+pub fn run() -> Result<(), String> {
+    set_dpi_awareness();
+    metrics::init_from_env();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(path) = args
+        .windows(2)
+        .find(|a| a[0] == "--memory-profile")
+        .map(|a| std::path::PathBuf::from(&a[1]))
+    {
+        return crate::render::run_memory_checkpoint_profile(&path);
+    }
+    if args.iter().any(|a| a == "--renderer") {
+        return Err(
+            "--renderer selection has been removed; GogoIsland uses Windows Composition exclusively."
+                .into(),
+        );
+    }
+    let click_test = args.iter().any(|a| a == "--click-test");
+    let compositor_proof = args.iter().any(|a| a == "--compositor-proof");
+    let mut compositor_stress: Option<std::path::PathBuf> = None;
+    let mut snapshot_dir: Option<std::path::PathBuf> = None;
+    let mut perf_audit: Option<std::path::PathBuf> = None;
+    let mut idle_timer_test_secs: Option<u64> = None;
+    let mut motion_benchmark = false;
+    let mut benchmark_runs: u32 = 30;
+    let mut benchmark_warmup_secs: u64 = 1;
+    let mut benchmark_report_dir: Option<std::path::PathBuf> = None;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].to_str() {
+            Some("--snapshot-dir") => {
+                idx += 1;
+                snapshot_dir = args.get(idx).map(std::path::PathBuf::from);
+            }
+            Some("--perf-audit") => {
+                idx += 1;
+                perf_audit = args.get(idx).map(std::path::PathBuf::from);
+            }
+            Some("--compositor-stress") => {
+                idx += 1;
+                compositor_stress = args.get(idx).map(std::path::PathBuf::from);
+            }
+            Some("--idle-timer-test") => {
+                let secs = args
+                    .get(idx + 1)
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u64>().ok());
+                if let Some(s) = secs {
+                    idx += 1;
+                    idle_timer_test_secs = Some(s);
+                } else {
+                    idle_timer_test_secs = Some(30);
+                }
+            }
+            Some("--motion-benchmark") => {
+                motion_benchmark = true;
+            }
+            Some("--runs") => {
+                idx += 1;
+                if let Some(v) = args
+                    .get(idx)
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    benchmark_runs = v.max(1);
+                }
+            }
+            Some("--warmup-secs") => {
+                idx += 1;
+                if let Some(v) = args
+                    .get(idx)
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    benchmark_warmup_secs = v;
+                }
+            }
+            Some("--report-dir") => {
+                idx += 1;
+                benchmark_report_dir = args.get(idx).map(std::path::PathBuf::from);
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    let observe = args
+        .windows(2)
+        .find(|a| a[0] == "--observe")
+        .map(|a| a[1].to_string_lossy().into_owned());
+    let recording = args
+        .windows(2)
+        .find(|a| a[0] == "--record-native")
+        .map(|a| std::path::PathBuf::from(&a[1]));
+    let headless = recording.is_some()
+        || observe.is_some()
+        || click_test
+        || compositor_proof
+        || compositor_stress.is_some()
+        || snapshot_dir.is_some()
+        || perf_audit.is_some()
+        || idle_timer_test_secs.is_some()
+        || motion_benchmark;
+    let _guard = if !headless {
+        let Some(lock) = SingleInstance::acquire_with_notification(true) else {
+            return Ok(());
+        };
+        Some(lock)
+    } else {
+        None
+    };
+    let path = default_settings_path();
+    let mut s = AppState {
+        grid_modes: PRODUCTION_WIDGETS.modes().collect(),
+        ..Default::default()
+    };
+    let mut settings_can_write = true;
+    if !headless {
+        s.config.language = detect_system_language();
+        let loaded = load_settings_from_path(&path, &s.config);
+        s.config = loaded.config;
+        settings_can_write = loaded.can_write;
+        if let Some(warning) = loaded.warning {
+            let message = if matches!(warning, SettingsLoadWarning::FutureVersion(_)) {
+                w!("Settings were created by a newer GogoIsland version and will not be overwritten.")
+            } else {
+                w!("Settings could not be read safely and will not be overwritten.")
+            };
+            unsafe {
+                let _ = MessageBoxW(
+                    None,
+                    message,
+                    w!("GogoIsland settings"),
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+        }
+        s.system_reduced_motion = is_system_reduced_motion_active();
+        s.high_contrast = high_contrast();
+    }
+    let mut simulate = click_test;
+    for arg in &args {
+        match arg.to_str() {
+            Some("--simulate") => simulate = true,
+            Some("--no-sim") => simulate = false,
+            Some("--capsule") => s.config.shape = OverlayShape::Capsule,
+            Some("--hide-when-idle") => s.config.hide_when_idle = true,
+            Some("--reduced-motion") => s.config.reduced_motion = true,
+            Some("--slow-motion") => s.config.slow_motion = true,
+            _ => {}
+        }
+    }
+    s.config.reduced_motion |= click_test || snapshot_dir.is_some() || perf_audit.is_some();
+    (s.clock_hour, s.clock_minute, s.clock_text) = current_clock();
+    let monitor = resolve_monitor(&s.config.monitor_device);
+    let overlay = crate::render::Backend::new()
+        .map_err(|e| format!("Compositor initialization: {e}"))
+        .inspect_err(|message| {
+            if !headless {
+                let text = windows::core::HSTRING::from(message.as_str());
+                // SAFETY: text lives through this synchronous call.
+                unsafe {
+                    MessageBoxW(None, &text, w!("GogoIsland renderer"), MB_OK | MB_ICONERROR);
+                }
+            }
+        })?;
+    eprintln!("renderer={}", overlay.name());
+    let hwnd = overlay.hwnd();
+    TARGET.store(hwnd.0 as isize, Ordering::Release);
+    let services = (!headless).then(|| ServiceBundle {
+        tray: TrayManager::new(hwnd, WM_TRAY_ICON),
+        writer: AsyncSettingsWriter::new_with_write_permission(path, 250, settings_can_write),
+        device: DeviceBridge::new(|| post(DEVICE)),
+        media: GsmtcBridge::new(|| post(MEDIA)),
+        lyrics: LyricsBridge::new(|| post(LYRICS)),
+    });
+    let frame_clock = FrameClock::from_monitor(&monitor.device_name, monitor.dpi_scale);
+    let mut app = App {
+        hwnd,
+        sm: StateMachine::new(s),
+        motion: Default::default(),
+        monitor,
+        widgets: WidgetRuntime::production(),
+        services,
+        overlay,
+        previous: HWND::default(),
+        settings: None,
+        pressed: HitZone::Outside,
+        focus: HitZone::Outside,
+        hand: false,
+        last_wheel: 0,
+        suppress_until: now() + 1500,
+        summon: registered_summon_message(),
+        collapsing: false,
+        ui_content_dirty: true,
+        frame_clock,
+        scheduler: DeadlineScheduler::default(),
+        batching: false,
+        redraw: false,
+        precise_wait: false,
+        native_timer: NativeTimerState::new(),
+        native_timer_enabled: observe.is_some() || !headless || idle_timer_test_secs.is_some(),
+    };
+    if simulate {
+        app.sm.handle_event(&ToggleSimulatedMedia, now());
+    }
+    app.position()?;
+    app.sync_tray();
+    app.hotkey();
+    app.schedule();
+    let result = if let Some(path) = recording {
+        audit::record(&mut app, &path)
+    } else if let Some(scenario) = observe {
+        audit::observe(app, &scenario)
+    } else if let Some(dir) = snapshot_dir {
+        audit::run_snapshot_suite(&mut app, &dir)
+    } else if let Some(out) = perf_audit {
+        audit::run_perf_audit(&mut app, &out)
+    } else if compositor_proof {
+        audit::run_compositor_proof(&mut app)
+    } else if let Some(csv) = compositor_stress {
+        audit::run_compositor_stress(&mut app, &csv)
+    } else if motion_benchmark {
+        let dir = benchmark_report_dir
+            .unwrap_or_else(|| std::path::PathBuf::from("motion-benchmark-report"));
+        audit::run_motion_benchmark(&mut app, benchmark_runs, benchmark_warmup_secs, &dir)
+    } else if let Some(secs) = idle_timer_test_secs {
+        APP.with(|a| a.replace(Some(app)));
+        audit::run_idle_timer_test(hwnd, secs)
+    } else if click_test {
+        APP.with(|a| a.replace(Some(app)));
+        let r = input::probe(hwnd);
+        TARGET.store(0, Ordering::Release);
+        let app = APP.with(|a| a.take());
+        drop(app);
+        return r;
+    } else {
+        APP.with(|a| a.replace(Some(app)));
+        unsafe { pump(hwnd) }
+    };
+    TARGET.store(0, Ordering::Release);
+    let app = APP.with(|a| a.take());
+    drop(app);
+    result
+}
+
+unsafe fn pump(hwnd: HWND) -> Result<(), String> {
+    let hook = SetWinEventHook(
+        EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_FOREGROUND,
+        None,
+        Some(foreground),
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+    );
+    let registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok();
+    let _power_notifications: Vec<HPOWERNOTIFY> = [
+        GUID_ACDC_POWER_SOURCE,
+        GUID_BATTERY_PERCENTAGE_REMAINING,
+        GUID_CONSOLE_DISPLAY_STATE,
+    ]
+    .iter()
+    .filter_map(|guid| {
+        RegisterPowerSettingNotification(HANDLE(hwnd.0), guid, DEVICE_NOTIFY_WINDOW_HANDLE).ok()
+    })
+    .collect();
+    post(FOREGROUND);
+    let mut msg = MSG::default();
+    let timer = crate::platform::display::WakeTimer::new();
+    APP.with(|a| {
+        let mut slot = a.borrow_mut();
+        let app = slot.as_mut().unwrap();
+        app.precise_wait = timer.is_some();
+        if app.precise_wait {
+            app.disarm_native_timer();
+        }
+    });
+    let result = loop {
+        if let Some(timer) = &timer {
+            let next = APP.with(|a| a.borrow().as_ref().unwrap().scheduler.next_deadline_ms());
+            if next.is_some_and(|t| t <= now()) {
+                message(hwnd, WM_TIMER, WPARAM(SCHEDULER_TIMER), LPARAM(0));
+                continue;
+            }
+            if let Err(err) = timer.wait(next.map(|t| t.saturating_sub(now()).max(1))) {
+                break Err(err.to_string());
+            }
+            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                continue;
+            }
+            if msg.message == WM_QUIT {
+                break Ok(());
+            }
+        } else {
+            match GetMessageW(&mut msg, None, 0, 0).0 {
+                -1 => break Err(windows::core::Error::from_thread().to_string()),
+                0 => break Ok(()),
+                _ => {}
+            }
+        }
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    };
+    if registered {
+        let _ = WTSUnRegisterSessionNotification(hwnd);
+    }
+    let _ = UnhookWinEvent(hook);
+    let _ = UnregisterHotKey(Some(hwnd), 1);
+    result
+}
+
+pub(crate) fn message(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    APP.with(|slot| {
+        // Win32 can synchronously re-enter while presenting, capturing or changing focus.
+        let Ok(mut guard) = slot.try_borrow_mut() else {
+            if matches!(
+                id,
+                WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_CLOSE
+            ) {
+                post(id);
+            }
+            return None;
+        };
+        let app = guard.as_mut()?;
+        if app.hwnd != hwnd {
+            return None;
+        }
+        app.handle(id, w, l).map(LRESULT)
+    })
+}
+
+impl App {
+    fn geometry(&self) -> OverlayGeometry {
+        let s = self.sm.state();
+        compute_geometry_for_state_with_width(
+            s,
+            self.monitor.work_area,
+            self.monitor.dpi_scale,
+            estimate_compact_width_dip(s),
+        )
+    }
+    fn position(&mut self) -> Result<(), String> {
+        self.monitor = resolve_monitor(&self.sm.state().config.monitor_device);
+        self.frame_clock
+            .refresh_from_display(&self.monitor.device_name, self.monitor.dpi_scale);
+        let g = self.geometry();
+        self.overlay
+            .set_canvas(g.surface_dip.width, g.surface_dip.height, g.dpi_scale)?;
+        self.overlay.set_position_px(g.surface_px.x, g.surface_px.y);
+        self.motion.snap_to(&g.metrics, g.shape, g.visible, now());
+        self.ui_content_dirty = true;
+        if !self.draw() {
+            return Err("Failed to present overlay".into());
+        }
+        Ok(())
+    }
+    fn draw(&mut self) -> bool {
+        if self.batching {
+            self.redraw |= self.frame_clock.request_render();
+            return true;
+        }
+        let t = now();
+        let g = self.geometry();
+        let moving = !self.motion.is_settled(t);
+        self.collapsing &= moving;
+        let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, &g, t);
+        let mut focus = self.focus_rect();
+        if focus.width > 0.0 && focus.height > 0.0 {
+            focus.x -= g.local_body.x;
+            focus.y -= g.local_body.y;
+        }
+        ui.focus = focus;
+        self.overlay.apply(&ui);
+        self.ui_content_dirty = false;
+        let ok = self.overlay.render_now();
+        self.overlay.set_click_through_all(!g.visible);
+        if !g.visible {
+            self.overlay.hide_overlay();
+        } else if self.services.is_some() && !self.overlay.is_shown() {
+            self.overlay.show_overlay();
+        }
+        // Preserve commit 7437d57: reset frame_clock.render_pending in compositor mode
+        // so timer-driven hover collapse always renders cleanly.
+        self.frame_clock.suspend();
+        let next_frame = None;
+        self.arm_shell(ShellTaskId::Frame, next_frame);
+        let recovery_deadline = self
+            .overlay
+            .next_recovery_delay_ms()
+            .map(|delay_ms| now().saturating_add(delay_ms));
+        self.arm_shell(ShellTaskId::Recovery, recovery_deadline);
+        let settle_deadline = self
+            .overlay
+            .compositor_pending_settle_delay_ms()
+            .map(|delay_ms| now().saturating_add(delay_ms));
+        self.arm_shell(ShellTaskId::CompositorSettle, settle_deadline);
+        ok
+    }
+    fn arm_shell(&mut self, id: ShellTaskId, at: Option<u64>) {
+        if !self.native_timer_enabled {
+            return;
+        }
+        let key = TaskKey::Shell(id);
+        let changed = match at {
+            Some(deadline) => self
+                .scheduler
+                .schedule(key, deadline, shell_task_priority(id)),
+            None => self.scheduler.cancel(key),
+        };
+        if changed {
+            self.rearm_scheduler(false);
+        }
+    }
+    fn disarm_native_timer(&mut self) {
+        if self.native_timer.is_armed() {
+            let killed = unsafe { KillTimer(Some(self.hwnd), SCHEDULER_TIMER) }.is_ok();
+            if killed {
+                self.native_timer.on_disarm_succeeded();
+                metrics::record_native_timer_cancel();
+            } else {
+                self.native_timer.on_disarm_failed();
+                if self.native_timer.disarm_failures()
+                    == crate::runtime::scheduler::MAX_NATIVE_TIMER_DISARM_RETRIES
+                {
+                    eprintln!("KillTimer failed three times, backing off stale timer");
+                    // Replace the same HWND timer with the longest supported period.
+                    unsafe {
+                        SetTimer(Some(self.hwnd), SCHEDULER_TIMER, 0x7fff_ffff, None);
+                    }
+                }
+            }
+        }
+    }
+    fn rearm_scheduler(&mut self, fired_now: bool) {
+        if self.precise_wait {
+            return;
+        }
+        if !self.native_timer_enabled {
+            return;
+        }
+        let deadline = self.scheduler.next_deadline_ms();
+        match self.native_timer.plan_sync(deadline, fired_now) {
+            NativeTimerAction::Noop => {}
+            NativeTimerAction::Arm(at) => {
+                let delay_ms = at.saturating_sub(now()).clamp(1, 0x7fff_ffff) as u32;
+                let ok = unsafe { SetTimer(Some(self.hwnd), SCHEDULER_TIMER, delay_ms, None) != 0 };
+                if ok {
+                    self.native_timer.on_arm_succeeded(at);
+                    metrics::record_native_timer_arm();
+                } else {
+                    self.native_timer.on_arm_failed();
+                }
+            }
+            NativeTimerAction::Disarm => {
+                self.disarm_native_timer();
+            }
+        }
+    }
+    fn schedule(&mut self) {
+        if !self.native_timer_enabled {
+            return;
+        }
+        let t = now();
+        let s = self.sm.state();
+        if let Some(sys) = &self.services {
+            sys.device
+                .set_device_panel_visible(is_widget_panel_visible(s, PanelTab::Device));
+        }
+        let expanded = s.visual_state == VisualState::Expanded;
+        let guard = expanded && !s.panel_pinned;
+        let clock = expanded || (s.visual_state == VisualState::Idle && !s.config.show_mascot);
+        let ctx = ScheduleContext {
+            next_clock_ms: None,
+            state_machine_deadline_ms: self.sm.next_deadline_ms(),
+        };
+        let mut changed = self.widgets.sync_schedules(s, t, ctx, &mut self.scheduler);
+        let clock_key = TaskKey::Shell(ShellTaskId::Clock);
+        changed |= match clock.then(|| {
+            let lt = unsafe { GetLocalTime() };
+            t + 60000 - lt.wSecond as u64 * 1000 - lt.wMilliseconds as u64
+        }) {
+            Some(deadline) => self.scheduler.schedule(
+                clock_key,
+                deadline,
+                shell_task_priority(ShellTaskId::Clock),
+            ),
+            None => self.scheduler.cancel(clock_key),
+        };
+        let guard_key = TaskKey::Shell(ShellTaskId::Guard);
+        if !guard || self.scheduler.deadline_ms(guard_key).is_none() {
+            changed |= match guard.then_some(t + 40) {
+                Some(deadline) => self.scheduler.schedule(
+                    guard_key,
+                    deadline,
+                    shell_task_priority(ShellTaskId::Guard),
+                ),
+                None => self.scheduler.cancel(guard_key),
+            };
+        }
+        if changed {
+            self.rearm_scheduler(false);
+        }
+    }
+    fn hotkey(&self) {
+        if self.services.is_none() {
+            return;
+        }
+        unsafe {
+            let _ = UnregisterHotKey(Some(self.hwnd), 1);
+            if self.sm.state().config.hotkey_enabled {
+                let _ = RegisterHotKey(
+                    Some(self.hwnd),
+                    1,
+                    MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                    b'I' as u32,
+                );
+            }
+        }
+    }
+    fn sync_tray(&self) {
+        let Some(sys) = &self.services else { return };
+        let s = self.sm.state();
+        let c = &s.config;
+        sys.tray.set_language(c.language);
+        sys.tray.set_tooltip(ui_strings(c.language).tray_tooltip);
+        sys.tray.set_menu_state(TrayMenuState {
+            shape_notch: c.shape == OverlayShape::Notch,
+            hide_when_idle: c.hide_when_idle,
+            tray_paused: s.tray_paused,
+            slow_motion: c.slow_motion,
+            simulated_active: s.media.as_ref().is_some_and(|m| m.simulated),
+            lyrics_enabled: c.lyrics_enabled,
+        });
+    }
+    fn dispatch(&mut self, event: AppEvent) {
+        let t = now();
+        let prev = self.sm.state().visual_state;
+        let fx = self.sm.handle_event(&event, t);
+        if fx.visual_changed
+            || fx.track_changed
+            || fx.lyrics_changed
+            || fx.device_changed
+            || fx.hud_changed
+            || fx.mode_changed
+            || fx.tab_changed
+            || fx.playback_ticked
+        {
+            metrics::record_widget_update();
+        }
+        let s = self.sm.state();
+        if let Some(sys) = &self.services {
+            if matches!(
+                event,
+                CycleMediaSession | SessionPrevClicked | SessionNextClicked
+            ) {
+                sys.media
+                    .set_preferred_session(s.selected_session_id.clone());
+            }
+            if matches!(event, ToggleSimulatedMedia) && s.media.is_none() {
+                post(MEDIA);
+            }
+            let id = &fx.remote_session_id;
+            match fx.remote_cmd {
+                RemoteCmd::PlayPause => sys.media.send_play_pause(id),
+                RemoteCmd::Next => sys.media.send_next(id),
+                RemoteCmd::Prev => sys.media.send_prev(id),
+                RemoteCmd::SeekSec(sec) => sys.media.send_seek_sec(id, sec),
+                RemoteCmd::ToggleMute => {
+                    self.suppress_until = t + 300;
+                    sys.device.toggle_mute();
+                }
+                RemoteCmd::SetVolumePct(v) => {
+                    self.suppress_until = t + 300;
+                    sys.device.set_volume_pct(v);
+                }
+                RemoteCmd::None => {}
+            }
+            if fx.cancel_lyrics_fetch {
+                sys.lyrics.cancel_all();
+            }
+            if fx.request_lyrics_fetch {
+                if let Some(m) = &s.media {
+                    sys.lyrics.request_lyrics(m, fx.lyrics_allow_online);
+                }
+            }
+            if fx.save_config {
+                sys.writer.request_save(&s.config);
+            }
+            if fx.sync_tray || fx.save_config {
+                self.sync_tray();
+            }
+            if fx.hotkey_changed {
+                self.hotkey();
+            }
+        }
+        if fx.open_settings && self.settings.is_none() {
+            self.settings = SettingsHost::new(|a| {
+                ACTIONS.with(|q| q.borrow_mut().push(a));
+                post(SETTINGS);
+            })
+            .ok();
+        }
+        if let Some(win) = &mut self.settings {
+            if fx.open_settings || fx.save_config {
+                win.apply(&widgets::settings(&s.config));
+            }
+            if fx.open_settings {
+                win.show();
+            }
+        }
+        if fx.tab_changed || !s.panel_open {
+            self.focus = HitZone::Outside;
+        }
+        if fx.monitor_changed || matches!(event, SetScale(_)) {
+            let _ = self.position();
+        } else if fx.visual_changed
+            || fx.theme_changed
+            || fx.track_changed
+            || fx.tab_changed
+            || fx.mode_changed
+            || fx.header_changed
+            || fx.lyrics_changed
+            || fx.clock_changed
+            || fx.hud_changed
+            || fx.device_changed
+            || (fx.playback_ticked && s.panel_open)
+        {
+            let g = self.geometry();
+            let expanded = g.state == VisualState::Expanded;
+            if prev != g.state {
+                self.collapsing = prev == VisualState::Expanded;
+            }
+            if fx.visual_changed || fx.tab_changed || fx.track_changed || fx.theme_changed {
+                self.motion.retarget(
+                    &g.metrics,
+                    g.shape,
+                    g.visible,
+                    expanded && prev != g.state,
+                    !expanded && prev != g.state,
+                    s.config.slow_motion,
+                    fx.immediate || s.effective_reduced_motion(),
+                    t,
+                );
+            }
+            self.ui_content_dirty = true;
+            self.draw();
+        }
+        unsafe {
+            if fx.take_focus {
+                let fg = GetForegroundWindow();
+                if fg != self.hwnd {
+                    self.previous = fg;
+                }
+                let _ = SetForegroundWindow(self.hwnd);
+            }
+            if fx.restore_previous_focus && IsWindow(Some(self.previous)).as_bool() {
+                let _ = SetForegroundWindow(std::mem::take(&mut self.previous));
+            }
+            if fx.exit {
+                PostQuitMessage(0);
+            }
+        }
+        self.schedule();
+    }
+}

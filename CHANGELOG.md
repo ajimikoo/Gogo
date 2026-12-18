@@ -1,6 +1,16 @@
 # Changelog
 
-Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`CMakeLists.txt` & `VS_VERSION_INFO`).
+Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
+
+## [Unreleased]
+
+- **Sprint R05 — Rust Native Foundation & Full Migration**:
+  - Mempromosikan aplikasi Rust Native (`Windows.UI.Composition` + D3D11 + D2D + DirectWrite + `windows-rs`) ke root repositori sebagai satu-satunya implementasi produksi (ADR-001).
+  - Menghapus implementasi C++20 lama, renderer Slint (`.slint`, `slint`, `slint-build`), renderer eksperimental Native R04 lama, serta infrastruktur `--renderer` / `renderer.txt`.
+  - Mengganti jendela Pengaturan dengan jendela Win32 dark-mode native murni (`src/ui/settings_window.rs`).
+  - Memangkas dependensi Cargo dari 304 crate menjadi 32 crate (4 dependensi langsung, 0 build-dependencies) dan ukuran biner Release dari 6.05 MiB menjadi 0.77 MiB (806,400 byte).
+  - Menambahkan probe click-through lintas proses berbasis Rust (`examples/click_receiver.rs`), regression test hover collapse + `frame_clock.suspend()`, serta validasi recovery scheduling produksi melalui `DeadlineScheduler` + `NativeTimerState`.
+  - Memigrasikan `build.ps1`, `tools/release.ps1`, CI GitHub Actions, serta otomatisasi rilis/versi (`pr-version.mjs`) ke Rust Native.
 
 ## [v0.2.0] (Pre-release · Prototipe)
 

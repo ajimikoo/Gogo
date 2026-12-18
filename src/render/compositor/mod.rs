@@ -1,0 +1,1364 @@
+//! Production Windows Composition renderer (`Windows.UI.Composition` + D3D11 + D2D + DirectWrite).
+//!
+//! Architecture:
+//! - Retained GPU-driven island shell (`RetainedShell`: `ShapeVisual`,
+//!   `CompositionRoundedRectangleGeometry`, 2 DPI/theme-cached supersampled concave
+//!   shoulder sprites, and `InsetClip`) bound via persistent `ExpressionAnimation`s.
+//! - Pooled retained shared-element content scene (`ContentScene`: `SetIsVisible` layer
+//!   pool, bounded `BrushCache`, `TextFormatCache`, `SurfaceCache`, `CoverLru`, live
+//!   in-flight `AnimTrack` reversal continuity, and coordinated reveal animations).
+//! - Native widget scenes sharing the Rust view model and layout.
+//! - Exact symmetric concave-shoulder polygon input region (`region.rs`) with deferred
+//!   collapse shrink (`ShellTaskId::CompositorSettle`) preventing collapse visual clipping
+//!   while guaranteeing 0 per-frame `SetWindowRgn` calls and true settled click-through.
+//! - Centralized RAII `D2dDrawGuard` (`d2d.rs`) guaranteeing balanced `BeginDraw`/`EndDraw`
+//!   even on error paths.
+//! - Real WGC capture with explicit provenance reporting & D2D offscreen scene fallback
+//!   (`capture.rs`).
+
+pub mod capture;
+mod components;
+mod content;
+pub mod counters;
+mod d2d;
+mod region;
+mod shell;
+mod widgets;
+
+pub use capture::{query_dwm_timing_info, CaptureProvenance};
+pub use counters::CompositorStats;
+
+use content::ContentScene;
+use counters::CounterBank;
+use d2d::Device;
+use region::RegionController;
+use shell::{RetainedShell, ShellTarget};
+
+use super::{create_overlay_window, outcome_hash_str, RenderStepTiming, RenderedOutcome};
+use crate::ui::{view_model::visual_state, UiState};
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+use windows::{
+    core::{Interface, Result},
+    System::DispatcherQueueController,
+    Win32::{
+        Foundation::*,
+        System::WinRT::{Composition::*, *},
+        UI::WindowsAndMessaging::*,
+    },
+    UI::Composition::{Desktop::DesktopWindowTarget, *},
+};
+use windows_numerics::Vector2;
+
+const EXPAND_DURATION_MS: u64 = 240;
+const COLLAPSE_DURATION_MS: u64 = 200;
+const MODE_DURATION_MS: u64 = 180;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompositorResourceCounts {
+    pub active_layers: usize,
+    pub pooled_layers: usize,
+    pub surface_cache_entries: usize,
+    pub cover_lru_entries: usize,
+}
+
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: balanced on the same UI thread after releasing the dispatcher.
+        unsafe { RoUninitialize() }
+    }
+}
+
+struct DispatcherGuard(DispatcherQueueController);
+impl Drop for DispatcherGuard {
+    fn drop(&mut self) {
+        let _shutdown = self.0.ShutdownQueueAsync();
+    }
+}
+
+struct Window(HWND);
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: exclusively owned window created on this thread.
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
+pub struct Host {
+    counters: CounterBank,
+    shell: RetainedShell,
+    content_container: ContainerVisual,
+    content: ContentScene,
+    region: RegionController,
+    device: Device,
+    _target: DesktopWindowTarget,
+    c: Compositor,
+    window: Window,
+    _queue: DispatcherGuard,
+    _apt: Apartment,
+    dpi: f32,
+    canvas_px: (i32, i32),
+    shown: bool,
+    state: Option<UiState>,
+    prev_visual_state: Option<i32>,
+    dirty: bool,
+    last_submitted_outcome: Option<RenderedOutcome>,
+    last_capture_provenance: RefCell<CaptureProvenance>,
+    next_retry_at: Option<Instant>,
+    retry_backoff_ms: u64,
+}
+
+impl Host {
+    pub fn new() -> std::result::Result<Self, String> {
+        let window = Window(create_overlay_window()?);
+        Self::attach(window).map_err(|e| format!("Compositor initialization failed: {e}"))
+    }
+
+    fn attach(window: Window) -> Result<Self> {
+        // SAFETY: STA + DispatcherQueue on current UI thread.
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)?;
+        }
+        let apt = Apartment;
+        let queue = DispatcherGuard(unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: std::mem::size_of::<DispatcherQueueOptions>() as _,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            })?
+        });
+        let c = Compositor::new()?;
+        // SAFETY: window outlives DesktopWindowTarget due to field drop order.
+        let target = unsafe {
+            c.cast::<ICompositorDesktopInterop>()?
+                .CreateDesktopWindowTarget(window.0, true)?
+        };
+        let device = Device::new(&c).or_else(|e| match e.code() {
+            windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED
+            | windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_RESET => Device::new(&c),
+            _ => Err(e),
+        })?;
+        let counters = CounterBank::default();
+        let shell = RetainedShell::new(&c, &counters)?;
+        let content_container = c.CreateContainerVisual()?;
+        content_container.SetClip(&shell.content_clip)?;
+
+        let root = c.CreateContainerVisual()?;
+        let children = root.Children()?;
+        children.InsertAtTop(&shell.left_shoulder)?;
+        children.InsertAtTop(&shell.right_shoulder)?;
+        children.InsertAtTop(&shell.body_visual)?;
+        children.InsertAtTop(&content_container)?;
+        target.SetRoot(&root)?;
+
+        let content = ContentScene::new(&c, &counters)?;
+        Ok(Self {
+            counters,
+            shell,
+            content_container,
+            content,
+            region: RegionController::new(),
+            device,
+            _target: target,
+            c,
+            window,
+            _queue: queue,
+            _apt: apt,
+            dpi: 1.0,
+            canvas_px: (0, 0),
+            shown: false,
+            state: None,
+            prev_visual_state: None,
+            dirty: true,
+            last_submitted_outcome: None,
+            last_capture_provenance: RefCell::new(CaptureProvenance::NotCaptured),
+            next_retry_at: None,
+            retry_backoff_ms: 100,
+        })
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.window.0
+    }
+
+    pub fn stats(&self) -> CompositorStats {
+        self.counters.snapshot()
+    }
+
+    pub fn reset_stats(&self) {
+        self.counters.reset();
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.shell.is_animating()
+    }
+
+    /// Predicted live shell bounds (DIP) from the analytical cubic-bezier track.
+    pub fn live_shell_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
+        let inv = if self.dpi > 0.01 { 1.0 / self.dpi } else { 1.0 };
+        self.shell
+            .current_live()
+            .map(|t| (t.x * inv, t.y * inv, t.w * inv, t.h * inv))
+    }
+
+    /// Last submitted destination shell bounds (DIP) sent to `CompositionPropertySet`.
+    pub fn submitted_shell_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
+        let inv = if self.dpi > 0.01 { 1.0 / self.dpi } else { 1.0 };
+        self.shell
+            .current_target()
+            .map(|t| (t.x * inv, t.y * inv, t.w * inv, t.h * inv))
+    }
+
+    pub fn resource_counts(&self) -> CompositorResourceCounts {
+        CompositorResourceCounts {
+            active_layers: self.content.layer_count(),
+            pooled_layers: self.content.pooled_layer_count(),
+            surface_cache_entries: self.content.surface_cache_len(),
+            cover_lru_entries: self.content.cover_lru_len(),
+        }
+    }
+
+    pub fn capture_provenance(&self) -> CaptureProvenance {
+        self.last_capture_provenance.borrow().clone()
+    }
+
+    pub fn pending_region_settle_delay_ms(&self) -> Option<u64> {
+        match (
+            self.region.pending_settle_delay_ms(),
+            self.content.pending_exit_delay_ms(),
+        ) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    /// Applies any deferred collapse region shrink and hides finished exiting content layers.
+    pub fn settle_region(&mut self) -> bool {
+        let _ = self.content.finish_exiting(Instant::now(), &self.counters);
+        match self.region.settle(self.hwnd(), &self.counters) {
+            Ok(applied) => applied,
+            Err(e) => {
+                eprintln!("Compositor deferred region settle error: {e}");
+                false
+            }
+        }
+    }
+
+    pub fn last_rendered_outcome(&self) -> Option<RenderedOutcome> {
+        self.last_submitted_outcome
+    }
+
+    pub fn next_recovery_delay_ms(&self) -> Option<u64> {
+        self.next_retry_at
+            .map(|at| at.saturating_duration_since(Instant::now()).as_millis() as u64)
+    }
+
+    /// Audit-only one-shot failure at the update boundary. Exercise normal recovery.
+    pub fn inject_update_failure(&mut self) -> std::result::Result<(), String> {
+        let previous = self.shell.current_target();
+        let before = self.stats().rebuilds;
+        self.dirty = true;
+        self.render_with_update(|_| {
+            Err(windows::core::Error::from_hresult(
+                windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+            ))
+        });
+        if self.dirty
+            || self.stats().rebuilds != before + 1
+            || !previous
+                .zip(self.shell.current_target())
+                .is_some_and(|(a, b)| a.approx_eq(b))
+        {
+            return Err("Device recovery did not restore the submitted target".into());
+        }
+        Ok(())
+    }
+    pub fn set_canvas(&mut self, w: f32, h: f32, dpi: f32) -> std::result::Result<(), String> {
+        self.dpi = dpi;
+        self.region.reset();
+        self.dirty = true;
+        let px_w = (w * dpi).round().max(1.0) as i32;
+        let px_h = (h * dpi).round().max(1.0) as i32;
+        self.canvas_px = (px_w, px_h);
+        self.shell
+            .set_canvas_size(px_w as f32, px_h as f32, &self.counters)
+            .map_err(|e| e.to_string())?;
+        self.content_container
+            .SetSize(Vector2 {
+                x: px_w as f32,
+                y: px_h as f32,
+            })
+            .map_err(|e| e.to_string())?;
+        CounterBank::inc(&self.counters.set_window_pos_calls);
+        // SAFETY: preserve activation and position of the owned popup.
+        unsafe {
+            SetWindowPos(
+                self.hwnd(),
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                px_w,
+                px_h,
+                SWP_NOMOVE | SWP_NOACTIVATE,
+            )
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn set_position_px(&mut self, x: i32, y: i32) {
+        CounterBank::inc(&self.counters.set_window_pos_calls);
+        // SAFETY: signed virtual desktop coordinates, no activation.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd(),
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    pub fn can_fast_morph(&self) -> bool {
+        // Compositor owns intermediate morphing on GPU; CPU fast-morph is not needed.
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_morph_geometry(
+        &mut self,
+        _v: bool,
+        _x: f32,
+        _y: f32,
+        _w: f32,
+        _h: f32,
+        _r: f32,
+        _s: f32,
+        _g: f32,
+    ) {
+        // Intentionally a no-op: intermediate shell motion executes on the Windows Compositor.
+    }
+
+    pub fn apply(&mut self, u: &UiState) {
+        if self.state.as_ref() != Some(u) {
+            self.state = Some(u.clone());
+            self.dirty = true;
+        }
+    }
+
+    fn transition_duration_ms(&self, u: &UiState) -> u64 {
+        if u.reduced_motion {
+            return 0;
+        }
+        match (self.prev_visual_state, u.visual_state) {
+            (None, _) => 0,
+            (Some(a), b) if a != b && b == visual_state::EXPANDED => EXPAND_DURATION_MS,
+            (Some(a), b) if a != b && a == visual_state::EXPANDED => COLLAPSE_DURATION_MS,
+            _ => MODE_DURATION_MS,
+        }
+    }
+
+    fn update(&mut self) -> Result<bool> {
+        let Some(u) = self.state.take() else {
+            return Ok(false);
+        };
+        let duration_ms = self.transition_duration_ms(&u);
+        let is_notch = u.shape == 0;
+        let dpi = self.dpi;
+        let w_px = (u.body_w * dpi).round().max(1.0);
+        let h_px = (u.body_h * dpi).round().max(1.0);
+        let r_px = (u.corner_radius * dpi).clamp(0.0, (w_px * 0.5).min(h_px));
+        let s_px = if is_notch {
+            (u.shoulder * dpi).clamp(0.0, (h_px - r_px).max(0.0))
+        } else {
+            0.0
+        };
+        let target = ShellTarget {
+            x: (u.body_x * dpi).round(),
+            y: (u.body_y * dpi).round(),
+            w: w_px,
+            h: h_px,
+            r: r_px,
+            s: s_px,
+            notch: if is_notch { 1.0 } else { 0.0 },
+            expand: if u.visual_state == visual_state::EXPANDED {
+                1.0
+            } else {
+                0.0
+            },
+        };
+
+        let result = (|| -> Result<bool> {
+            #[cfg(test)]
+            recovery_tests::fail_once("draw")?;
+            self.shell.ensure_shoulder_surfaces(
+                &self.c,
+                &self.device.graphics,
+                &self.device.d2d_factory,
+                dpi,
+                u.high_contrast,
+                &self.counters,
+            )?;
+            let shell_changed = self.shell.animate_to(target, duration_ms, &self.counters)?;
+
+            let reg_t0 = Instant::now();
+            let _ = self
+                .region
+                .on_target(self.window.0, target, duration_ms, &self.counters)?;
+            CounterBank::add(
+                &self.counters.stage_region_us,
+                reg_t0.elapsed().as_micros() as u64,
+            );
+
+            let content_changed = self.content.sync(
+                &self.c,
+                &self.content_container,
+                &self.device.graphics,
+                &self.device.d2d_factory,
+                &self.device.write,
+                &u,
+                dpi,
+                duration_ms,
+                &self.counters,
+            )?;
+            Ok(shell_changed || content_changed)
+        })();
+
+        let dip_rect = (u.body_x, u.body_y, u.body_w, u.body_h);
+        let outcome = RenderedOutcome {
+            body_dip: dip_rect,
+            visual_state: u.visual_state,
+            active_tab: u.active_tab,
+            lyrics_open: u.is_music_lyrics_open(),
+            mode_grid_open: u.mode_grid_open,
+            position_sec: u.position_sec,
+            cover_hash: u
+                .cover
+                .as_ref()
+                .filter(|c| c.is_valid())
+                .map(|c| c.hash)
+                .unwrap_or(0),
+            title_hash: outcome_hash_str(&u.title),
+            layer_count: self.content.layer_count(),
+        };
+        let vs = u.visual_state;
+        self.state = Some(u);
+
+        let changed = result?;
+        self.prev_visual_state = Some(vs);
+        if changed {
+            self.last_submitted_outcome = Some(outcome);
+        }
+        Ok(changed)
+    }
+
+    fn rebuild(&mut self) -> Result<bool> {
+        CounterBank::inc(&self.counters.rebuilds);
+        self.device = Device::new(&self.c)?;
+        self.shell.invalidate_surfaces();
+        self.content.clear(&self.content_container)?;
+        self.region.reset();
+        self.dirty = true;
+        self.update()
+    }
+
+    pub fn render_now_timed(&mut self) -> RenderStepTiming {
+        self.render_with_update(Self::update)
+    }
+    fn render_with_update(
+        &mut self,
+        update: impl FnOnce(&mut Self) -> Result<bool>,
+    ) -> RenderStepTiming {
+        if !self.dirty {
+            return Default::default();
+        }
+        let now = Instant::now();
+        if self.next_retry_at.is_some_and(|at| now < at) {
+            return Default::default();
+        }
+        CounterBank::inc(&self.counters.app_render_calls);
+        crate::runtime::metrics::record_render_request();
+        let t0 = Instant::now();
+        let mut res = update(self);
+        if res.is_err() || unsafe { self.device.d3d.GetDeviceRemovedReason() }.is_err() {
+            res = self.rebuild();
+        }
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        match res {
+            Ok(changed) => {
+                self.dirty = false;
+                self.next_retry_at = None;
+                self.retry_backoff_ms = 100;
+                if changed {
+                    crate::runtime::metrics::record_actual_render();
+                    crate::runtime::metrics::record_present_call();
+                }
+                RenderStepTiming {
+                    raster_us: elapsed_us,
+                    present_us: 0,
+                    rendered: changed,
+                    presented: changed,
+                }
+            }
+            Err(e) => {
+                eprintln!("Compositor render error (scheduling recovery): {e}");
+                self.next_retry_at = Some(now + Duration::from_millis(self.retry_backoff_ms));
+                self.retry_backoff_ms = (self.retry_backoff_ms * 2).min(4_000);
+                RenderStepTiming::default()
+            }
+        }
+    }
+
+    pub fn show_overlay(&mut self) {
+        if !self.shown {
+            // SAFETY: non-activating show on owned overlay window.
+            unsafe {
+                let _ = ShowWindow(self.hwnd(), SW_SHOWNOACTIVATE);
+            }
+            self.shown = true;
+        }
+    }
+
+    pub fn hide_overlay(&mut self) {
+        if self.shown {
+            // SAFETY: hide owned overlay window.
+            unsafe {
+                let _ = ShowWindow(self.hwnd(), SW_HIDE);
+            }
+            self.shown = false;
+        }
+    }
+
+    pub fn set_click_through_all(&mut self, enabled: bool) {
+        // SAFETY: toggle WS_EX_TRANSPARENT on owned window.
+        unsafe {
+            let ex = GetWindowLongW(self.hwnd(), GWL_EXSTYLE);
+            let next = if enabled {
+                ex | WS_EX_TRANSPARENT.0 as i32
+            } else {
+                ex & !(WS_EX_TRANSPARENT.0 as i32)
+            };
+            if next != ex {
+                SetWindowLongW(self.hwnd(), GWL_EXSTYLE, next);
+            }
+        }
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    pub fn name(&self) -> &'static str {
+        "compositor"
+    }
+
+    pub fn render_now(&mut self) -> bool {
+        self.render_now_timed().presented
+    }
+
+    pub fn compositor_stats(&self) -> Option<CompositorStats> {
+        Some(self.stats())
+    }
+
+    pub fn reset_compositor_stats(&self) {
+        self.reset_stats();
+    }
+
+    pub fn compositor_is_animating(&self) -> bool {
+        self.is_animating()
+    }
+
+    pub fn compositor_live_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
+        self.live_shell_bounds_dip()
+    }
+
+    pub fn compositor_submitted_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
+        self.submitted_shell_bounds_dip()
+    }
+
+    pub fn compositor_pending_settle_delay_ms(&self) -> Option<u64> {
+        self.pending_region_settle_delay_ms()
+    }
+
+    pub fn compositor_settle_region(&mut self) -> bool {
+        self.settle_region()
+    }
+
+    pub fn compositor_capture_provenance(&self) -> Option<CaptureProvenance> {
+        Some(self.capture_provenance())
+    }
+
+    pub fn compositor_resource_counts(&self) -> Option<CompositorResourceCounts> {
+        Some(self.resource_counts())
+    }
+
+    pub fn compositor_inject_update_failure(&mut self) -> std::result::Result<(), String> {
+        self.inject_update_failure()
+    }
+
+    pub(crate) fn recorder(&self) -> Result<capture::Recorder> {
+        capture::Recorder::start(self.hwnd(), &self.device.d3d)
+    }
+    pub fn copy_bgra_pixels(&self) -> (i32, i32, Vec<u8>) {
+        let (frame, provenance) = capture::capture_overlay_bgra(
+            self.hwnd(),
+            &self.device,
+            self.canvas_px,
+            self.dpi,
+            self.state.as_ref(),
+        );
+        *self.last_capture_provenance.borrow_mut() = provenance;
+        frame
+    }
+
+    pub fn dxgi_memory_info(&self) -> (u64, u64, u64) {
+        let m = d2d::query_dxgi_memory_info(&self.device.d3d);
+        (
+            m.local_usage_bytes,
+            m.local_budget_bytes,
+            m.nonlocal_usage_bytes,
+        )
+    }
+
+    pub fn cache_bytes(&self) -> (usize, usize) {
+        (
+            self.content.surface_cache_bytes(),
+            self.content.cover_lru_bytes(),
+        )
+    }
+}
+
+/// Phase A diagnostic: measure process, GDI/USER, handle, DXGI GPU memory, and
+/// compositor cache checkpoints from raw startup through 1,000 transitions and idle.
+pub fn run_memory_checkpoint_profile(
+    out_path: &std::path::Path,
+) -> std::result::Result<(), String> {
+    use crate::core::model::AppEvent::*;
+    use crate::core::model::{
+        AppState, DeviceStatus, Language, OverlayShape, PanelMode, PanelScale,
+    };
+    use crate::core::state_machine::StateMachine;
+    use crate::platform::win_util::{primary_monitor, query_process_memory_metrics};
+    use crate::runtime::registry::PRODUCTION_WIDGETS;
+    use crate::shell::geometry::compute_geometry_for_state_with_width;
+    use windows::Win32::Graphics::{
+        Direct2D::*, Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, DirectWrite::*,
+        Dxgi::IDXGIDevice,
+    };
+    use windows::Win32::System::WinRT::Composition::ICompositorInterop;
+
+    let mut csv = String::from(
+        "checkpoint,working_set_mib,private_ws_mib,private_commit_mib,peak_ws_mib,peak_commit_mib,dxgi_local_mib,dxgi_budget_mib,dxgi_nonlocal_mib,handles,gdi_objects,user_objects,active_layers,pooled_layers,surface_cache_entries,surface_cache_kb,cover_lru_entries,cover_lru_kb,anim_creations,anim_starts\n",
+    );
+    let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let mut record = |label: &str,
+                      dxgi: (u64, u64, u64),
+                      rc: CompositorResourceCounts,
+                      cache_kb: (f64, f64),
+                      stats: CompositorStats| {
+        let m = query_process_memory_metrics();
+        csv.push_str(&format!(
+            "{label},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{:.1},{},{:.1},{},{}\n",
+            mib(m.working_set_bytes),
+            mib(m.private_working_set_bytes),
+            mib(m.private_commit_bytes),
+            mib(m.peak_working_set_bytes),
+            mib(m.peak_pagefile_bytes),
+            mib(dxgi.0),
+            mib(dxgi.1),
+            mib(dxgi.2),
+            m.handle_count,
+            m.gdi_objects,
+            m.user_objects,
+            rc.active_layers,
+            rc.pooled_layers,
+            rc.surface_cache_entries,
+            cache_kb.0,
+            rc.cover_lru_entries,
+            cache_kb.1,
+            stats.animation_creations,
+            stats.animation_starts,
+        ));
+    };
+
+    let pump_msgs = |ms: u64| {
+        let start = Instant::now();
+        let mut msg = MSG::default();
+        loop {
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if start.elapsed().as_millis() as u64 >= ms {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    // 1. Process startup
+    record(
+        "01_process_startup",
+        (0, 0, 0),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 2. Win32 window creation
+    let window = Window(create_overlay_window()?);
+    record(
+        "02_win32_window",
+        (0, 0, 0),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 3. Composition initialization
+    let (apt, queue, c, target) = (|| -> Result<_> {
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)?;
+        }
+        let apt = Apartment;
+        let queue = DispatcherGuard(unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: std::mem::size_of::<DispatcherQueueOptions>() as _,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            })?
+        });
+        let c = Compositor::new()?;
+        let target = unsafe {
+            c.cast::<ICompositorDesktopInterop>()?
+                .CreateDesktopWindowTarget(window.0, true)?
+        };
+        Ok((apt, queue, c, target))
+    })()
+    .map_err(|e| format!("Composition init failed: {e}"))?;
+    record(
+        "03_composition_init",
+        (0, 0, 0),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 4. D3D11 device initialization
+    let d3d: ID3D11Device = unsafe {
+        let mut d = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut d),
+            None,
+            None,
+        )
+        .map_err(|e| format!("D3D11CreateDevice failed: {e}"))?;
+        d.ok_or_else(|| "D3D11CreateDevice returned None".to_string())?
+    };
+    let dxgi_info = d2d::query_dxgi_memory_info(&d3d);
+    record(
+        "04_d3d11_device",
+        (
+            dxgi_info.local_usage_bytes,
+            dxgi_info.local_budget_bytes,
+            dxgi_info.nonlocal_usage_bytes,
+        ),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 5. Direct2D + CompositionGraphicsDevice initialization
+    let (d2d_device, d2d_factory, graphics) = unsafe {
+        let dx: IDXGIDevice = d3d.cast().map_err(|e| e.to_string())?;
+        let d2d_device = D2D1CreateDevice(&dx, None).map_err(|e| e.to_string())?;
+        let d2d_factory: ID2D1Factory1 = d2d_device
+            .GetFactory()
+            .map_err(|e| e.to_string())?
+            .cast()
+            .map_err(|e| e.to_string())?;
+        let graphics = c
+            .cast::<ICompositorInterop>()
+            .map_err(|e| e.to_string())?
+            .CreateGraphicsDevice(&d2d_device)
+            .map_err(|e| e.to_string())?;
+        (d2d_device, d2d_factory, graphics)
+    };
+    let dxgi_info = d2d::query_dxgi_memory_info(&d3d);
+    record(
+        "05_d2d_init",
+        (
+            dxgi_info.local_usage_bytes,
+            dxgi_info.local_budget_bytes,
+            dxgi_info.nonlocal_usage_bytes,
+        ),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 6. DirectWrite initialization
+    let write: IDWriteFactory =
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| e.to_string())? };
+    let dxgi_info = d2d::query_dxgi_memory_info(&d3d);
+    record(
+        "06_dwrite_init",
+        (
+            dxgi_info.local_usage_bytes,
+            dxgi_info.local_budget_bytes,
+            dxgi_info.nonlocal_usage_bytes,
+        ),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 7. Shell construction
+    let counters = CounterBank::default();
+    let shell = RetainedShell::new(&c, &counters).map_err(|e| e.to_string())?;
+    let content_container = c.CreateContainerVisual().map_err(|e| e.to_string())?;
+    content_container
+        .SetClip(&shell.content_clip)
+        .map_err(|e| e.to_string())?;
+    let root = c.CreateContainerVisual().map_err(|e| e.to_string())?;
+    let children = root.Children().map_err(|e| e.to_string())?;
+    children
+        .InsertAtTop(&shell.left_shoulder)
+        .map_err(|e| e.to_string())?;
+    children
+        .InsertAtTop(&shell.right_shoulder)
+        .map_err(|e| e.to_string())?;
+    children
+        .InsertAtTop(&shell.body_visual)
+        .map_err(|e| e.to_string())?;
+    children
+        .InsertAtTop(&content_container)
+        .map_err(|e| e.to_string())?;
+    target.SetRoot(&root).map_err(|e| e.to_string())?;
+    let dxgi_info = d2d::query_dxgi_memory_info(&d3d);
+    record(
+        "07_shell_construction",
+        (
+            dxgi_info.local_usage_bytes,
+            dxgi_info.local_budget_bytes,
+            dxgi_info.nonlocal_usage_bytes,
+        ),
+        Default::default(),
+        (0.0, 0.0),
+        counters.snapshot(),
+    );
+
+    // 8. Persistent animation initialization
+    let content = ContentScene::new(&c, &counters).map_err(|e| e.to_string())?;
+    let device = Device {
+        graphics,
+        d3d,
+        d2d_device,
+        d2d_factory,
+        write,
+    };
+    let mut host = Host {
+        counters,
+        shell,
+        content_container,
+        content,
+        region: RegionController::new(),
+        device,
+        _target: target,
+        c,
+        window,
+        _queue: queue,
+        _apt: apt,
+        dpi: 1.0,
+        canvas_px: (0, 0),
+        shown: false,
+        state: None,
+        prev_visual_state: None,
+        dirty: true,
+        last_submitted_outcome: None,
+        last_capture_provenance: RefCell::new(CaptureProvenance::NotCaptured),
+        next_retry_at: None,
+        retry_backoff_ms: 100,
+    };
+    let mon = primary_monitor();
+    let dpi = mon.dpi_scale;
+    host.set_canvas(480.0, 282.0, dpi)?;
+    record(
+        "08_persistent_animations",
+        host.dxgi_memory_info(),
+        host.resource_counts(),
+        (
+            host.cache_bytes().0 as f64 / 1024.0,
+            host.cache_bytes().1 as f64 / 1024.0,
+        ),
+        host.stats(),
+    );
+
+    let mut sm = StateMachine::new(AppState {
+        grid_modes: PRODUCTION_WIDGETS.modes().collect(),
+        ..Default::default()
+    });
+    let mut t = 1_000u64;
+    for ev in [
+        SetReducedMotion(false),
+        SetLanguage(Language::En),
+        SetScale(PanelScale::Standard),
+        SetShape(OverlayShape::Notch),
+        ClockUpdated {
+            hour: 21,
+            minute: 43,
+            text: "21:43".into(),
+        },
+        ClearMedia,
+    ] {
+        sm.handle_event(&ev, t);
+    }
+
+    let render_step = |host: &mut Host, sm: &StateMachine, t: u64| {
+        let compact_w = crate::shell::geometry::estimate_compact_width_dip(sm.state());
+        let g = compute_geometry_for_state_with_width(sm.state(), mon.work_area, dpi, compact_w);
+        let ui = crate::app::widgets::snapshot_with_target(sm.state(), &g, &g, t);
+        host.apply(&ui);
+        let _ = host.render_now_timed();
+    };
+
+    let mut snap_host = |label: &str, host: &Host| {
+        let (sb, cb) = host.cache_bytes();
+        record(
+            label,
+            host.dxgi_memory_info(),
+            host.resource_counts(),
+            (sb as f64 / 1024.0, cb as f64 / 1024.0),
+            host.stats(),
+        );
+    };
+
+    // 9. First idle
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("09_first_idle", &host);
+
+    // 10. First compact music
+    t += 100;
+    sm.handle_event(&ToggleSimulatedMedia, t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("10_first_compact_music", &host);
+
+    // 11. First expansion
+    t += 100;
+    sm.handle_event(&PointerHoverChanged(true), t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("11_first_expansion", &host);
+
+    // 12. First lyrics view
+    t += 100;
+    sm.handle_event(&ToggleLyricsClicked, t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("12_first_lyrics", &host);
+    sm.handle_event(&ToggleLyricsClicked, t + 10);
+
+    // 13. First device view
+    t += 100;
+    sm.handle_event(&SelectMode(PanelMode::Device), t);
+    sm.handle_event(
+        &RealDeviceUpdated {
+            device: DeviceStatus {
+                audio_available: true,
+                volume_pct: 72,
+                muted: false,
+                output_name: "Speakers (Realtek Audio)".into(),
+                has_battery: true,
+                battery_pct: 84,
+                charging: true,
+                brightness_supported: true,
+                brightness_pct: 65,
+            },
+            suppress_hud: true,
+        },
+        t,
+    );
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("13_first_device", &host);
+
+    // 14. First focus view
+    t += 100;
+    sm.handle_event(&SelectMode(PanelMode::Focus), t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("14_first_focus", &host);
+
+    // 15. First mode grid
+    t += 100;
+    sm.handle_event(&ToggleModeGrid, t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("15_first_mode_grid", &host);
+    sm.handle_event(&ToggleModeGrid, t + 10);
+    sm.handle_event(&SelectMode(PanelMode::Music), t + 20);
+
+    // 16. After 1,000 transitions (expand/collapse + playback ticks)
+    for i in 0..500u64 {
+        t += 120;
+        sm.handle_event(&PointerHoverChanged(true), t);
+        if i % 5 == 0 {
+            sm.handle_event(&PlaybackTick1s, t);
+        }
+        render_step(&mut host, &sm, t);
+        t += 120;
+        sm.handle_event(&PointerHoverChanged(false), t);
+        sm.tick(t + 100);
+        render_step(&mut host, &sm, t + 100);
+        if i % 10 == 0 {
+            pump_msgs(2);
+        }
+    }
+    pump_msgs(40);
+    snap_host("16_after_1000_transitions", &host);
+
+    // 17. After settlement
+    pump_msgs(320);
+    let _ = host.settle_region();
+    pump_msgs(60);
+    snap_host("17_after_settlement", &host);
+
+    // 18. After prolonged idle (10 s)
+    pump_msgs(10_000);
+    snap_host("18_after_prolonged_idle", &host);
+
+    if let Some(parent) = out_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(out_path, &csv).map_err(|e| format!("write memory profile failed: {e}"))?;
+    print!("{csv}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {static FAILURE:Cell<Option<&'static str>>=const { Cell::new(None) };}
+
+    pub(super) fn fail_once(stage: &str) -> Result<()> {
+        if FAILURE.get() == Some(stage) {
+            FAILURE.set(None);
+            return Err(windows::core::Error::from_hresult(
+                windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires interactive Windows composition and D3D hardware"]
+    fn recover_without_input() {
+        FAILURE.set(Some("init"));
+        let mut host = Host::new().unwrap();
+        assert!(FAILURE.get().is_none());
+        host.set_canvas(480., 282., 1.).unwrap();
+        let mut ui = UiState {
+            visible: true,
+            visual_state: visual_state::COMPACT_MUSIC,
+            has_media: true,
+            body_x: 144.,
+            body_w: 192.,
+            body_h: 30.,
+            corner_radius: 11.,
+            shoulder: 10.,
+            ..Default::default()
+        };
+        ui.layout.ui_scale = 1.;
+        for phase in ["first", "content", "upload", "dpi", "idle"] {
+            match phase {
+                "content" => ui.title = "Rebuild fixture".into(),
+                "upload" => {
+                    ui.cover = Some(crate::ui::CoverImage {
+                        w: 16,
+                        h: 8,
+                        hash: 99,
+                        rgba8: vec![255; 16 * 8 * 4].into(),
+                    })
+                }
+                "dpi" => host.set_canvas(480., 282., 1.5).unwrap(),
+                "idle" => {
+                    ui.visual_state = visual_state::IDLE;
+                    ui.has_media = false;
+                    ui.cover = None;
+                }
+                _ => {}
+            }
+            host.apply(&ui);
+            FAILURE.set(Some(if phase == "upload" { "upload" } else { "draw" }));
+            let before = host.stats();
+            let step = host.render_now_timed();
+            assert!(FAILURE.get().is_none(), "{phase}");
+            assert!(step.presented, "{phase}");
+            assert_eq!(host.stats().rebuilds, before.rebuilds + 1);
+            assert_eq!(host.state.as_ref(), Some(&ui));
+            assert_eq!(
+                host.stats().d2d_begin_draw_calls,
+                host.stats().d2d_end_draw_calls
+            );
+            assert_eq!(host.submitted_shell_bounds_dip().unwrap().2, 192.);
+            assert!(host.next_recovery_delay_ms().is_none());
+            assert!(!host.render_now_timed().rendered);
+            assert!(host.resource_counts().active_layers > 0);
+        }
+        // Simulate a second failure while creating the replacement device.
+        FAILURE.set(Some("init"));
+        host.dirty = true;
+        host.render_with_update(|_| Err(windows::core::Error::from_hresult(E_FAIL)));
+        assert!(host.next_recovery_delay_ms().is_some());
+        let retries = host.stats().rebuilds;
+        assert!(!host.render_now_timed().rendered);
+        assert_eq!(host.stats().rebuilds, retries);
+        host.next_retry_at = Some(Instant::now());
+        host.render_now_timed();
+        assert!(host.next_recovery_delay_ms().is_none());
+    }
+
+    /// Exercises device-loss recovery through the production
+    /// `DeadlineScheduler<TaskKey>` + `ShellTaskId::Recovery` + `NativeTimerState`
+    /// + real Win32 `SetTimer`/`WM_TIMER` path without mutating `next_retry_at` directly.
+    #[test]
+    #[ignore = "requires interactive Windows composition and D3D hardware"]
+    fn recover_via_production_event_loop() {
+        use crate::runtime::scheduler::{
+            DeadlineScheduler, NativeTimerAction, NativeTimerState, TaskPriority,
+        };
+        use crate::widgets::{ShellTaskId, TaskKey};
+        use std::cell::RefCell;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, KillTimer, PeekMessageW, SetTimer, TranslateMessage, MSG, PM_REMOVE,
+            WM_TIMER,
+        };
+
+        let host = RefCell::new(Host::new().unwrap());
+        host.borrow_mut().set_canvas(480., 282., 1.25).unwrap();
+        let mut ui = UiState {
+            visible: true,
+            visual_state: visual_state::COMPACT_MUSIC,
+            has_media: true,
+            title: "Production Loop Recovery".into(),
+            body_x: 144.,
+            body_w: 192.,
+            body_h: 30.,
+            corner_radius: 11.,
+            shoulder: 10.,
+            ..Default::default()
+        };
+        ui.layout.ui_scale = 1.0;
+
+        // First render succeeds cleanly.
+        {
+            let mut h = host.borrow_mut();
+            h.apply(&ui);
+            let step = h.render_now_timed();
+            assert!(step.presented);
+        }
+
+        // Inject a double fault on a new visual update: draw fails with
+        // DXGI_ERROR_DEVICE_REMOVED and the immediate rebuild fails at "init",
+        // leaving the new state pending until the scheduled backoff retry fires.
+        ui.title = "Recovered via Production Scheduler".into();
+        FAILURE.set(Some("init"));
+        {
+            let mut h = host.borrow_mut();
+            h.apply(&ui);
+            h.render_with_update(|_| {
+                Err(windows::core::Error::from_hresult(
+                    windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+                ))
+            });
+            assert!(
+                h.next_recovery_delay_ms().is_some(),
+                "double fault must schedule backoff retry"
+            );
+        }
+
+        const SCHEDULER_TIMER_ID: usize = 9001;
+        let hwnd = host.borrow().hwnd();
+        let start = Instant::now();
+        let now_ms = || start.elapsed().as_millis() as u64;
+        let mut scheduler: DeadlineScheduler<TaskKey> = DeadlineScheduler::default();
+        let mut native_timer = NativeTimerState::new();
+        let mut arm_calls = 0usize;
+
+        let sync_timer = |scheduler: &DeadlineScheduler<TaskKey>,
+                          native_timer: &mut NativeTimerState,
+                          fired_now: bool,
+                          arm_calls: &mut usize| {
+            let next = scheduler.next_deadline_ms();
+            match native_timer.plan_sync(next, fired_now) {
+                NativeTimerAction::Arm(deadline) => {
+                    let delay = deadline.saturating_sub(now_ms()).max(16) as u32;
+                    let ok = unsafe { SetTimer(Some(hwnd), SCHEDULER_TIMER_ID, delay, None) };
+                    assert_ne!(ok, 0, "SetTimer must succeed on production HWND");
+                    native_timer.on_arm_succeeded(deadline);
+                    *arm_calls += 1;
+                }
+                NativeTimerAction::Disarm => {
+                    let _ = unsafe { KillTimer(Some(hwnd), SCHEDULER_TIMER_ID) };
+                    native_timer.on_disarm_succeeded();
+                }
+                NativeTimerAction::Noop => {}
+            }
+        };
+
+        // Schedule recovery via the exact production TaskKey::Shell(ShellTaskId::Recovery).
+        let first_delay = host.borrow().next_recovery_delay_ms().unwrap();
+        scheduler.schedule(
+            TaskKey::Shell(ShellTaskId::Recovery),
+            now_ms() + first_delay,
+            TaskPriority::Background,
+        );
+        sync_timer(&scheduler, &mut native_timer, false, &mut arm_calls);
+        assert!(native_timer.is_armed());
+        assert_eq!(arm_calls, 1, "must arm exactly one recovery timer");
+
+        // Pump the real Win32 message queue until WM_TIMER fires and drives recovery.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut recovery_tasks_executed = 0usize;
+        let mut recovered = false;
+        while Instant::now() < deadline && !recovered {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_TIMER && msg.wParam.0 == SCHEDULER_TIMER_ID {
+                        let due = scheduler.take_due(now_ms());
+                        for task in due {
+                            if task.key == TaskKey::Shell(ShellTaskId::Recovery) {
+                                recovery_tasks_executed += 1;
+                                let mut h = host.borrow_mut();
+                                let step = h.render_now_timed();
+                                if let Some(next_ms) = h.next_recovery_delay_ms() {
+                                    scheduler.schedule(
+                                        TaskKey::Shell(ShellTaskId::Recovery),
+                                        now_ms() + next_ms,
+                                        TaskPriority::Background,
+                                    );
+                                } else if step.presented {
+                                    recovered = true;
+                                }
+                            }
+                        }
+                        sync_timer(&scheduler, &mut native_timer, true, &mut arm_calls);
+                    } else {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        unsafe {
+            let _ = KillTimer(Some(hwnd), SCHEDULER_TIMER_ID);
+        }
+
+        let h = host.borrow();
+        assert!(
+            recovery_tasks_executed >= 1,
+            "ShellTaskId::Recovery must execute via WM_TIMER without pointer input"
+        );
+        assert!(
+            recovery_tasks_executed <= 4,
+            "recovery must not spin in an infinite retry loop"
+        );
+        assert!(recovered, "host must recover automatically via WM_TIMER");
+        assert!(h.next_recovery_delay_ms().is_none());
+        assert!(
+            scheduler.next_deadline_ms().is_none(),
+            "recovery task must be cleared after success"
+        );
+        assert!(
+            !native_timer.is_armed(),
+            "Win32 timer must disarm once recovery succeeds"
+        );
+        assert_eq!(h.stats().d2d_begin_draw_calls, h.stats().d2d_end_draw_calls);
+        assert!(h.resource_counts().active_layers > 0);
+        assert_eq!(h.submitted_shell_bounds_dip().unwrap().2, 192.0);
+    }
+
+    #[test]
+    fn production_recovery_scheduler_arms_single_timer_and_disarms_on_success() {
+        use crate::runtime::scheduler::{
+            DeadlineScheduler, NativeTimerAction, NativeTimerState, TaskPriority,
+        };
+        use crate::widgets::{ShellTaskId, TaskKey};
+
+        let mut scheduler: DeadlineScheduler<TaskKey> = DeadlineScheduler::default();
+        let mut timer = NativeTimerState::new();
+        let key = TaskKey::Shell(ShellTaskId::Recovery);
+
+        // Initial fault schedules a single recovery task at t = 1_250ms.
+        scheduler.schedule(key, 1_250, TaskPriority::Background);
+        assert_eq!(
+            timer.plan_sync(scheduler.next_deadline_ms(), false),
+            NativeTimerAction::Arm(1_250)
+        );
+        timer.on_arm_succeeded(1_250);
+
+        // Duplicate schedule for the same deadline must not re-arm (Noop).
+        scheduler.schedule(key, 1_250, TaskPriority::Background);
+        assert_eq!(
+            timer.plan_sync(scheduler.next_deadline_ms(), false),
+            NativeTimerAction::Noop
+        );
+
+        // Due wakeup delivers ShellTaskId::Recovery; a second failure backs off to 2_000ms.
+        let due = scheduler.take_due(1_250);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].key, key);
+        scheduler.schedule(key, 2_000, TaskPriority::Background);
+        assert_eq!(
+            timer.plan_sync(scheduler.next_deadline_ms(), true),
+            NativeTimerAction::Arm(2_000)
+        );
+        timer.on_arm_succeeded(2_000);
+
+        // Recovery succeeds at t = 2_000ms -> no further task scheduled -> Disarm.
+        let due2 = scheduler.take_due(2_000);
+        assert_eq!(due2.len(), 1);
+        assert_eq!(due2[0].key, key);
+        assert!(scheduler.next_deadline_ms().is_none());
+        assert_eq!(
+            timer.plan_sync(scheduler.next_deadline_ms(), true),
+            NativeTimerAction::Disarm
+        );
+        timer.on_disarm_succeeded();
+        assert!(!timer.is_armed());
+    }
+
+    #[test]
+    fn volatile_text_ids_are_classified_correctly() {
+        use super::components::ElementId;
+        assert!(ElementId::CompactClock.is_volatile_text());
+        assert!(ElementId::HeaderClock.is_volatile_text());
+        assert!(ElementId::TimeElapsed.is_volatile_text());
+        assert!(ElementId::TimeDuration.is_volatile_text());
+        assert!(ElementId::TimeMainDisplay.is_volatile_text());
+        assert!(ElementId::HudValue.is_volatile_text());
+        assert!(!ElementId::TrackTitle.is_volatile_text());
+        assert!(!ElementId::TrackArtist.is_volatile_text());
+    }
+}

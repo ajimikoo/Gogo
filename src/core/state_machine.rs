@@ -1,0 +1,1260 @@
+//! Central priority state machine.
+//!
+//! Ported from `src/core/state_machine.cpp` with the Waktu (Timer /
+//! Stopwatch) widget logic and all `AppEvent` variants in `model.rs`.
+
+use super::lyrics::{
+    active_lyric_index, make_track_key, project_position_ms, project_position_sec,
+    simulated_lyrics_for,
+};
+use super::model::{
+    count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceStatus, HudKind,
+    HudState, LyricsState, LyricsStatus, PanelMode, PanelTab, RemoteCmd, VisualState,
+};
+
+pub const HOVER_CLOSE_MS: u64 = 80;
+pub const HUD_HOLD_MS: u64 = 1400;
+pub const TIMER_MIN_MINUTES: u32 = 1;
+pub const TIMER_MAX_MINUTES: u32 = 1439; // 23h 59m
+
+pub struct StateMachine {
+    state: AppState,
+    hover_leave_deadline_ms: Option<u64>,
+}
+
+fn grid_index_for_mode(grid_modes: &[PanelMode], mode: PanelMode) -> i32 {
+    if let Some(pos) = grid_modes.iter().position(|m| *m == mode) {
+        return pos as i32;
+    }
+    let mut idx = 0i32;
+    for m in PanelMode::ALL {
+        if m.implemented() {
+            if m == mode {
+                return idx;
+            }
+            idx += 1;
+        }
+    }
+    0
+}
+
+impl Default for StateMachine {
+    fn default() -> Self {
+        Self::new(AppState::default())
+    }
+}
+
+impl StateMachine {
+    pub fn new(mut initial: AppState) -> Self {
+        if !initial.active_mode.implemented() {
+            initial.active_mode = PanelMode::Music;
+        }
+        initial.active_tab = initial.active_mode.tab();
+        initial.grid_focus_idx = grid_index_for_mode(&initial.grid_modes, initial.active_mode);
+        if let Some(media) = initial.media.as_mut() {
+            if media.anchor_mono_ms == 0 {
+                media.anchor_position_sec = media.position_sec;
+            }
+        }
+        let mut sm = Self {
+            state: initial,
+            hover_leave_deadline_ms: None,
+        };
+        sm.state.visual_state = sm.resolve_visual_state();
+        sm
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    pub fn state_mut(&mut self) -> &mut AppState {
+        &mut self.state
+    }
+
+    /// Deadline of the pending hover-leave close, if any.
+    pub fn hover_leave_deadline_ms(&self) -> Option<u64> {
+        self.hover_leave_deadline_ms
+    }
+
+    pub fn resolve_visual_state(&self) -> VisualState {
+        if self.state.tray_paused
+            || self.state.session_locked
+            || self.state.screen_off
+            || self.state.fullscreen_suppressed
+        {
+            return VisualState::Hidden;
+        }
+        if self.state.panel_open {
+            return VisualState::Expanded;
+        }
+        if self.state.hud.is_some() {
+            return VisualState::Hud;
+        }
+        if self.state.config.lyrics_enabled && self.state.media.is_some() {
+            return VisualState::CompactMusic;
+        }
+        // PRD idle rule: paused media with no active HUD/panel yields Idle/Hidden.
+        if self.state.media.is_none() || !self.state.media.as_ref().is_some_and(|m| m.playing) {
+            return if self.state.config.hide_when_idle {
+                VisualState::Hidden
+            } else {
+                VisualState::Idle
+            };
+        }
+        VisualState::CompactMusic
+    }
+
+    fn sync_projected_position(&mut self, now_ms: u64) {
+        let lyrics_enabled = self.state.config.lyrics_enabled;
+        let Some(media) = self.state.media.as_mut() else {
+            return;
+        };
+        if media.simulated && media.playing && media.duration_sec > 0 {
+            let elapsed_s = now_ms.saturating_sub(media.anchor_mono_ms) / 1000;
+            let wrapped =
+                ((media.anchor_position_sec as u64 + elapsed_s) % media.duration_sec as u64) as u32;
+            media.position_sec = wrapped;
+        } else {
+            media.position_sec = project_position_sec(media, now_ms);
+        }
+        let pos_ms = if media.simulated {
+            media.position_sec as u64 * 1000
+        } else {
+            project_position_ms(media, now_ms)
+        };
+        if lyrics_enabled && !self.state.lyrics.lines.is_empty() {
+            self.state.active_lyric_idx = active_lyric_index(&self.state.lyrics, pos_ms);
+        }
+    }
+
+    fn current_track_key(&self) -> String {
+        match self.state.media.as_ref() {
+            Some(media) => make_track_key(&media.session_id, &media.title, &media.artist),
+            None => String::new(),
+        }
+    }
+
+    fn refresh_lyrics_for_track(&mut self, fx: &mut AppEffects, now_ms: u64) {
+        if !self.state.config.lyrics_enabled || self.state.media.is_none() {
+            self.state.lyrics = LyricsState::default();
+            self.state.active_lyric_idx = -1;
+            fx.lyrics_changed = true;
+            fx.cancel_lyrics_fetch = true;
+            return;
+        }
+        let key = self.current_track_key();
+        let simulated = self.state.media.as_ref().is_some_and(|m| m.simulated);
+        if simulated {
+            let title = self
+                .state
+                .media
+                .as_ref()
+                .map(|m| m.title.clone())
+                .unwrap_or_default();
+            let pos_sec = self
+                .state
+                .media
+                .as_ref()
+                .map(|m| m.position_sec)
+                .unwrap_or(0);
+            let lines = simulated_lyrics_for(&title);
+            self.state.lyrics.status = LyricsStatus::Simulated;
+            self.state.lyrics.track_key = key;
+            self.state.lyrics.lines = lines;
+            self.state.lyrics.from_online = false;
+            let pos_ms = pos_sec as u64 * 1000;
+            self.state.active_lyric_idx = active_lyric_index(&self.state.lyrics, pos_ms);
+            fx.lyrics_changed = true;
+            return;
+        }
+        if self.state.lyrics.track_key != key || self.state.lyrics.status == LyricsStatus::Disabled
+        {
+            self.state.lyrics.status = LyricsStatus::Loading;
+            self.state.lyrics.track_key = key;
+            self.state.lyrics.lines.clear();
+            self.state.lyrics.from_online = false;
+            self.state.active_lyric_idx = -1;
+            fx.lyrics_changed = true;
+            fx.cancel_lyrics_fetch = true;
+            fx.request_lyrics_fetch = true;
+            fx.lyrics_allow_online = self.state.config.lyrics_online_enabled;
+        } else {
+            self.sync_projected_position(now_ms);
+            fx.lyrics_changed = true;
+        }
+    }
+
+    fn apply_mode_selection(
+        &mut self,
+        mode: PanelMode,
+        fx: &mut AppEffects,
+        now_ms: u64,
+        from_grid: bool,
+    ) {
+        if !mode.implemented() {
+            return;
+        }
+        let was_grid = self.state.mode_grid_open;
+        self.state.mode_grid_open = false;
+        self.state.grid_keyboard_focus = false;
+        self.state.music_volume_open = false;
+        self.state.grid_focus_idx = grid_index_for_mode(&self.state.grid_modes, mode);
+
+        if self.state.active_mode != mode {
+            fx.mode_switch_dir = if from_grid {
+                0
+            } else if (mode as i32) > (self.state.active_mode as i32) {
+                1
+            } else {
+                -1
+            };
+            self.state.active_mode = mode;
+            self.state.active_tab = mode.tab();
+            if mode == PanelMode::Music {
+                self.sync_projected_position(now_ms);
+            }
+            fx.mode_changed = true;
+            fx.tab_changed = true;
+            fx.visual_changed = true;
+            fx.header_changed = true;
+        } else if was_grid {
+            fx.grid_changed = true;
+            fx.visual_changed = true;
+            fx.header_changed = true;
+        }
+    }
+
+    fn sync_visual_and_effects(&mut self, prev: VisualState, effects: &mut AppEffects) {
+        let next = self.resolve_visual_state();
+        self.state.visual_state = next;
+        if next != VisualState::Expanded {
+            self.state.music_volume_open = false;
+            self.state.mode_grid_open = false;
+        }
+        if prev != next {
+            effects.visual_changed = true;
+        }
+    }
+
+    fn apply_suppression_change(&mut self, active: bool, prev_active: bool, now_ms: u64) -> bool {
+        if prev_active == active {
+            return false;
+        }
+        if active {
+            self.state.panel_open = false;
+            self.state.panel_pinned = false;
+            self.state.hover_inside = false;
+            self.state.hud = None;
+            self.hover_leave_deadline_ms = None;
+        } else {
+            self.sync_projected_position(now_ms);
+        }
+        true
+    }
+
+    pub fn handle_event(&mut self, ev: &AppEvent, now_ms: u64) -> AppEffects {
+        if matches!(ev, AppEvent::TickTimers) {
+            return self.tick(now_ms);
+        }
+        let mut fx = AppEffects::default();
+        let prev = self.state.visual_state;
+        self.apply_event(ev, now_ms, &mut fx);
+        self.sync_visual_and_effects(prev, &mut fx);
+        fx
+    }
+
+    fn apply_event(&mut self, ev: &AppEvent, now_ms: u64, fx: &mut AppEffects) {
+        match ev {
+            AppEvent::SetShape(shape) => {
+                if self.state.config.shape != *shape {
+                    self.state.config.shape = *shape;
+                    fx.visual_changed = true;
+                    fx.save_config = true;
+                    fx.sync_tray = true;
+                }
+            }
+            AppEvent::SetScale(scale) => {
+                if self.state.config.scale != *scale {
+                    self.state.config.scale = *scale;
+                    fx.visual_changed = true;
+                    fx.immediate = true;
+                    fx.save_config = true;
+                    fx.sync_tray = true;
+                }
+            }
+            AppEvent::SetHideWhenIdle(flag) => {
+                if self.state.config.hide_when_idle != *flag {
+                    self.state.config.hide_when_idle = *flag;
+                    fx.visual_changed = true;
+                    fx.save_config = true;
+                    fx.sync_tray = true;
+                }
+            }
+            AppEvent::SetLanguage(lang) => {
+                if self.state.config.language != *lang {
+                    self.state.config.language = *lang;
+                    fx.theme_changed = true;
+                    fx.sync_tray = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetMonitorDevice(device) => {
+                if self.state.config.monitor_device != *device {
+                    self.state.config.monitor_device = device.clone();
+                    fx.monitor_changed = true;
+                    fx.visual_changed = true;
+                    fx.immediate = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetHudVolumeEnabled(flag) => {
+                if self.state.config.hud_volume_enabled != *flag {
+                    self.state.config.hud_volume_enabled = *flag;
+                    if !*flag
+                        && self
+                            .state
+                            .hud
+                            .as_ref()
+                            .is_some_and(|h| h.kind == HudKind::Volume || h.kind == HudKind::Mute)
+                    {
+                        self.state.hud = None;
+                    }
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetHudBrightnessEnabled(flag) => {
+                if self.state.config.hud_brightness_enabled != *flag {
+                    self.state.config.hud_brightness_enabled = *flag;
+                    if !*flag
+                        && self
+                            .state
+                            .hud
+                            .as_ref()
+                            .is_some_and(|h| h.kind == HudKind::Brightness)
+                    {
+                        self.state.hud = None;
+                    }
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetShowMascot(flag) => {
+                if self.state.config.show_mascot != *flag {
+                    self.state.config.show_mascot = *flag;
+                    fx.clock_changed = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetShowBattery(flag) => {
+                if self.state.config.show_battery != *flag {
+                    self.state.config.show_battery = *flag;
+                    fx.device_changed = true;
+                    fx.clock_changed = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetHotkeyEnabled(flag) => {
+                if self.state.config.hotkey_enabled != *flag {
+                    self.state.config.hotkey_enabled = *flag;
+                    fx.hotkey_changed = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetFirstRunHintShown(flag) => {
+                if self.state.config.first_run_hint_shown != *flag {
+                    self.state.config.first_run_hint_shown = *flag;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::ResetDefaults { language } => {
+                self.state.config = AppConfig::default();
+                self.state.config.language = *language;
+                self.state.hud = None;
+                self.state.music_volume_open = false;
+                self.state.lyrics = LyricsState::default();
+                self.state.active_lyric_idx = -1;
+                fx.visual_changed = true;
+                fx.theme_changed = true;
+                fx.monitor_changed = true;
+                fx.hotkey_changed = true;
+                fx.device_changed = true;
+                fx.lyrics_changed = true;
+                fx.cancel_lyrics_fetch = true;
+                fx.immediate = true;
+                fx.sync_tray = true;
+                fx.save_config = true;
+            }
+            AppEvent::SetTrayPaused(flag) => {
+                if self.state.tray_paused != *flag {
+                    self.state.tray_paused = *flag;
+                    if self.state.tray_paused {
+                        self.state.panel_open = false;
+                        self.state.panel_pinned = false;
+                        self.state.hover_inside = false;
+                        self.state.hud = None;
+                        self.hover_leave_deadline_ms = None;
+                    }
+                    fx.sync_tray = true;
+                }
+            }
+            AppEvent::SetHighContrast(flag) => {
+                if self.state.high_contrast != *flag {
+                    self.state.high_contrast = *flag;
+                    fx.theme_changed = true;
+                    fx.sync_tray = true;
+                }
+            }
+            AppEvent::SetReducedMotion(flag) => {
+                if self.state.config.reduced_motion != *flag {
+                    self.state.config.reduced_motion = *flag;
+                    fx.save_config = true;
+                    fx.visual_changed = true;
+                    fx.immediate = true;
+                }
+            }
+            AppEvent::SetSystemReducedMotion(flag) => {
+                if self.state.system_reduced_motion != *flag {
+                    self.state.system_reduced_motion = *flag;
+                    fx.visual_changed = true;
+                    fx.immediate = true;
+                }
+            }
+            AppEvent::SetSlowMotion(flag) => {
+                if self.state.config.slow_motion != *flag {
+                    self.state.config.slow_motion = *flag;
+                    fx.save_config = true;
+                    fx.sync_tray = true;
+                }
+            }
+            AppEvent::FullscreenChanged(flag) => {
+                let prev = self.state.fullscreen_suppressed;
+                self.state.fullscreen_suppressed = *flag;
+                self.apply_suppression_change(*flag, prev, now_ms);
+            }
+            AppEvent::SessionLockChanged(flag) => {
+                let prev = self.state.session_locked;
+                self.state.session_locked = *flag;
+                self.apply_suppression_change(*flag, prev, now_ms);
+            }
+            AppEvent::ScreenOffChanged(flag) => {
+                let prev = self.state.screen_off;
+                self.state.screen_off = *flag;
+                self.apply_suppression_change(*flag, prev, now_ms);
+            }
+            AppEvent::ClockUpdated { hour, minute, text } => {
+                let text_changed = !text.is_empty() && self.state.clock_text != *text;
+                if self.state.clock_hour != *hour
+                    || self.state.clock_minute != *minute
+                    || text_changed
+                {
+                    self.state.clock_hour = *hour;
+                    self.state.clock_minute = *minute;
+                    if !text.is_empty() {
+                        self.state.clock_text = text.clone();
+                    }
+                    fx.clock_changed = true;
+                }
+            }
+            AppEvent::PointerHoverChanged(flag) => {
+                self.state.hover_inside = *flag;
+                if self.state.tray_paused
+                    || self.state.fullscreen_suppressed
+                    || self.state.session_locked
+                    || self.state.screen_off
+                {
+                    return;
+                }
+                if *flag {
+                    self.hover_leave_deadline_ms = None;
+                    if !self.state.panel_open {
+                        self.state.panel_open = true;
+                        self.state.panel_pinned = false;
+                        self.state.hud = None;
+                        if self.state.media.is_some() && self.state.active_mode == PanelMode::Music
+                        {
+                            self.sync_projected_position(now_ms);
+                        }
+                    }
+                } else if self.state.panel_open && !self.state.panel_pinned {
+                    self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
+                }
+            }
+            AppEvent::SummonFromKeyboard => {
+                if self.state.tray_paused
+                    || self.state.fullscreen_suppressed
+                    || self.state.session_locked
+                    || self.state.screen_off
+                {
+                    return;
+                }
+                self.hover_leave_deadline_ms = None;
+                self.state.hud = None;
+                if self.state.panel_open {
+                    self.state.panel_open = false;
+                    self.state.panel_pinned = false;
+                    self.state.mode_grid_open = false;
+                    self.state.grid_keyboard_focus = false;
+                    self.state.music_volume_open = false;
+                    fx.restore_previous_focus = true;
+                } else {
+                    self.state.panel_open = true;
+                    self.state.panel_pinned = true;
+                    if self.state.media.is_some() && self.state.active_mode == PanelMode::Music {
+                        self.sync_projected_position(now_ms);
+                    }
+                    fx.take_focus = true;
+                }
+            }
+            AppEvent::EscapePressed => {
+                self.hover_leave_deadline_ms = None;
+                if self.state.panel_open {
+                    if self.state.mode_grid_open {
+                        self.state.mode_grid_open = false;
+                        self.state.grid_keyboard_focus = false;
+                        fx.grid_changed = true;
+                        fx.visual_changed = true;
+                        fx.header_changed = true;
+                    } else if self.state.music_volume_open {
+                        self.state.music_volume_open = false;
+                        fx.device_changed = true;
+                    } else {
+                        let was_pinned = self.state.panel_pinned;
+                        self.state.panel_open = false;
+                        self.state.panel_pinned = false;
+                        fx.restore_previous_focus = was_pinned;
+                    }
+                }
+            }
+            AppEvent::ClickedOutside => {
+                self.hover_leave_deadline_ms = None;
+                if self.state.panel_open {
+                    self.state.panel_open = false;
+                    self.state.panel_pinned = false;
+                    self.state.mode_grid_open = false;
+                    self.state.grid_keyboard_focus = false;
+                    self.state.music_volume_open = false;
+                }
+            }
+            AppEvent::SelectTab(tab) => {
+                let mode = PanelMode::from_tab(*tab);
+                self.apply_mode_selection(mode, fx, now_ms, false);
+            }
+            AppEvent::SelectMode(mode) => {
+                let from_grid = self.state.mode_grid_open;
+                self.apply_mode_selection(*mode, fx, now_ms, from_grid);
+            }
+            AppEvent::ToggleModeGrid => {
+                if self.state.tray_paused
+                    || self.state.fullscreen_suppressed
+                    || self.state.session_locked
+                    || self.state.screen_off
+                {
+                    return;
+                }
+                self.hover_leave_deadline_ms = None;
+                if !self.state.panel_open {
+                    self.state.panel_open = true;
+                    self.state.panel_pinned = true;
+                    self.state.hud = None;
+                    fx.take_focus = true;
+                }
+                self.state.mode_grid_open = !self.state.mode_grid_open;
+                if self.state.mode_grid_open {
+                    self.state.music_volume_open = false;
+                    self.state.grid_focus_idx =
+                        grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
+                    self.state.grid_keyboard_focus = false;
+                } else {
+                    self.state.grid_keyboard_focus = false;
+                }
+                fx.grid_changed = true;
+                fx.visual_changed = true;
+                fx.header_changed = true;
+            }
+            AppEvent::GridNavigate(delta) => {
+                if self.state.mode_grid_open {
+                    let count = self.state.grid_modes.len() as i32;
+                    if count > 0 {
+                        let cur = self.state.grid_focus_idx.clamp(0, count - 1);
+                        let step = if *delta == 4 || *delta == -4 {
+                            if count <= 4 {
+                                if *delta > 0 {
+                                    1
+                                } else {
+                                    -1
+                                }
+                            } else {
+                                *delta
+                            }
+                        } else if *delta >= 0 {
+                            1
+                        } else {
+                            -1
+                        };
+                        let next = ((cur + step) % count + count) % count;
+                        if next != self.state.grid_focus_idx || !self.state.grid_keyboard_focus {
+                            self.state.grid_focus_idx = next;
+                            self.state.grid_keyboard_focus = true;
+                            fx.grid_changed = true;
+                        }
+                    }
+                }
+            }
+            AppEvent::GridConfirmFocused => {
+                if self.state.mode_grid_open && !self.state.grid_modes.is_empty() {
+                    let count = self.state.grid_modes.len() as i32;
+                    let idx = self.state.grid_focus_idx.clamp(0, count - 1) as usize;
+                    let mode = self.state.grid_modes[idx];
+                    self.apply_mode_selection(mode, fx, now_ms, true);
+                }
+            }
+            AppEvent::CycleModeStep(delta) => {
+                if self.state.panel_open && !self.state.mode_grid_open {
+                    let count = self.state.grid_modes.len();
+                    if count > 1 {
+                        let count_i = count as i32;
+                        let cur =
+                            grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
+                        let step = if *delta >= 0 { 1 } else { -1 };
+                        let next = ((cur + step) % count_i + count_i) % count_i;
+                        let mode = self.state.grid_modes[next as usize];
+                        self.apply_mode_selection(mode, fx, now_ms, false);
+                        fx.mode_switch_dir = step;
+                    }
+                }
+            }
+            AppEvent::TogglePinClicked => {
+                if self.state.panel_open {
+                    self.state.panel_pinned = !self.state.panel_pinned;
+                    if self.state.panel_pinned {
+                        self.hover_leave_deadline_ms = None;
+                    } else if !self.state.hover_inside {
+                        self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
+                    }
+                    fx.header_changed = true;
+                }
+            }
+            AppEvent::SettingsClicked => {
+                fx.open_settings = true;
+            }
+            AppEvent::SessionPrevClicked
+            | AppEvent::SessionNextClicked
+            | AppEvent::CycleMediaSession => {
+                let mut ctrl_indices: Vec<usize> = Vec::new();
+                for (i, s) in self.state.sessions.iter().enumerate() {
+                    if s.controllable {
+                        ctrl_indices.push(i);
+                    }
+                }
+                if ctrl_indices.len() > 1 {
+                    let mut cur_pos = 0usize;
+                    for (k, &idx) in ctrl_indices.iter().enumerate() {
+                        if self.state.selected_session_id.as_deref()
+                            == Some(self.state.sessions[idx].id.as_str())
+                        {
+                            cur_pos = k;
+                            break;
+                        }
+                    }
+                    let n = ctrl_indices.len();
+                    let is_prev = matches!(ev, AppEvent::SessionPrevClicked);
+                    let next_pos = if is_prev {
+                        (cur_pos + n - 1) % n
+                    } else {
+                        (cur_pos + 1) % n
+                    };
+                    let target_idx = ctrl_indices[next_pos];
+                    self.state.selected_session_id =
+                        Some(self.state.sessions[target_idx].id.clone());
+                    self.state.lyrics = LyricsState::default();
+                    self.state.active_lyric_idx = -1;
+                    fx.cancel_lyrics_fetch = true;
+                    fx.lyrics_changed = true;
+                    fx.track_changed = true;
+                    fx.session_switch_dir = if is_prev { -1 } else { 1 };
+                }
+            }
+            AppEvent::ToggleLyricsClicked => {
+                self.state.config.lyrics_enabled = !self.state.config.lyrics_enabled;
+                fx.save_config = true;
+                fx.lyrics_changed = true;
+                fx.header_changed = true;
+                if self.state.visual_state == VisualState::Expanded
+                    && self.state.active_tab == PanelTab::Music
+                {
+                    fx.visual_changed = true;
+                }
+                self.refresh_lyrics_for_track(fx, now_ms);
+            }
+            AppEvent::SetLyricsOnlineEnabled(flag) => {
+                if self.state.config.lyrics_online_enabled != *flag {
+                    self.state.config.lyrics_online_enabled = *flag;
+                    fx.save_config = true;
+                    if !*flag {
+                        fx.cancel_lyrics_fetch = true;
+                        if self.state.lyrics.from_online
+                            || self.state.lyrics.status == LyricsStatus::Loading
+                        {
+                            self.state.lyrics = LyricsState::default();
+                            self.state.active_lyric_idx = -1;
+                            fx.lyrics_changed = true;
+                        }
+                        let should_refresh = self.state.config.lyrics_enabled
+                            && self.state.media.as_ref().is_some_and(|m| !m.simulated);
+                        if should_refresh {
+                            self.refresh_lyrics_for_track(fx, now_ms);
+                        }
+                    } else {
+                        let should_refresh = self.state.config.lyrics_enabled
+                            && self.state.media.as_ref().is_some_and(|m| !m.simulated)
+                            && matches!(
+                                self.state.lyrics.status,
+                                LyricsStatus::LocalOnly
+                                    | LyricsStatus::Offline
+                                    | LyricsStatus::NotFound
+                                    | LyricsStatus::Disabled
+                            );
+                        if should_refresh {
+                            self.state.lyrics.status = LyricsStatus::Disabled;
+                            self.refresh_lyrics_for_track(fx, now_ms);
+                        }
+                    }
+                }
+            }
+            AppEvent::ToggleMusicVolumeClicked => {
+                self.state.music_volume_open = !self.state.music_volume_open;
+                fx.device_changed = true;
+            }
+            AppEvent::LyricsUpdated(lyrics) => {
+                if self.state.config.lyrics_enabled
+                    && lyrics.track_key == self.current_track_key()
+                    && (!lyrics.from_online || self.state.config.lyrics_online_enabled)
+                {
+                    self.state.lyrics = lyrics.clone();
+                    if let Some(media) = self.state.media.as_ref() {
+                        let pos_ms = project_position_ms(media, now_ms);
+                        self.state.active_lyric_idx =
+                            active_lyric_index(&self.state.lyrics, pos_ms);
+                    }
+                    fx.lyrics_changed = true;
+                }
+            }
+            AppEvent::LyricTick => {
+                if self.state.media.as_ref().is_some_and(|m| m.playing) {
+                    let prev_sec = self
+                        .state
+                        .media
+                        .as_ref()
+                        .map(|m| m.position_sec)
+                        .unwrap_or(0);
+                    let prev_idx = self.state.active_lyric_idx;
+                    self.sync_projected_position(now_ms);
+                    let next_sec = self
+                        .state
+                        .media
+                        .as_ref()
+                        .map(|m| m.position_sec)
+                        .unwrap_or(0);
+                    if next_sec != prev_sec {
+                        fx.playback_ticked = true;
+                    }
+                    if self.state.active_lyric_idx != prev_idx {
+                        fx.lyrics_changed = true;
+                    }
+                }
+            }
+            AppEvent::RealMediaUpdated { media, sessions } => {
+                let prev_multi = count_controllable_sessions(&self.state.sessions) > 1;
+                self.state.sessions = sessions.clone();
+                let next_multi = count_controllable_sessions(&self.state.sessions) > 1;
+                fx.track_changed = prev_multi != next_multi;
+                if let Some(new_media) = media {
+                    // Guard against stale async GSMTC responses from a previously selected
+                    // session when the user just switched to another still-present session.
+                    if let Some(selected) = self.state.selected_session_id.as_ref() {
+                        if selected != &new_media.session_id {
+                            let still_present =
+                                self.state.sessions.iter().any(|s| &s.id == selected);
+                            if still_present {
+                                return;
+                            }
+                        }
+                    }
+
+                    let prev_any = self.state.media.is_some();
+                    let session_switched =
+                        prev_any
+                            && self.state.media.as_ref().is_some_and(|m| {
+                                m.session_id != new_media.session_id || m.simulated
+                            });
+                    let meta_same = prev_any
+                        && self.state.media.as_ref().is_some_and(|m| {
+                            !m.simulated
+                                && m.session_id == new_media.session_id
+                                && m.title == new_media.title
+                                && m.artist == new_media.artist
+                        });
+                    let same_track = meta_same
+                        && self.state.media.as_ref().is_some_and(|m| {
+                            m.cover_hash == new_media.cover_hash
+                                && m.cover_rgba.len() == new_media.cover_rgba.len()
+                                && m.accent == new_media.accent
+                        });
+                    let prev_lyric_idx = self.state.active_lyric_idx;
+
+                    let mut stored = new_media.clone();
+                    if stored.anchor_mono_ms == 0 && stored.anchor_position_sec == 0 {
+                        stored.anchor_position_sec = stored.position_sec;
+                        stored.anchor_mono_ms = now_ms;
+                    }
+                    self.state.media = Some(stored);
+                    self.sync_projected_position(now_ms);
+                    self.state.selected_session_id =
+                        Some(self.state.media.as_ref().unwrap().session_id.clone());
+                    if session_switched {
+                        self.state.lyrics = LyricsState::default();
+                        self.state.active_lyric_idx = -1;
+                        fx.cancel_lyrics_fetch = true;
+                    }
+                    if same_track {
+                        fx.playback_ticked = true;
+                        if self.state.config.lyrics_enabled
+                            && self.state.lyrics.status == LyricsStatus::Disabled
+                        {
+                            // A rapid A -> B -> A can return before B's first snapshot.
+                            self.refresh_lyrics_for_track(fx, now_ms);
+                        } else if self.state.config.lyrics_enabled
+                            && prev_lyric_idx != self.state.active_lyric_idx
+                        {
+                            fx.lyrics_changed = true;
+                        }
+                    } else {
+                        fx.track_changed = true;
+                        if !prev_any {
+                            fx.visual_changed = true;
+                        }
+                        if !meta_same && self.state.config.lyrics_enabled {
+                            self.refresh_lyrics_for_track(fx, now_ms);
+                        } else if self.state.config.lyrics_enabled
+                            && prev_lyric_idx != self.state.active_lyric_idx
+                        {
+                            fx.lyrics_changed = true;
+                        }
+                    }
+                    fx.sync_tray = true;
+                } else {
+                    let clear_real = self.state.media.as_ref().is_some_and(|m| !m.simulated);
+                    if clear_real {
+                        self.state.media = None;
+                        self.state.selected_session_id = None;
+                        self.state.lyrics = LyricsState::default();
+                        self.state.active_lyric_idx = -1;
+                        fx.track_changed = true;
+                        fx.lyrics_changed = true;
+                        fx.cancel_lyrics_fetch = true;
+                        fx.grid_changed = true;
+                        fx.visual_changed = true;
+                        fx.sync_tray = true;
+                    }
+                }
+            }
+            AppEvent::RealDeviceUpdated {
+                device,
+                suppress_hud,
+            } => {
+                self.apply_device_update(device, fx, now_ms, *suppress_hud);
+            }
+            AppEvent::DeviceMuteToggleClicked => {
+                if self.state.device.audio_available {
+                    fx.remote_cmd = RemoteCmd::ToggleMute;
+                }
+            }
+            AppEvent::DeviceVolumeRatio(ratio) => {
+                if self.state.device.audio_available {
+                    let pct = ((ratio * 100.0).round() as i32).clamp(0, 100);
+                    self.state.device.volume_pct = pct;
+                    fx.device_changed = true;
+                    fx.remote_cmd = RemoteCmd::SetVolumePct(pct);
+                }
+            }
+            AppEvent::DeviceVolumeDelta(delta) => {
+                // `delta` is a percentage-point delta (e.g. ±2 per wheel notch).
+                if self.state.device.audio_available {
+                    let pct = (self.state.device.volume_pct + *delta).clamp(0, 100);
+                    self.state.device.volume_pct = pct;
+                    fx.device_changed = true;
+                    fx.remote_cmd = RemoteCmd::SetVolumePct(pct);
+                }
+            }
+            AppEvent::PlayPauseClicked => {
+                let Some(media) = self.state.media.as_mut() else {
+                    return;
+                };
+                if media.simulated {
+                    if media.playing {
+                        // Capture the projected position before pausing.
+                        let now = now_ms;
+                        if media.playing && media.duration_sec > 0 {
+                            let elapsed_s = now.saturating_sub(media.anchor_mono_ms) / 1000;
+                            media.position_sec = ((media.anchor_position_sec as u64 + elapsed_s)
+                                % media.duration_sec as u64)
+                                as u32;
+                        }
+                    }
+                    media.playing = !media.playing;
+                    media.anchor_position_sec = media.position_sec;
+                    media.anchor_mono_ms = now_ms;
+                    fx.playback_ticked = true;
+                } else if media.can_play_pause {
+                    fx.remote_cmd = RemoteCmd::PlayPause;
+                    fx.remote_session_id = media.session_id.clone();
+                }
+            }
+            AppEvent::PrevTrackClicked => {
+                let Some(media) = self.state.media.as_ref() else {
+                    return;
+                };
+                if media.simulated && !self.state.playlist.is_empty() {
+                    let len = self.state.playlist.len();
+                    self.state.playlist_index = (self.state.playlist_index + len - 1) % len;
+                    let keep_play = media.playing;
+                    let idx = self.state.playlist_index;
+                    let mut next = self.state.playlist[idx].clone();
+                    next.playing = keep_play;
+                    next.anchor_position_sec = next.position_sec;
+                    next.anchor_mono_ms = now_ms;
+                    self.state.media = Some(next);
+                    fx.track_changed = true;
+                    self.refresh_lyrics_for_track(fx, now_ms);
+                } else if !media.simulated && media.can_prev {
+                    fx.remote_cmd = RemoteCmd::Prev;
+                    fx.remote_session_id = media.session_id.clone();
+                }
+            }
+            AppEvent::NextTrackClicked => {
+                let Some(media) = self.state.media.as_ref() else {
+                    return;
+                };
+                if media.simulated && !self.state.playlist.is_empty() {
+                    let len = self.state.playlist.len();
+                    self.state.playlist_index = (self.state.playlist_index + 1) % len;
+                    let keep_play = media.playing;
+                    let idx = self.state.playlist_index;
+                    let mut next = self.state.playlist[idx].clone();
+                    next.playing = keep_play;
+                    next.anchor_position_sec = next.position_sec;
+                    next.anchor_mono_ms = now_ms;
+                    self.state.media = Some(next);
+                    fx.track_changed = true;
+                    self.refresh_lyrics_for_track(fx, now_ms);
+                } else if !media.simulated && media.can_next {
+                    fx.remote_cmd = RemoteCmd::Next;
+                    fx.remote_session_id = media.session_id.clone();
+                }
+            }
+            AppEvent::SeekRatio(ratio) => {
+                let lyrics_enabled = self.state.config.lyrics_enabled;
+                let Some(media) = self.state.media.as_mut() else {
+                    return;
+                };
+                if !(media.can_seek && media.duration_sec > 0) {
+                    return;
+                }
+                let r = ratio.clamp(0.0, 1.0);
+                let target = (r * media.duration_sec as f32).round() as u32;
+                media.position_sec = target;
+                media.anchor_position_sec = target;
+                media.anchor_mono_ms = now_ms;
+                let simulated = media.simulated;
+                let session_id = media.session_id.clone();
+                self.sync_projected_position(now_ms);
+                fx.playback_ticked = true;
+                fx.lyrics_changed = lyrics_enabled;
+                if !simulated {
+                    fx.remote_cmd = RemoteCmd::SeekSec(target);
+                    fx.remote_session_id = session_id;
+                }
+            }
+            AppEvent::ToggleSimulatedMedia => {
+                let is_sim_active = self.state.media.as_ref().is_some_and(|m| m.simulated);
+                if is_sim_active {
+                    self.state.media = None;
+                } else if !self.state.playlist.is_empty() {
+                    let idx = self.state.playlist_index % self.state.playlist.len();
+                    let mut track = self.state.playlist[idx].clone();
+                    track.anchor_position_sec = track.position_sec;
+                    track.anchor_mono_ms = now_ms;
+                    self.state.media = Some(track);
+                }
+                fx.track_changed = true;
+                fx.visual_changed = true;
+                fx.grid_changed = true;
+                fx.sync_tray = true;
+                self.refresh_lyrics_for_track(fx, now_ms);
+            }
+            AppEvent::ClearMedia => {
+                if self.state.media.is_some() {
+                    self.state.media = None;
+                    self.state.lyrics = LyricsState::default();
+                    self.state.active_lyric_idx = -1;
+                    fx.track_changed = true;
+                    fx.lyrics_changed = true;
+                    fx.visual_changed = true;
+                    fx.grid_changed = true;
+                    fx.cancel_lyrics_fetch = true;
+                    fx.sync_tray = true;
+                }
+            }
+            AppEvent::PlaybackTick1s => {
+                if self
+                    .state
+                    .media
+                    .as_ref()
+                    .is_some_and(|m| m.playing && m.duration_sec > 0)
+                {
+                    let prev_sec = self
+                        .state
+                        .media
+                        .as_ref()
+                        .map(|m| m.position_sec)
+                        .unwrap_or(0);
+                    let prev_idx = self.state.active_lyric_idx;
+                    self.sync_projected_position(now_ms);
+                    let next_sec = self
+                        .state
+                        .media
+                        .as_ref()
+                        .map(|m| m.position_sec)
+                        .unwrap_or(0);
+                    if next_sec != prev_sec {
+                        fx.playback_ticked = true;
+                    }
+                    if self.state.active_lyric_idx != prev_idx {
+                        fx.lyrics_changed = true;
+                    }
+                }
+            }
+            AppEvent::TickTimers => {
+                // Handled in `handle_event` before `apply_event`.
+            }
+            AppEvent::TrayQuit => {
+                fx.exit = true;
+            }
+            // ---- Waktu (Timer / Stopwatch) ----
+            AppEvent::TimerToggle => {
+                let now = now_ms;
+                if self.state.timer.running {
+                    let rem = self.state.timer.remaining_at(now);
+                    self.state.timer.remaining_ms = rem;
+                    self.state.timer.anchor_mono_ms = now;
+                    if rem == 0 {
+                        self.state.timer.running = false;
+                        self.state.timer.finished = true;
+                        self.state.timer.remaining_ms = 0;
+                    }
+                }
+                if self.state.timer.finished {
+                    self.state.timer.reset_to_configured(now);
+                } else if self.state.timer.running {
+                    self.state.timer.running = false;
+                } else {
+                    if self.state.timer.remaining_ms == 0 {
+                        self.state.timer.remaining_ms =
+                            self.state.timer.configured_sec as u64 * 1000;
+                    }
+                    self.state.timer.running = true;
+                    self.state.timer.anchor_mono_ms = now;
+                }
+                fx.visual_changed = true;
+                fx.clock_changed = true;
+            }
+            AppEvent::TimerReset => {
+                self.state.timer.reset_to_configured(now_ms);
+                fx.visual_changed = true;
+                fx.clock_changed = true;
+            }
+            AppEvent::TimerSetMinutes(minutes) => {
+                self.state.timer.set_minutes(*minutes, now_ms);
+                fx.visual_changed = true;
+                fx.clock_changed = true;
+            }
+            AppEvent::TimerAddMinutes(delta) => {
+                let cur = (self.state.timer.configured_sec / 60) as i32;
+                let next =
+                    (cur + *delta).clamp(TIMER_MIN_MINUTES as i32, TIMER_MAX_MINUTES as i32) as u32;
+                self.state.timer.set_minutes(next, now_ms);
+                fx.visual_changed = true;
+                fx.clock_changed = true;
+            }
+            AppEvent::StopwatchToggle => {
+                let now = now_ms;
+                if self.state.stopwatch.running {
+                    let elapsed = self.state.stopwatch.elapsed_at(now);
+                    self.state.stopwatch.elapsed_ms = elapsed;
+                    self.state.stopwatch.anchor_mono_ms = now;
+                    self.state.stopwatch.running = false;
+                } else {
+                    self.state.stopwatch.anchor_mono_ms = now;
+                    self.state.stopwatch.running = true;
+                }
+                fx.visual_changed = true;
+                fx.clock_changed = true;
+            }
+            AppEvent::StopwatchReset => {
+                self.state.stopwatch.elapsed_ms = 0;
+                self.state.stopwatch.running = false;
+                self.state.stopwatch.anchor_mono_ms = now_ms;
+                fx.visual_changed = true;
+                fx.clock_changed = true;
+            }
+            AppEvent::TimeSelectStopwatch(stopwatch) => {
+                if self.state.time_subtab_stopwatch != *stopwatch {
+                    self.state.time_subtab_stopwatch = *stopwatch;
+                    fx.visual_changed = true;
+                    fx.clock_changed = true;
+                    fx.header_changed = true;
+                }
+            }
+        }
+    }
+
+    fn apply_device_update(
+        &mut self,
+        device: &DeviceStatus,
+        fx: &mut AppEffects,
+        now_ms: u64,
+        suppress_hud: bool,
+    ) {
+        let prev_dev = self.state.device.clone();
+        self.state.device = device.clone();
+        let audio_changed = prev_dev.audio_available != device.audio_available
+            || prev_dev.volume_pct != device.volume_pct
+            || prev_dev.muted != device.muted;
+        let bright_changed = prev_dev.brightness_supported
+            && device.brightness_supported
+            && prev_dev.brightness_pct != device.brightness_pct;
+        let bat_changed = prev_dev.has_battery != device.has_battery
+            || prev_dev.battery_pct != device.battery_pct
+            || prev_dev.charging != device.charging;
+
+        if audio_changed
+            || bright_changed
+            || bat_changed
+            || prev_dev.output_name != device.output_name
+        {
+            fx.device_changed = true;
+            if bat_changed {
+                fx.clock_changed = true;
+            }
+        }
+
+        // Never interrupt active panel input with HUD; discard HUD if fullscreen/paused.
+        let can_hud = !suppress_hud
+            && !self.state.panel_open
+            && !self.state.tray_paused
+            && !self.state.fullscreen_suppressed
+            && !self.state.session_locked
+            && !self.state.screen_off;
+        if can_hud {
+            if audio_changed && device.audio_available && self.state.config.hud_volume_enabled {
+                self.state.hud = Some(HudState {
+                    kind: if device.muted {
+                        HudKind::Mute
+                    } else {
+                        HudKind::Volume
+                    },
+                    value_pct: device.volume_pct,
+                    flag: device.muted,
+                    expires_ms: now_ms.saturating_add(HUD_HOLD_MS),
+                });
+                fx.hud_changed = true;
+            } else if bright_changed
+                && device.brightness_supported
+                && self.state.config.hud_brightness_enabled
+            {
+                self.state.hud = Some(HudState {
+                    kind: HudKind::Brightness,
+                    value_pct: device.brightness_pct,
+                    flag: false,
+                    expires_ms: now_ms.saturating_add(HUD_HOLD_MS),
+                });
+                fx.hud_changed = true;
+            }
+        }
+    }
+
+    pub fn tick(&mut self, now_ms: u64) -> AppEffects {
+        let mut fx = AppEffects::default();
+        let prev = self.state.visual_state;
+
+        if let Some(deadline) = self.hover_leave_deadline_ms {
+            if now_ms >= deadline {
+                self.hover_leave_deadline_ms = None;
+                if self.state.panel_open && !self.state.panel_pinned && !self.state.hover_inside {
+                    self.state.panel_open = false;
+                }
+            }
+        }
+        if self
+            .state
+            .hud
+            .as_ref()
+            .is_some_and(|h| now_ms >= h.expires_ms)
+        {
+            self.state.hud = None;
+            fx.hud_changed = true;
+        }
+
+        // Timer: re-anchor and finish exactly once when the deadline is reached.
+        if self.state.timer.running && !self.state.timer.finished {
+            let prev_remaining = self.state.timer.remaining_ms;
+            let rem = self.state.timer.remaining_at(now_ms);
+            self.state.timer.remaining_ms = rem;
+            self.state.timer.anchor_mono_ms = now_ms;
+            if rem == 0 {
+                self.state.timer.running = false;
+                self.state.timer.finished = true;
+                self.state.timer.remaining_ms = 0;
+                fx.timer_finished = true;
+                fx.visual_changed = true;
+                fx.clock_changed = true;
+            } else if rem != prev_remaining {
+                fx.clock_changed = true;
+            }
+        }
+
+        // Stopwatch keeps counting through ticks (including wall-clock sleep jumps).
+        if self.state.stopwatch.running {
+            let prev_elapsed = self.state.stopwatch.elapsed_ms;
+            let elapsed = self.state.stopwatch.elapsed_at(now_ms);
+            self.state.stopwatch.elapsed_ms = elapsed;
+            self.state.stopwatch.anchor_mono_ms = now_ms;
+            if elapsed != prev_elapsed {
+                fx.clock_changed = true;
+            }
+        }
+
+        self.sync_visual_and_effects(prev, &mut fx);
+        fx
+    }
+
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        let mut best: Option<u64> = None;
+        let mut consider = |t: u64| {
+            best = Some(match best {
+                Some(b) => b.min(t),
+                None => t,
+            });
+        };
+        if let Some(d) = self.hover_leave_deadline_ms {
+            consider(d);
+        }
+        if let Some(h) = self.state.hud.as_ref() {
+            consider(h.expires_ms);
+        }
+        if let Some(d) = self.state.timer.deadline_ms() {
+            consider(d);
+        }
+        best
+    }
+}

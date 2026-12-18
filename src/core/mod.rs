@@ -1,0 +1,9 @@
+//! Core domain: pure Rust, no Win32/GPU dependencies.
+
+pub mod color;
+pub mod i18n;
+pub mod layout;
+pub mod lyrics;
+pub mod model;
+pub mod motion;
+pub mod state_machine;

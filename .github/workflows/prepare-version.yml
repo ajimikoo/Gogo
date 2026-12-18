@@ -4,31 +4,20 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Jenis kenaikan versi (initial hanya untuk v0.0.1 saat belum ada tag)
+        description: Jenis kenaikan versi (patch, minor, atau stable)
         required: true
         type: choice
         options:
-          - initial
           - patch
           - minor
           - stable
-      note:
-        description: Catatan ringkas perubahan untuk CHANGELOG.md
-        required: false
-        default: "Pembaruan persiapan rilis."
-        type: string
-      m5_report:
-        description: Jalur laporan M5 JSON (wajib jika memilih stable)
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: read
 
 jobs:
   prepare:
-    name: Compute Version, Verify & Open PR
+    name: Compute Version, Sync Cargo & Open PR
     runs-on: windows-latest
     timeout-minutes: 25
     permissions:
@@ -47,34 +36,28 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Build C++20 release_tool and run baseline tests
-        shell: pwsh
-        run: |
-          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release
-
       - name: Compute and apply next version
         id: ver
         shell: pwsh
+        env:
+          BUMP_KIND: ${{ inputs.bump }}
         run: |
-          $tags = git tag -l "v[0-9]*.[0-9]*.[0-9]*" --sort=-v:refname
-          $latest = if ($tags) { ($tags | Select-Object -First 1).Trim() } else { "" }
-          $sha = (git rev-parse HEAD).Trim()
-
-          $toolArgs = @("prepare-version", "--repo-root", ".", "--bump", "${{ inputs.bump }}", "--sha", $sha, "--note", "${{ inputs.note }}")
-          if ($latest) { $toolArgs += @("--latest-tag", $latest) }
-          if ("${{ inputs.m5_report }}") { $toolArgs += @("--m5-report", "${{ inputs.m5_report }}") }
-
-          $next = & .\build\release_tool.exe @toolArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $next = $next.Trim()
+          $cur = (pwsh -File .\tools\release.ps1 -Action version).Trim()
+          $parts = $cur.Split('.') | ForEach-Object { [int]$_ }
+          $next = switch ($env:BUMP_KIND) {
+            "patch"  { "$($parts[0]).$($parts[1]).$($parts[2] + 1)" }
+            "minor"  { "$($parts[0]).$($parts[1] + 1).0" }
+            "stable" { if ($parts[0] -eq 0) { "1.0.0" } else { "$($parts[0] + 1).0.0" } }
+          }
+          pwsh -File .\tools\release.ps1 -Action prepare-version -Version $next
           "next_version=$next" >> $env:GITHUB_OUTPUT
           "branch=chore/release-v$next" >> $env:GITHUB_OUTPUT
 
-      - name: Rebuild and re-run CTest with new VERSION
+      - name: Verify Rust build and tests with new version
         shell: pwsh
         run: |
-          Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
-          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release -Package
+          cargo test --locked --lib --test core_tests
+          pwsh -File .\build.ps1 -Config Release -SkipTests -Package
 
       - name: Create PR or export fallback patch
         env:
@@ -86,15 +69,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git diff -- VERSION CHANGELOG.md > "release-v$ver.patch"
-          $hasDiff = (git status --porcelain VERSION CHANGELOG.md)
+          git diff -- VERSION Cargo.toml Cargo.lock CHANGELOG.md > "release-v$ver.patch"
+          $hasDiff = (git status --porcelain VERSION Cargo.toml Cargo.lock CHANGELOG.md)
           if (-not $hasDiff) {
             "Tidak ada perubahan versi (VERSION sudah pada $ver)." >> $env:GITHUB_STEP_SUMMARY
             exit 0
           }
 
           git checkout -b $branch
-          git add VERSION CHANGELOG.md
+          git add VERSION Cargo.toml Cargo.lock CHANGELOG.md
           git commit -m "chore(release): prepare v$ver"
 
           $prCreated = $false
@@ -102,7 +85,7 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh pr create --base main --head $branch `
               --title "chore(release): prepare v$ver" `
-              --body "Mempersiapkan versi v$ver (VERSION, CHANGELOG.md). Catatan: PR yang dibuat memakai GITHUB_TOKEN mungkin tidak memicu seluruh workflow secara otomatis; bila perlu, jalankan pemeriksaan atau push ulang secara manual tanpa menonaktifkan perlindungan main."
+              --body "Mempersiapkan versi v$ver (VERSION, Cargo.toml, Cargo.lock, CHANGELOG.md)."
             if ($LASTEXITCODE -eq 0) { $prCreated = $true }
           }
 
@@ -110,10 +93,10 @@ jobs:
             $fallbackLines = @(
               "## Pembuatan PR otomatis tidak tersedia",
               "",
-              "Token workflow tidak diizinkan membuat cabang/PR. Unduh artefak release-v$ver.patch, terapkan secara lokal, lalu buka PR ke main secara manual:",
+              "Unduh artefak release-v$ver.patch, terapkan secara lokal, lalu buka PR ke main secara manual:",
               "git checkout -b $branch",
               "git apply release-v$ver.patch",
-              "git add VERSION CHANGELOG.md",
+              "git add VERSION Cargo.toml Cargo.lock CHANGELOG.md",
               "git commit -m `"chore(release): prepare v$ver`""
             )
             Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($fallbackLines -join "`n")

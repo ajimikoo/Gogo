@@ -1,22 +1,45 @@
-# Panduan Kontribusi · GogoIsland
+# Contributing to GogoIsland
 
-Terima kasih ingin berkontribusi ke GogoIsland. Proyek ini merupakan aplikasi native Windows C++20 x64 (`Win32`, `C++/WinRT`, `Windows.UI.Composition`, `Direct2D`, `DirectWrite`).
+Thank you for helping improve GogoIsland.
 
-## Prinsip Inti
+## Architecture Principles
 
-1. **Privasi dan offline dulu:** jangan menambah WebView, Tauri, izin mikrofon, pembacaan input global, telemetri, atau koneksi jaringan otomatis.
-2. **Satu tahap satu bukti:** ikuti urutan milestone di [`ROADMAP.md`](ROADMAP.md) dan cantumkan ID persyaratan (`GI-01` sampai `GI-15`) pada issue dan PR.
-3. **Jujur terhadap data simulasi:** bedakan fitur simulasi dari integrasi Windows nyata di kode, UI, dan dokumentasi.
+All contributions must align with the accepted Rust Native architecture documented in [ADR-001](docs/architecture/ADR-001-renderer.md) and [AGENTS.md](AGENTS.md):
 
-## Alur Kerja Lokal
+1. **Pure Native Windows Stack**: Rust (Edition 2021) + `windows-rs` + Win32 + `Windows.UI.Composition` + D3D11/D2D/DirectWrite.
+2. **Zero Idle CPU**: Never add background polling loops when the island is idle. Schedule work through `DeadlineScheduler<TaskKey>`.
+3. **Retained Compositor Motion**: Shell and layer animations must be driven by `Windows.UI.Composition`, not per-frame CPU rasterization.
+4. **Strict Dependency Hygiene**: Avoid unnecessary crates. No WebView, Electron, Slint, Qt, .NET, telemetry, or microphone permissions.
 
-1. Pastikan build CMake (`/W4 /WX` tanpa warning) dan seluruh unit test lulus:
-   - `powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release -Package`
-   - `ctest --test-dir build --output-on-failure`
-2. Untuk pengujian desktop interaktif (klik tembus area transparan, perpindahan DPI/monitor, tray menu, performa idle), jalankan skenario manual atau flag uji (`--snapshot-dir`, `--click-test`, `--benchmark`) dan laporkan konfigurasi perangkat serta bagian yang belum dapat diuji.
-3. Gunakan PR template untuk mencatat bukti tes, dampak memori/CPU/frame idle, dan ID GI terkait.
+## Development Workflow
 
-## Kebijakan Rilis dan Merek
+```powershell
+# Format check
+cargo fmt --all -- --check
 
-- Versi `0.x.y` selalu berstatus **Pre-release**. Jangan menaikkan ke `1.0.0` atau mengaktifkan jalur rilis stabil sebelum seluruh gerbang M4 dan M5 terpenuhi.
-- Fork yang didistribusikan ulang wajib mematuhi [`LICENSE`](LICENSE) (GPL-3.0-only) dan [`TRADEMARKS.md`](TRADEMARKS.md).
+# Type-check and lint (zero warnings policy)
+cargo check --locked
+cargo clippy --all-targets --locked -- -D warnings
+
+# Run deterministic unit and integration tests
+cargo test --locked
+
+# Build Release binary and portable ZIP
+.\build.ps1 -Config Release -Package
+```
+
+### Hardware-Backed & Desktop Probes (Local Windows Desktop)
+```powershell
+# Device-loss recovery via real Win32 WM_TIMER + DeadlineScheduler
+cargo test --locked --lib -- --ignored --test-threads=1
+
+# Cross-process click-through & moving-island probe
+cargo run --example click_receiver -- .\build\GogoIsland.exe
+cargo run --example click_receiver -- .\build\GogoIsland.exe --motion
+```
+
+## Pull Requests & Versioning
+
+- Keep commits focused and logical.
+- Do not manually edit `VERSION` or create Git tags in feature PRs.
+- Apply one release label (`release:patch`, `release:minor`, or `release:skip`) when ready for review; CI automatically synchronizes `VERSION`, `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` for `0.x` pre-releases.
