@@ -23,3 +23,27 @@ ADR-001 remains Proposed. The default and candidate set are unchanged. The histo
 1. Can replacing per-layer `Create*KeyFrameAnimation` calls with shared `CompositionPropertySet` expressions bring Compositor first-submit P50 under `1.5 ms`?
 2. Live hardware measurements on a target 4–8 GB integrated-GPU laptop: real GPU %, battery mW/hr, and real-desktop visual smoothness comparison (`N/A` here).
 3. Final owner review of `07_device` / `extra_mode_grid` glyph/contrast parity between DirectWrite and Slint.
+
+---
+
+## Sprint R04.3B Final Weighted Decision Matrix & Sensitivity Analyses
+
+Verified programmatically in `build\audit-r04-3b\decision_matrix_verified.json`.
+
+| Criterion | Owner Weight | Rust Slint | Rust Compositor | Weighted Slint | Weighted Compositor |
+|---|---:|---:|---:|---:|---:|
+| Animation Smoothness & Motion Quality | 30% | 8.2 | 8.6 | 2.460 | 2.580 |
+| Input Responsiveness & Hover Predictability | 15% | 8.8 | 7.4 | 1.320 | 1.110 |
+| Memory & Resource Footprint (4–8 GB Laptops) | 15% | 9.2 | 6.2 | 1.380 | 0.930 |
+| Idle & Battery Efficiency | 15% | 8.5 | 8.3 | 1.275 | 1.245 |
+| Visual Quality & Typography Fidelity | 10% | 8.6 | 8.5 | 0.860 | 0.850 |
+| Maintainability & 20–30 Widget Scalability | 10% | 9.0 | 6.3 | 0.900 | 0.630 |
+| Stability & Recovery Resilience | 5% | 9.0 | 8.2 | 0.450 | 0.410 |
+| **Total (Owner Baseline)** | **100%** | — | — | **8.645** | **7.755** |
+
+### Sensitivity Analyses (4 Scenarios)
+- **Sensitivity 1 — Low-RAM 4–8 GB Student Laptop (20/15/30/15/5/10/5)**: Slint 8.775 vs Compositor 7.400 (+1.375 Slint).
+- **Sensitivity 2 — Motion-First / High-Refresh (45/15/10/10/10/5/5)**: Slint 8.540 vs Compositor 8.005 (+0.535 Slint).
+- **Sensitivity 3 — 20–30 Widget Velocity & Maintainability (20/15/15/10/10/25/5)**: Slint 8.750 vs Compositor 7.425 (+1.325 Slint).
+- **Sensitivity 4 — Equal Weights (14.29% each)**: Slint 8.757 vs Compositor 7.643 (+1.114 Slint).
+- **Recommendation**: **OUTCOME A** (Rust + Slint Software Renderer). Default renderer unchanged; `ADR-001` remains `Proposed`.

@@ -43,3 +43,13 @@ From `build/audit-r04-1/compositor/compositor_proof.txt` (release binary):
 
 - The rounded-rect boundary region approximates concave Notch shoulders slightly conservatively (~10–16 DIP at the top corners). Full pixel-exact hit testing remains handled in-process on hover/click events (`point_in_surface_contour`).
 - Because the compositor host uses `SetWindowRgn` only at state boundaries, during the ~240 ms expand animation a user clicking in the destination corner before the visual arrives hits the overlay rather than the underlying window. Collapse click-through depends on the applied region and settlement.
+
+---
+
+## Sprint R04.3B In-Motion Cross-Process Click-Through Update
+
+- Extended ust/src/app/input.rs (GOGO_RECEIVER_MOTION=1) and ust/tests/receiver.cpp (--motion) to probe mid-expand outside/shoulder/inside, mid-collapse vacated region, post-settle vacated region, and foreground focus preservation.
+- Sandbox verification (uild\audit-r04-3b\receiver_settled.out, eceiver_motion.out):
+  - WindowFromPoint confirmed control == island, corner == receiver, acated_during_collapse_is_island=1 (confirms intentional ~231 ms deferred SetWindowRgn hold during collapse to prevent visual clipping), and 
+o_focus_steal=1.
+  - Synthetic SendInput/SetCursorPos injection is blocked by UIPI in the sandbox (clicks=0); run .\build\audit-r04-3b\receiver.exe D:\GogoIsland\build\rust-compositor\GogoIsland.exe --motion from an interactive desktop session to verify live OS click delivery.
