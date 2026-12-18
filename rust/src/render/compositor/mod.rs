@@ -549,6 +549,9 @@ impl Host {
         self.shown
     }
 
+    pub(crate) fn recorder(&self) -> Result<super::native::capture::Recorder> {
+        super::native::capture::Recorder::start(self.hwnd(), &self.device.d3d)
+    }
     pub fn copy_bgra_pixels(&self) -> (i32, i32, Vec<u8>) {
         let (frame, provenance) = capture::capture_overlay_bgra(
             self.hwnd(),

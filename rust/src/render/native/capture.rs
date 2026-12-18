@@ -19,16 +19,15 @@ impl Drop for Recorder {
         let _ = self.pool.Close();
     }
 }
-impl Host {
-    pub(crate) fn recorder(&self) -> Result<Recorder> {
+impl Recorder {
+    pub(crate) fn start(hwnd: HWND, d: &ID3D11Device) -> Result<Self> {
         // SAFETY: only capture this owned overlay window and its device.
         unsafe {
-            let hwnd = self.hwnd();
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let factory: IGraphicsCaptureItemInterop =
                 windows::core::factory::<GraphicsCaptureItem, _>()?;
             let item: GraphicsCaptureItem = factory.CreateForWindow(hwnd)?;
-            let d = &self.device.d3d;
+
             let dx: IDXGIDevice = d.cast()?;
             let device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dx)?.cast()?;
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
@@ -47,6 +46,11 @@ impl Host {
                 d: d.clone(),
             })
         }
+    }
+}
+impl Host {
+    pub(crate) fn recorder(&self) -> Result<Recorder> {
+        Recorder::start(self.hwnd(), &self.device.d3d)
     }
     pub(super) fn capture(&self) -> Result<(i32, i32, Vec<u8>)> {
         let recorder = self.recorder()?;

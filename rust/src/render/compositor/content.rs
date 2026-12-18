@@ -138,7 +138,142 @@ impl ScalarTrack {
     }
 }
 
+/// Only start a shared fade if it cannot restart an already visible member.
+/// Mixed transitions (for example opening lyrics while chrome remains) can
+/// still use an individual fade without interrupting the existing pulse.
+#[derive(Clone, Copy, PartialEq)]
+enum PulseState {
+    Free,
+    Occupied,
+    Started,
+}
+
+struct Reveals {
+    values: CompositionPropertySet,
+    bindings: [ExpressionAnimation; 4],
+    names: [HSTRING; 4],
+    opacity: HSTRING,
+    fade: ScalarKeyFrameAnimation,
+    easing: CubicBezierEasingFunction,
+}
+
+impl Reveals {
+    fn new(c: &Compositor, counters: &CounterBank) -> Result<Self> {
+        let values = c.CreatePropertySet()?;
+        let names = ["Immediate", "Primary", "Controls", "Chrome"].map(HSTRING::from);
+        let bind = |name: &HSTRING| -> Result<ExpressionAnimation> {
+            values.InsertScalar(name, 1.)?;
+            let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!(
+                "pulse.{}",
+                name.to_string_lossy()
+            )))?;
+            e.SetReferenceParameter(&HSTRING::from("pulse"), &values)?;
+            Ok(e)
+        };
+        let bindings = [
+            bind(&names[0])?,
+            bind(&names[1])?,
+            bind(&names[2])?,
+            bind(&names[3])?,
+        ];
+        CounterBank::add(&counters.animation_creations, 5);
+        Ok(Self {
+            values,
+            bindings,
+            names,
+            opacity: HSTRING::from("Opacity"),
+            fade: c.CreateScalarKeyFrameAnimation()?,
+            easing: c.CreateCubicBezierEasingFunction(
+                Vector2 { x: 0.22, y: 1. },
+                Vector2 { x: 0.36, y: 1. },
+            )?,
+        })
+    }
+
+    fn prepare(&self, from: f32, to: f32, span: u64, delay: u64) -> Result<()> {
+        self.fade.InsertKeyFrame(0., from)?;
+        self.fade
+            .InsertKeyFrameWithEasingFunction(1., to, &self.easing)?;
+        let mut dur = self.fade.Duration()?;
+        dur.duration = span as i64 * TICKS_PER_MS;
+        self.fade.SetDuration(dur)?;
+        dur.duration = delay as i64 * TICKS_PER_MS;
+        self.fade.SetDelayTime(dur)?;
+        self.fade
+            .SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show(
+        &self,
+        sprite: &SpriteVisual,
+        slot: &mut Option<usize>,
+        pass: &mut [PulseState; 4],
+        from: f32,
+        to: f32,
+        reveal: super::components::RevealGroup,
+        newly_visible: bool,
+        now: Instant,
+        ms: u64,
+        counters: &CounterBank,
+    ) -> Result<ScalarTrack> {
+        if ms == 0 {
+            sprite.StopAnimation(&self.opacity)?;
+            *slot = None;
+            sprite.SetOpacity(to)?;
+            return Ok(ScalarTrack::static_at(to, now));
+        }
+        use super::components::RevealGroup;
+        let index = match reveal {
+            RevealGroup::Shared => 0,
+            RevealGroup::Primary => 1,
+            RevealGroup::Controls => 2,
+            RevealGroup::Chrome => 3,
+        };
+        // The outside controls need enough room inside the moving shell clip.
+        let delay = if !newly_visible {
+            0
+        } else if ms == super::EXPAND_DURATION_MS {
+            match reveal {
+                RevealGroup::Shared => 0,
+                RevealGroup::Chrome => 84,
+                RevealGroup::Primary => 96,
+                RevealGroup::Controls => 112,
+            }
+        } else {
+            reveal.delay_ms().min(ms / 4)
+        };
+        let span = (ms - delay).min(160);
+        if newly_visible && to == 1. && pass[index] != PulseState::Occupied {
+            if pass[index] == PulseState::Free {
+                self.prepare(0., 1., span, delay)?;
+                self.values.StartAnimation(&self.names[index], &self.fade)?;
+                CounterBank::inc(&counters.animation_starts);
+                pass[index] = PulseState::Started;
+            }
+            if *slot != Some(index) {
+                sprite.StartAnimation(&self.opacity, &self.bindings[index])?;
+                CounterBank::inc(&counters.animation_starts);
+                *slot = Some(index);
+            }
+        } else {
+            *slot = None;
+            self.prepare(from, to, span, delay)?;
+            sprite.SetOpacity(to)?;
+            sprite.StartAnimation(&self.opacity, &self.fade)?;
+            CounterBank::inc(&counters.animation_starts);
+        }
+        Ok(ScalarTrack {
+            from,
+            to,
+            start: now + std::time::Duration::from_millis(delay),
+            duration_ms: span,
+        })
+    }
+}
+
 struct RetainedLayer {
+    pulse: Option<usize>,
     sprite: SpriteVisual,
     visible: bool,
     ink: Ink,
@@ -150,8 +285,7 @@ struct RetainedLayer {
 }
 
 pub(super) struct ContentScene {
-    easing: CubicBezierEasingFunction,
-    fade: ScalarKeyFrameAnimation,
+    reveals: Reveals,
     offset: Vector3KeyFrameAnimation,
     size: Vector2KeyFrameAnimation,
     layers: HashMap<ElementId, RetainedLayer>,
@@ -164,13 +298,9 @@ pub(super) struct ContentScene {
 
 impl ContentScene {
     pub(super) fn new(c: &Compositor, counters: &CounterBank) -> Result<Self> {
-        CounterBank::add(&counters.animation_creations, 3);
+        CounterBank::add(&counters.animation_creations, 2);
         Ok(Self {
-            easing: c.CreateCubicBezierEasingFunction(
-                Vector2 { x: 0.22, y: 1. },
-                Vector2 { x: 0.36, y: 1. },
-            )?,
-            fade: c.CreateScalarKeyFrameAnimation()?,
+            reveals: Reveals::new(c, counters)?,
             offset: c.CreateVector3KeyFrameAnimation()?,
             size: c.CreateVector2KeyFrameAnimation()?,
             layers: HashMap::with_capacity(48),
@@ -233,13 +363,24 @@ impl ContentScene {
         );
 
         let now = Instant::now();
-        let easing = (animate_ms > 0).then(|| self.easing.clone());
+        let easing = (animate_ms > 0).then(|| self.reveals.easing.clone());
         let span_ticks = (animate_ms.max(1) as i64) * TICKS_PER_MS;
 
         let children = container.Children()?;
         let mut active_ids = HashSet::with_capacity(items.len());
         let mut any_changed = false;
 
+        let mut pass = [PulseState::Free; 4];
+        for item in &items {
+            if let Some(index) = self
+                .layers
+                .get(&item.id)
+                .filter(|l| l.visible)
+                .and_then(|l| l.pulse)
+            {
+                pass[index] = PulseState::Occupied;
+            }
+        }
         for item in items {
             active_ids.insert(item.id);
             let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
@@ -376,40 +517,18 @@ impl ContentScene {
                     || (animate_ms == 0 && live_op != item.opacity)
                     || (existing.opacity_track.to - item.opacity).abs() > 0.01
                 {
-                    if let Some(ref ease) = easing {
-                        let fade_ms = animate_ms.clamp(1, 160);
-                        let anim = &self.fade;
-                        anim.InsertKeyFrame(0.0, start_op)?;
-                        anim.InsertKeyFrameWithEasingFunction(1.0, item.opacity, ease)?;
-                        let mut dur = anim.Duration()?;
-                        dur.duration = (fade_ms as i64) * TICKS_PER_MS;
-                        anim.SetDuration(dur)?;
-                        let delay_ms = if was_hidden {
-                            item.reveal.delay_ms().min(animate_ms / 4)
-                        } else {
-                            0
-                        };
-                        {
-                            let mut d = anim.DelayTime()?;
-                            d.duration = (delay_ms as i64) * TICKS_PER_MS;
-                            anim.SetDelayTime(d)?;
-                        }
-                        existing.sprite.SetOpacity(item.opacity)?;
-                        existing
-                            .sprite
-                            .StartAnimation(&HSTRING::from("Opacity"), anim)?;
-                        CounterBank::inc(&counters.animation_starts);
-                        existing.opacity_track = ScalarTrack {
-                            from: start_op,
-                            to: item.opacity,
-                            start: now + std::time::Duration::from_millis(delay_ms),
-                            duration_ms: fade_ms,
-                        };
-                    } else {
-                        let _ = existing.sprite.StopAnimation(&HSTRING::from("Opacity"));
-                        existing.sprite.SetOpacity(item.opacity)?;
-                        existing.opacity_track = ScalarTrack::static_at(item.opacity, now);
-                    }
+                    existing.opacity_track = self.reveals.show(
+                        &existing.sprite,
+                        &mut existing.pulse,
+                        &mut pass,
+                        start_op,
+                        item.opacity,
+                        item.reveal,
+                        was_hidden,
+                        now,
+                        animate_ms,
+                        counters,
+                    )?;
                     any_changed = true;
                 }
                 CounterBank::add(
@@ -439,33 +558,19 @@ impl ContentScene {
                 children.InsertAtTop(&sprite)?;
 
                 let anim_t0 = Instant::now();
-                let opacity_track = if let Some(ref ease) = easing {
-                    let fade_ms = animate_ms.clamp(1, 160);
-                    let delay_ms = item.reveal.delay_ms().min(animate_ms / 4);
-                    let anim = &self.fade;
-                    anim.InsertKeyFrame(0.0, 0.0)?;
-                    anim.InsertKeyFrameWithEasingFunction(1.0, item.opacity, ease)?;
-                    let mut dur = anim.Duration()?;
-                    dur.duration = (fade_ms as i64) * TICKS_PER_MS;
-                    anim.SetDuration(dur)?;
-                    {
-                        let mut d = anim.DelayTime()?;
-                        d.duration = (delay_ms as i64) * TICKS_PER_MS;
-                        anim.SetDelayTime(d)?;
-                    }
-                    sprite.SetOpacity(item.opacity)?;
-                    sprite.StartAnimation(&HSTRING::from("Opacity"), anim)?;
-                    CounterBank::inc(&counters.animation_starts);
-                    ScalarTrack {
-                        from: 0.0,
-                        to: item.opacity,
-                        start: now + std::time::Duration::from_millis(delay_ms),
-                        duration_ms: fade_ms,
-                    }
-                } else {
-                    sprite.SetOpacity(item.opacity)?;
-                    ScalarTrack::static_at(item.opacity, now)
-                };
+                let mut pulse = None;
+                let opacity_track = self.reveals.show(
+                    &sprite,
+                    &mut pulse,
+                    &mut pass,
+                    0.,
+                    item.opacity,
+                    item.reveal,
+                    true,
+                    now,
+                    animate_ms,
+                    counters,
+                )?;
                 CounterBank::add(
                     &counters.stage_anim_submit_us,
                     anim_t0.elapsed().as_micros() as u64,
@@ -474,6 +579,7 @@ impl ContentScene {
                 self.layers.insert(
                     item.id,
                     RetainedLayer {
+                        pulse,
                         sprite,
                         visible: true,
                         ink: item.ink,
@@ -491,7 +597,9 @@ impl ContentScene {
         // Hide inactive pooled layers instead of destroying them.
         for (&id, layer) in &mut self.layers {
             if !active_ids.contains(&id) && layer.visible {
-                let _ = layer.sprite.StopAnimation(&HSTRING::from("Opacity"));
+                if layer.pulse.is_none() {
+                    layer.sprite.StopAnimation(&self.reveals.opacity)?;
+                }
                 layer.sprite.SetIsVisible(false)?;
                 layer.visible = false;
                 layer.opacity_track = ScalarTrack::static_at(0.0, now);

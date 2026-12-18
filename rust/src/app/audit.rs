@@ -772,6 +772,8 @@ pub(super) fn run_motion_benchmark(
     // active monitor's refresh period while timing real geometry + snapshot +
     // backend update. No display cadence is inferred from synthetic steps.
     type BenchHook<'a> = &'a mut dyn FnMut(&mut App, u64);
+    let mut stages =
+        String::from("scenario,run,starts,creates,shell_us,content_us,anim_us,draw_us,region_us\n");
     let mut run_transition =
         |app: &mut App,
          scenario: &str,
@@ -792,6 +794,7 @@ pub(super) fn run_motion_benchmark(
             let t = *sim_now;
             app.sm = fixture(id, t);
             snap_at(app, t);
+            let baseline = app.overlay.compositor_stats();
             let start = app.geometry();
             let initial = app.sm.state();
             let ready = start.shape
@@ -1066,6 +1069,19 @@ pub(super) fn run_motion_benchmark(
                 eprintln!(
                     "{scenario} ready={ready} outcome={outcome} moved={moved} pre={pre_interrupt_submissions} post={post_interrupt_submissions} total={frames_submitted} submitted_outcome={submitted_outcome:?} expected_outcome={expected_outcome:?}"
                 );
+            }
+            if let Some((before, after)) = baseline.zip(app.overlay.compositor_stats()) {
+                let d = after.delta_since(before);
+                stages.push_str(&format!(
+                    "{scenario},{run_idx},{},{},{},{},{},{},{}\n",
+                    d.animation_starts,
+                    d.animation_creations,
+                    d.stage_shell_us,
+                    d.stage_content_sync_us,
+                    d.stage_anim_submit_us,
+                    d.stage_d2d_draw_us,
+                    d.stage_region_us
+                ));
             }
             recorder.push_transition(TransitionLatencySample {
                 valid,
@@ -1351,6 +1367,9 @@ pub(super) fn run_motion_benchmark(
         fs::write(out_dir.join("compositor_stats.json"), cs_json).map_err(|e| e.to_string())?;
     }
     fs::write(out_dir.join("renderer.txt"), app.overlay.name()).map_err(|e| e.to_string())?;
+    if app.overlay.is_compositor_driven() {
+        fs::write(out_dir.join("stages.csv"), stages).map_err(|e| e.to_string())?;
+    }
     let report = recorder.build_report(display, runs, warmup_secs);
     recorder.write_reports(&report, out_dir)?;
 
@@ -1559,45 +1578,79 @@ pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
     let t = now();
     app.sm = fixture(4, t);
     snap_at(app, t);
-    let crate::render::Backend::Native(host) = &app.overlay else {
-        return Err("Recording requires --renderer native".into());
-    };
-    let recorder = host.recorder().map_err(|e| e.to_string())?;
+    let compositor = app.overlay.is_compositor_driven();
+    let recorder = match &app.overlay {
+        crate::render::Backend::Native(host) => host.recorder(),
+        crate::render::Backend::Compositor(host) => host.recorder(),
+        _ => return Err("Recording requires native or compositor".into()),
+    }
+    .map_err(|e| e.to_string())?;
     let mut frames = vec![];
-    let mut events = [
-        (250, PointerHoverChanged(true)),
-        (750, ToggleLyricsClicked),
-        (1200, ToggleLyricsClicked),
-        (1550, PointerHoverChanged(false)),
-        (1650, TickTimers),
-        (1980, PointerHoverChanged(true)),
-        (2050, PointerHoverChanged(false)),
-        (2140, TickTimers),
-    ]
+    let mut timings = String::from("event,elapsed_us,dispatch_draw_us\n");
+    let sweep = compositor && std::env::var_os("GOGO_REVERSALS").is_some();
+    let mut events = if sweep {
+        [24, 60, 120, 180, 216]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, ms)| {
+                let at = 300 + i as u64 * 580;
+                [
+                    (at, PointerHoverChanged(true)),
+                    (at + ms, PointerHoverChanged(false)),
+                ]
+            })
+            .collect::<Vec<_>>()
+    } else {
+        vec![
+            (250, PointerHoverChanged(true)),
+            (750, ToggleLyricsClicked),
+            (1200, ToggleLyricsClicked),
+            (1550, PointerHoverChanged(false)),
+            (1650, TickTimers),
+            (1980, PointerHoverChanged(true)),
+            (2050, PointerHoverChanged(false)),
+            (2140, TickTimers),
+        ]
+    }
     .into_iter()
     .peekable();
+    let clock = std::time::Instant::now();
     let start = now();
     let mut next = 0;
     let mut bytes = 0;
-    while now() - start < 2600 {
+    while now() - start < if sweep { 3250 } else { 2600 } {
         crate::render::pump_capture();
         let elapsed = now() - start;
         while events.peek().is_some_and(|(at, _)| *at <= elapsed) {
-            app.dispatch(events.next().unwrap().1);
+            let event = events.next().unwrap().1;
+            let label = format!("{event:?}");
+            let input = clock.elapsed().as_micros();
+            if sweep && matches!(event, PointerHoverChanged(false)) {
+                // Force a target reversal at the requested fraction independently of hover grace.
+                app.sm = fixture(4, now());
+                snap_immediate(app);
+            } else {
+                app.dispatch(event);
+            }
+            let end = clock.elapsed().as_micros();
+            timings.push_str(&format!("{label},{input},{}\n", end - input));
         }
-        if elapsed >= next {
+        if !compositor && elapsed >= next {
             if !app.motion.is_settled(now()) || app.frame_clock.is_active() {
                 app.draw();
             }
             next = elapsed + 15;
         }
         if let Some((w, h, pixels)) = recorder.next().map_err(|e| e.to_string())? {
-            if frames.last().is_none_or(|(t, _, _, _)| elapsed >= t + 30) {
+            if frames
+                .last()
+                .is_none_or(|(t, _, _, _)| elapsed >= t + if compositor { 5 } else { 30 })
+            {
                 bytes += pixels.len();
                 if bytes > 128 * 1024 * 1024 {
                     return Err("Recording exceeds 128 MiB".into());
                 }
-                frames.push((elapsed, w, h, pixels));
+                frames.push((clock.elapsed().as_millis() as u64, w, h, pixels));
             }
         }
     }
@@ -1606,7 +1659,24 @@ pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
     if frames.len() < 5 {
         return Err("Insufficient window frames".into());
     }
+    fs::write(path.join("events.csv"), timings).map_err(|e| e.to_string())?;
+    let mut track = String::from("received_ms,width_px,height_px\n");
     for (ms, w, h, pixels) in frames {
+        let mut min = (w, h);
+        let mut max = (0, 0);
+        for (i, px) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            if px[3] >= 128 {
+                let x = i as i32 % w;
+                let y = i as i32 / w;
+                min = (min.0.min(x), min.1.min(y));
+                max = (max.0.max(x), max.1.max(y));
+            }
+        }
+        track.push_str(&format!(
+            "{ms},{},{}\n",
+            (max.0 - min.0 + 1).max(0),
+            (max.1 - min.1 + 1).max(0)
+        ));
         let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
         for [b, g, r, a] in pixels.as_chunks::<4>().0 {
             let inv = 255 - *a;
@@ -1619,6 +1689,7 @@ pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
         let png = crate::ui::snapshot::encode_rgb_png(w as _, h as _, &rgb);
         fs::write(path.join(format!("{ms:04}.png")), png).map_err(|e| e.to_string())?;
     }
+    fs::write(path.join("wgc.csv"), track).map_err(|e| e.to_string())?;
     Ok(())
 }
 

@@ -706,7 +706,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
         FG_SECONDARY,
         TextAlign::Left,
         false,
-        RevealGroup::Shared,
+        RevealGroup::Primary,
     );
 
     // Expanded Lyrics panel
@@ -917,7 +917,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
             } else {
                 TRACK_BG
             },
-            RevealGroup::Shared,
+            RevealGroup::Controls,
         );
         let frac = if u.duration_sec > 0 {
             (u.position_sec as f32 / u.duration_sec as f32).clamp(0.0, 1.0)
@@ -935,7 +935,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     h: track_h,
                 },
                 (u.accent.0, u.accent.1, u.accent.2, 255),
-                RevealGroup::Shared,
+                RevealGroup::Controls,
             );
         }
         if u.can_seek {
@@ -951,7 +951,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 WHITE,
                 thumb_sz * 0.5,
                 None,
-                RevealGroup::Shared,
+                RevealGroup::Controls,
             );
         }
         b.text(
@@ -968,7 +968,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
             FG_DIM,
             TextAlign::Left,
             false,
-            RevealGroup::Shared,
+            RevealGroup::Controls,
         );
         b.text(
             ElementId::TimeDuration,
@@ -984,7 +984,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
             FG_DIM,
             TextAlign::Right,
             false,
-            RevealGroup::Shared,
+            RevealGroup::Controls,
         );
     }
 
@@ -1046,7 +1046,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     border_width: 1.5,
                 },
                 op,
-                RevealGroup::Shared,
+                RevealGroup::Controls,
             );
         }
         b.push(
@@ -1054,7 +1054,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
             centered(rect, if idx == 2 { 28. * f } else { 22. * f }),
             Ink::Glyph(glyph, fg),
             op,
-            RevealGroup::Shared,
+            RevealGroup::Controls,
         );
     }
 }
