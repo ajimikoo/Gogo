@@ -1,7 +1,7 @@
-//! Full-parity widget scene builders for Sprint R04.2 (`--renderer compositor`).
+//! Full-parity widget scene builders for the Windows Composition renderer.
 //!
-//! Zero fallback views: every Slint & Native mode is ported cleanly using
-//! `SceneBuilder` primitives and exact `UiLayout` single-source-of-truth geometry:
+//! Every mode is implemented cleanly using `SceneBuilder` primitives and exact
+//! `UiLayout` single-source-of-truth geometry:
 //! - Idle Notch & Idle Capsule (Laguna mascot eyes / compact clock + battery)
 //! - Compact Music & Compact Lyrics (artwork, title/lyric, solid equalizer bars)
 //! - Expanded Header (mode pill, mascot eyes, clock, pin, settings)

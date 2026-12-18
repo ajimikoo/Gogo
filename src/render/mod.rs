@@ -1,350 +1,138 @@
-mod compositor;
-mod native;
-pub use crate::ui::overlay::RenderedOutcome;
-use crate::ui::{
-    overlay::{OverlayHost, RenderStepTiming},
-    UiState,
-};
+//! Native Windows.UI.Composition renderer backend and overlay window host.
+
+pub mod compositor;
+
+pub(crate) use compositor::capture::pump_capture;
 pub use compositor::{
-    query_dwm_timing_info, run_memory_checkpoint_profile, CaptureProvenance,
-    CompositorResourceCounts, CompositorStats,
+    query_dwm_timing_info, run_memory_checkpoint_profile, CompositorStats, Host as Backend,
 };
-pub(crate) use native::capture::pump_capture;
-use windows::Win32::Foundation::HWND;
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum Selection {
-    Slint,
-    Native,
-    Compositor,
-    Auto,
-}
+use std::sync::OnceLock;
+use windows::core::w;
+use windows::Win32::{
+    Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, WPARAM},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, LoadCursorW, RegisterClassExW, IDC_ARROW, MA_NOACTIVATE,
+        WM_ERASEBKGND, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    },
+};
 
-pub fn comparison_file() -> Option<std::path::PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .map(|p| p.with_file_name("renderer.txt"))
-        .filter(|p| p.is_file())
-}
+const OVERLAY_CLASS: windows::core::PCWSTR = w!("GogoIslandOverlay");
+const OVERLAY_TITLE: windows::core::PCWSTR = w!("GogoIsland Overlay");
 
-impl Selection {
-    pub fn parse(args: &[std::ffi::OsString]) -> Result<Self, String> {
-        let config;
-        let name = match args.iter().position(|a| a == "--renderer") {
-            Some(i) => args.get(i + 1).and_then(|v| v.to_str()),
-            None => {
-                config = comparison_file()
-                    .map(std::fs::read_to_string)
-                    .transpose()
-                    .map_err(|e| e.to_string())?;
-                Some(config.as_deref().unwrap_or("slint").trim())
+static CLASS_REGISTRATION: OnceLock<Result<(), String>> = OnceLock::new();
+
+fn register_overlay_class() -> Result<(), String> {
+    CLASS_REGISTRATION
+        .get_or_init(|| {
+            // SAFETY: constant class metadata and valid process module handle; registered once.
+            unsafe {
+                let hmodule: HMODULE = GetModuleHandleW(None)
+                    .map_err(|err| format!("GetModuleHandleW failed: {err}"))?;
+                let hinstance = HINSTANCE(hmodule.0);
+                let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+                let wc = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    style: Default::default(),
+                    lpfnWndProc: Some(overlay_wndproc),
+                    cbClsExtra: 0,
+                    cbWndExtra: 0,
+                    hInstance: hinstance,
+                    hIcon: Default::default(),
+                    hCursor: cursor,
+                    hbrBackground: Default::default(),
+                    lpszMenuName: windows::core::PCWSTR::null(),
+                    lpszClassName: OVERLAY_CLASS,
+                    hIconSm: Default::default(),
+                };
+                let atom = RegisterClassExW(&wc);
+                if atom == 0 {
+                    let err = windows::core::Error::from_thread();
+                    // ERROR_CLASS_ALREADY_EXISTS = 1410
+                    if err.code().0 != 0 && (err.code().0 & 0xFFFF) != 1410 {
+                        return Err(format!("RegisterClassExW(GogoIslandOverlay) failed: {err}"));
+                    }
+                }
+                Ok(())
             }
-        };
-        match name {
-            Some("slint") => Ok(Self::Slint),
-            Some("native") => Ok(Self::Native),
-            Some("compositor") => Ok(Self::Compositor),
-            Some("auto") => Ok(Self::Auto),
-            _ => Err("Expected --renderer slint, native, compositor or auto".into()),
-        }
-    }
+        })
+        .clone()
+}
 
-    fn choose<T>(
-        self,
-        native: impl FnOnce() -> Result<T, String>,
-        compositor: impl FnOnce() -> Result<T, String>,
-        software: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
-        match self {
-            Self::Slint => software(),
-            Self::Native => native(),
-            Self::Compositor => compositor(),
-            Self::Auto => native().or_else(|e| {
-                eprintln!("Native renderer unavailable: {e}");
-                software()
-            }),
-        }
+unsafe extern "system" fn overlay_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_ERASEBKGND => LRESULT(1),
+        _ => crate::app::message(hwnd, msg, wparam, lparam)
+            .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
     }
 }
 
-pub enum Backend {
-    Software(Box<OverlayHost>),
-    Native(Box<native::Host>),
-    Compositor(Box<compositor::Host>),
-}
-
-impl Backend {
-    pub fn new(selection: Selection) -> Result<Self, String> {
-        selection.choose(
-            || {
-                native::Host::new()
-                    .map(|h| Self::Native(Box::new(h)))
-                    .map_err(|e| format!("Native initialization: {e}"))
-            },
-            || {
-                compositor::Host::new()
-                    .map(|h| Self::Compositor(Box::new(h)))
-                    .map_err(|e| format!("Compositor initialization: {e}"))
-            },
-            || OverlayHost::new().map(|h| Self::Software(Box::new(h))),
+/// Creates the borderless, non-activating, topmost Win32 overlay window configured
+/// for `Windows.UI.Composition` (`WS_EX_NOREDIRECTIONBITMAP`).
+pub(crate) fn create_overlay_window() -> Result<HWND, String> {
+    register_overlay_class()?;
+    // SAFETY: registered class and module handle remain valid for the process lifetime.
+    let hmodule: HMODULE = unsafe { GetModuleHandleW(None) }
+        .map_err(|err| format!("GetModuleHandleW failed: {err}"))?;
+    let hinstance = HINSTANCE(hmodule.0);
+    let ex_style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+    let hwnd = unsafe {
+        CreateWindowExW(
+            ex_style,
+            OVERLAY_CLASS,
+            OVERLAY_TITLE,
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(hinstance),
+            None,
         )
     }
-
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Software(_) => "slint",
-            Self::Native(_) => "native",
-            Self::Compositor(_) => "compositor",
-        }
-    }
-
-    pub fn is_compositor_driven(&self) -> bool {
-        matches!(self, Self::Compositor(_))
-    }
-
-    pub fn compositor_stats(&self) -> Option<CompositorStats> {
-        match self {
-            Self::Compositor(b) => Some(b.stats()),
-            _ => None,
-        }
-    }
-
-    pub fn reset_compositor_stats(&self) {
-        if let Self::Compositor(b) = self {
-            b.reset_stats();
-        }
-    }
-
-    pub fn compositor_is_animating(&self) -> bool {
-        match self {
-            Self::Compositor(b) => b.is_animating(),
-            _ => false,
-        }
-    }
-
-    pub fn compositor_live_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
-        match self {
-            Self::Compositor(b) => b.live_shell_bounds_dip(),
-            _ => None,
-        }
-    }
-
-    pub fn compositor_submitted_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
-        match self {
-            Self::Compositor(b) => b.submitted_shell_bounds_dip(),
-            _ => None,
-        }
-    }
-
-    pub fn compositor_pending_settle_delay_ms(&self) -> Option<u64> {
-        match self {
-            Self::Compositor(b) => b.pending_region_settle_delay_ms(),
-            _ => None,
-        }
-    }
-
-    pub fn compositor_settle_region(&mut self) -> bool {
-        match self {
-            Self::Compositor(b) => b.settle_region(),
-            _ => false,
-        }
-    }
-
-    pub fn compositor_capture_provenance(&self) -> Option<CaptureProvenance> {
-        match self {
-            Self::Compositor(b) => Some(b.capture_provenance()),
-            _ => None,
-        }
-    }
-
-    pub fn compositor_resource_counts(&self) -> Option<CompositorResourceCounts> {
-        match self {
-            Self::Compositor(b) => Some(b.resource_counts()),
-            _ => None,
-        }
-    }
-
-    pub fn compositor_inject_update_failure(&mut self) -> Result<(), String> {
-        match self {
-            Self::Compositor(b) => b.inject_update_failure(),
-            _ => Ok(()),
-        }
-    }
-
-    pub fn retarget(
-        &mut self,
-        motion: &crate::core::motion::ShellMotionModel,
-        t: u64,
-        canvas: f32,
-    ) {
-        if let Self::Native(host) = self {
-            if let Err(e) = host.animate(motion, t, canvas) {
-                eprintln!("Native shell keyframes unavailable: {e}");
-                host.finish_motion();
-            }
-        }
-    }
-
-    pub fn settle(&mut self) {
-        if let Self::Native(host) = self {
-            host.finish_motion();
-        }
-    }
-
-    pub fn render_now(&mut self) -> bool {
-        self.render_now_timed().presented
-    }
-
-    pub fn hwnd(&self) -> HWND {
-        match self {
-            Self::Software(b) => b.hwnd(),
-            Self::Native(b) => b.hwnd(),
-            Self::Compositor(b) => b.hwnd(),
-        }
-    }
-
-    pub fn set_canvas(&mut self, w: f32, h: f32, dpi: f32) -> Result<(), String> {
-        match self {
-            Self::Software(b) => b.set_canvas(w, h, dpi),
-            Self::Native(b) => b.set_canvas(w, h, dpi),
-            Self::Compositor(b) => b.set_canvas(w, h, dpi),
-        }
-    }
-
-    pub fn set_position_px(&mut self, x: i32, y: i32) {
-        match self {
-            Self::Software(b) => b.set_position_px(x, y),
-            Self::Native(b) => b.set_position_px(x, y),
-            Self::Compositor(b) => b.set_position_px(x, y),
-        }
-    }
-
-    pub fn can_fast_morph(&self) -> bool {
-        match self {
-            Self::Software(b) => b.can_fast_morph(),
-            Self::Native(b) => b.can_fast_morph(),
-            Self::Compositor(b) => b.can_fast_morph(),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn apply_morph_geometry(
-        &mut self,
-        v: bool,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        r: f32,
-        s: f32,
-        g: f32,
-    ) {
-        match self {
-            Self::Software(b) => {
-                b.apply_morph_geometry(v, x, y, w, h, r, s, g);
-            }
-            Self::Native(b) => b.apply_morph_geometry(v, x, y, w, h, r, s, g),
-            Self::Compositor(b) => b.apply_morph_geometry(v, x, y, w, h, r, s, g),
-        }
-    }
-
-    pub fn apply(&mut self, ui: &UiState) {
-        match self {
-            Self::Software(b) => b.apply(ui),
-            Self::Native(b) => b.apply(ui),
-            Self::Compositor(b) => b.apply(ui),
-        }
-    }
-
-    pub fn render_now_timed(&mut self) -> RenderStepTiming {
-        match self {
-            Self::Software(b) => b.render_now_timed(),
-            Self::Native(b) => b.render_now_timed(),
-            Self::Compositor(b) => b.render_now_timed(),
-        }
-    }
-
-    pub fn show_overlay(&mut self) {
-        match self {
-            Self::Software(b) => b.show_overlay(),
-            Self::Native(b) => b.show_overlay(),
-            Self::Compositor(b) => b.show_overlay(),
-        }
-    }
-
-    pub fn hide_overlay(&mut self) {
-        match self {
-            Self::Software(b) => b.hide_overlay(),
-            Self::Native(b) => b.hide_overlay(),
-            Self::Compositor(b) => b.hide_overlay(),
-        }
-    }
-
-    pub fn set_click_through_all(&mut self, enabled: bool) {
-        match self {
-            Self::Software(b) => b.set_click_through_all(enabled),
-            Self::Native(b) => b.set_click_through_all(enabled),
-            Self::Compositor(b) => b.set_click_through_all(enabled),
-        }
-    }
-
-    pub fn is_shown(&self) -> bool {
-        match self {
-            Self::Software(b) => b.is_shown(),
-            Self::Native(b) => b.is_shown(),
-            Self::Compositor(b) => b.is_shown(),
-        }
-    }
-
-    pub fn copy_bgra_pixels(&self) -> (i32, i32, Vec<u8>) {
-        match self {
-            Self::Software(b) => b.copy_bgra_pixels(),
-            Self::Native(b) => b.copy_bgra_pixels(),
-            Self::Compositor(b) => b.copy_bgra_pixels(),
-        }
-    }
-
-    pub fn last_rendered_outcome(&self) -> Option<RenderedOutcome> {
-        match self {
-            Self::Software(b) => b.last_rendered_outcome(),
-            Self::Native(b) => b.last_rendered_outcome(),
-            Self::Compositor(b) => b.last_rendered_outcome(),
-        }
-    }
-
-    pub fn next_recovery_delay_ms(&self) -> Option<u64> {
-        match self {
-            Self::Software(_) => None,
-            Self::Native(b) => b.next_recovery_delay_ms(),
-            Self::Compositor(b) => b.next_recovery_delay_ms(),
-        }
-    }
-
-    pub fn flush_profile(&self) {
-        if let Self::Native(b) = self {
-            b.flush_profile();
-        }
-    }
+    .map_err(|err| format!("CreateWindowExW(GogoIslandOverlay) failed: {err}"))?;
+    Ok(hwnd)
 }
 
-#[test]
-fn explicit_native_and_compositor_never_fall_back() {
-    assert_eq!(
-        Selection::parse(&["--renderer".into(), "native".into()]),
-        Ok(Selection::Native)
-    );
-    assert_eq!(
-        Selection::parse(&["--renderer".into(), "compositor".into()]),
-        Ok(Selection::Compositor)
-    );
-    assert!(Selection::Native
-        .choose(|| Err("device".into()), || Ok(2), || Ok(1))
-        .is_err());
-    assert!(Selection::Compositor
-        .choose(|| Ok(2), || Err("compositor".into()), || Ok(1))
-        .is_err());
-    assert_eq!(
-        Selection::Auto.choose(|| Err("device".into()), || Ok(2), || Ok(1)),
-        Ok(1)
-    );
+/// QPC-measured render and presentation durations for a frame submission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderStepTiming {
+    pub rendered: bool,
+    pub presented: bool,
+    pub raster_us: u64,
+    pub present_us: u64,
+}
+
+/// Deterministic 64-bit FNV-1a hash for renderer outcome identity verification.
+pub fn outcome_hash_str(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Independent renderer-reported visual outcome of the last presented frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderedOutcome {
+    pub body_dip: (f32, f32, f32, f32),
+    pub visual_state: i32,
+    pub active_tab: i32,
+    pub lyrics_open: bool,
+    pub mode_grid_open: bool,
+    pub position_sec: u32,
+    pub cover_hash: u64,
+    pub title_hash: u64,
+    pub layer_count: usize,
 }

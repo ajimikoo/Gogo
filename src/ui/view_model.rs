@@ -1,8 +1,8 @@
-//! Flat view model passed from the app controller to the Slint UI layer.
+//! Flat view model passed from the app controller to the retained compositor UI layer.
 //!
 //! The UI layer is purely presentational: the controller owns the state machine,
 //! spring motion and hit testing, then fills a `UiState` snapshot on every frame
-//! that may need a redraw. Nothing in this module touches Win32 or Slint.
+//! that may need a redraw. Nothing in this module touches Win32 directly.
 
 use crate::core::i18n::UiStrings;
 use std::sync::Arc;
@@ -176,7 +176,7 @@ impl UiLayout {
     }
 }
 
-/// Mode Grid item projected to Slint `GridModeItem`.
+/// Mode Grid item projected to the compositor scene.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GridModeView {
     pub kind: i32,

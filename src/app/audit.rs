@@ -41,8 +41,7 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
         t0,
     );
 
-    let visible =
-        app.overlay.is_compositor_driven() && std::env::var_os("GOGO_VISIBLE_SNAPSHOTS").is_some();
+    let visible = std::env::var_os("GOGO_VISIBLE_SNAPSHOTS").is_some();
     let capture = |app: &mut App, name: &str| -> Result<(), String> {
         snap_immediate(app);
         if visible {
@@ -605,7 +604,7 @@ fn motion_validation_rejects_missing_post_interrupt_submission_and_stale_outcome
         mode_grid_open: false,
         position_sec: 73,
         cover_hash: 0x1000_0001,
-        title_hash: crate::ui::overlay::outcome_hash_str("Demo Track"),
+        title_hash: crate::render::outcome_hash_str("Demo Track"),
         layer_count: 12,
     };
     let base = TransitionCheck {
@@ -911,30 +910,12 @@ pub(super) fn run_motion_benchmark(
                     first_geom_us = input_t.elapsed().as_micros() as u64;
                 }
 
-                let compositor_driven = app.overlay.is_compositor_driven();
-                let used_fast_morph =
-                    !compositor_driven && !content_dirty && app.overlay.can_fast_morph();
-                let (snapshot_us, apply_us, r) = if compositor_driven && !content_dirty {
-                    (0u64, 0u64, crate::ui::overlay::RenderStepTiming::default())
-                } else if used_fast_morph {
-                    let apply_t0 = Instant::now();
-                    app.overlay.apply_morph_geometry(
-                        live.visible,
-                        live.local_body.x,
-                        live.local_body.y,
-                        live.local_body.width,
-                        live.local_body.height,
-                        live.metrics.corner_radius,
-                        live.metrics.shoulder,
-                        live.metrics.top_gap,
-                    );
-                    let a_us = apply_t0.elapsed().as_micros() as u64;
-                    (0u64, a_us, app.overlay.render_now_timed())
+                let used_fast_morph = false;
+                let (snapshot_us, apply_us, r) = if !content_dirty {
+                    (0u64, 0u64, crate::render::RenderStepTiming::default())
                 } else {
                     let snap_t0 = Instant::now();
-                    let target_live = if compositor_driven { &g } else { live };
-                    let ui =
-                        widgets::snapshot_with_target(app.sm.state(), &g, target_live, *sim_now);
+                    let ui = widgets::snapshot_with_target(app.sm.state(), &g, &g, *sim_now);
                     let snap_us = snap_t0.elapsed().as_micros() as u64;
                     let apply_t0 = Instant::now();
                     app.overlay.apply(&ui);
@@ -943,8 +924,7 @@ pub(super) fn run_motion_benchmark(
                     (snap_us, a_us, app.overlay.render_now_timed())
                 };
                 if r.presented {
-                    intermediate_submit |=
-                        compositor_driven || (moving && live.local_body != start.local_body);
+                    intermediate_submit = true;
                     first_submit_us.get_or_insert_with(|| input_t.elapsed().as_micros() as u64);
                     frames_submitted += 1;
                     if interrupted {
@@ -1042,7 +1022,7 @@ pub(super) fn run_motion_benchmark(
                     .filter(|c| c.is_valid())
                     .map(|c| c.hash)
                     .unwrap_or(0),
-                title_hash: crate::ui::overlay::outcome_hash_str(&final_ui.title),
+                title_hash: crate::render::outcome_hash_str(&final_ui.title),
                 layer_count: 1,
             };
             let submitted_outcome = app.overlay.last_rendered_outcome();
@@ -1330,7 +1310,6 @@ pub(super) fn run_motion_benchmark(
         );
     }
 
-    app.overlay.flush_profile();
     if let Some(cs) = app.overlay.compositor_stats() {
         let cs_json = format!(
             "{{\n  \"app_render_calls\": {},\n  \"d2d_begin_draw_calls\": {},\n  \"d2d_end_draw_calls\": {},\n  \"shell_raster_ops\": {},\n  \"surface_creations\": {},\n  \"surface_reuses\": {},\n  \"surface_uploads\": {},\n  \"geometry_recreations\": {},\n  \"set_window_rgn_calls\": {},\n  \"set_window_pos_calls\": {},\n  \"animation_creations\": {},\n  \"animation_starts\": {},\n  \"property_updates\": {},\n  \"layer_sync_calls\": {},\n  \"rebuilds\": {},\n  \"brush_cache_hits\": {},\n  \"brush_cache_creations\": {},\n  \"surface_cache_hits\": {},\n  \"surface_cache_misses\": {},\n  \"layer_pool_reuses\": {},\n  \"layer_creations\": {},\n  \"deferred_region_shrinks\": {},\n  \"region_clip_prevented\": {},\n  \"reversal_retargets\": {},\n  \"stage_scene_build_us\": {},\n  \"stage_shell_us\": {},\n  \"stage_region_us\": {},\n  \"stage_content_sync_us\": {},\n  \"stage_d2d_draw_us\": {},\n  \"stage_anim_submit_us\": {}\n}}\n",
@@ -1366,10 +1345,7 @@ pub(super) fn run_motion_benchmark(
         );
         fs::write(out_dir.join("compositor_stats.json"), cs_json).map_err(|e| e.to_string())?;
     }
-    fs::write(out_dir.join("renderer.txt"), app.overlay.name()).map_err(|e| e.to_string())?;
-    if app.overlay.is_compositor_driven() {
-        fs::write(out_dir.join("stages.csv"), stages).map_err(|e| e.to_string())?;
-    }
+    fs::write(out_dir.join("stages.csv"), stages).map_err(|e| e.to_string())?;
     let report = recorder.build_report(display, runs, warmup_secs);
     recorder.write_reports(&report, out_dir)?;
 
@@ -1578,16 +1554,10 @@ pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
     let t = now();
     app.sm = fixture(4, t);
     snap_at(app, t);
-    let compositor = app.overlay.is_compositor_driven();
-    let recorder = match &app.overlay {
-        crate::render::Backend::Native(host) => host.recorder(),
-        crate::render::Backend::Compositor(host) => host.recorder(),
-        _ => return Err("Recording requires native or compositor".into()),
-    }
-    .map_err(|e| e.to_string())?;
+    let recorder = app.overlay.recorder().map_err(|e| e.to_string())?;
     let mut frames = vec![];
     let mut timings = String::from("event,elapsed_us,dispatch_draw_us\n");
-    let sweep = compositor && std::env::var_os("GOGO_REVERSALS").is_some();
+    let sweep = std::env::var_os("GOGO_REVERSALS").is_some();
     let mut events = if sweep {
         [24, 60, 120, 180, 216]
             .into_iter()
@@ -1616,7 +1586,6 @@ pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
     .peekable();
     let clock = std::time::Instant::now();
     let start = now();
-    let mut next = 0;
     let mut bytes = 0;
     while now() - start < if sweep { 3250 } else { 2600 } {
         crate::render::pump_capture();
@@ -1635,17 +1604,8 @@ pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
             let end = clock.elapsed().as_micros();
             timings.push_str(&format!("{label},{input},{}\n", end - input));
         }
-        if !compositor && elapsed >= next {
-            if !app.motion.is_settled(now()) || app.frame_clock.is_active() {
-                app.draw();
-            }
-            next = elapsed + 15;
-        }
         if let Some((w, h, pixels)) = recorder.next().map_err(|e| e.to_string())? {
-            if frames
-                .last()
-                .is_none_or(|(t, _, _, _)| elapsed >= t + if compositor { 5 } else { 30 })
-            {
+            if frames.last().is_none_or(|(t, _, _, _)| elapsed >= t + 5) {
                 bytes += pixels.len();
                 if bytes > 128 * 1024 * 1024 {
                     return Err("Recording exceeds 128 MiB".into());
@@ -1701,10 +1661,6 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
         DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
         PM_REMOVE, QS_ALLINPUT,
     };
-
-    if !app.overlay.is_compositor_driven() {
-        return Err("--compositor-proof requires --renderer compositor".into());
-    }
 
     let pump = |ms: u64| {
         let end = now().saturating_add(ms);
@@ -2035,9 +1991,6 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
 pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(), String> {
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 
-    if !app.overlay.is_compositor_driven() {
-        return Err("--compositor-stress requires --renderer compositor".into());
-    }
     if let Some(parent) = out_csv.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
     }

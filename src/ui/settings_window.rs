@@ -1,47 +1,73 @@
-//! Native settings window (Slint software renderer in a standard Win32 window).
+//! Native Win32 dark-mode settings window for GogoIsland (zero external UI runtime).
 //!
-//! The window is a regular `WS_OVERLAPPEDWINDOW` taskbar window titled
-//! "GogoIsland Settings" hosting a 460x560 logical Slint surface. Slint paints
-//! into a 32-bpp DIB on `WM_PAINT` and the host forwards mouse input as Slint
-//! pointer events. All settings state lives in Rust; user interactions are
-//! reported through the `on_action` callback as [`SettingsAction`].
+//! Uses standard Win32 controls (`WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX`)
+//! with `DWMWA_USE_IMMERSIVE_DARK_MODE`, Laguna-themed dark surfaces, and owner-drawn
+//! Notch / Capsule shape selector cards. All settings state lives in Rust; user
+//! interactions are emitted through `on_action` as [`SettingsAction`].
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
-use slint::platform::{PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, LogicalSize};
-use windows::core::w;
-use windows::Win32::Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
-    InvalidateRect, SelectObject, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT, RGBQUAD, SRCCOPY,
+    CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, GetStockObject,
+    InvalidateRect, Rectangle, RoundRect, SelectObject, SetBkColor, SetBkMode, SetDCBrushColor,
+    SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DC_BRUSH, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HBRUSH,
+    HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, ODS_SELECTED, WC_BUTTONW, WC_COMBOBOXW, WC_STATICW,
+};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, LoadCursorW,
-    RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW,
-    GWLP_USERDATA, IDC_ARROW, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNORMAL,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SIZE,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
+    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW,
+    ShowWindow, SystemParametersInfoW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX,
+    BS_OWNERDRAW, BS_PUSHBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
+    CB_RESETCONTENT, CB_SETCURSEL, GWLP_USERDATA, HMENU, IDC_ARROW, SPI_GETWORKAREA, SW_HIDE,
+    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_KEYDOWN, WM_NCCREATE,
+    WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
-use crate::ui::settings_ui;
-use crate::ui::slint_platform;
+const SETTINGS_CLASS: PCWSTR = w!("GogoIslandSettings");
+const SETTINGS_TITLE: PCWSTR = w!("GogoIsland Settings");
+const LOGICAL_WIDTH: f32 = 436.0;
+const LOGICAL_HEIGHT: f32 = 572.0;
 
-const SETTINGS_CLASS: windows::core::PCWSTR = w!("GogoIslandSettings");
-const SETTINGS_TITLE: windows::core::PCWSTR = w!("GogoIsland Settings");
-const LOGICAL_WIDTH: f32 = 460.0;
-const LOGICAL_HEIGHT: f32 = 560.0;
-const WM_MOUSELEAVE: u32 = 0x02A3;
+const BST_UNCHECKED: usize = 0;
+const BST_CHECKED: usize = 1;
+
+const ID_CARD_NOTCH: i32 = 3001;
+const ID_CARD_CAPSULE: i32 = 3002;
+const ID_CMB_SCALE: i32 = 3003;
+const ID_CMB_LANG: i32 = 3004;
+const ID_CHK_HIDE_IDLE: i32 = 3005;
+const ID_CHK_REDUCED: i32 = 3006;
+const ID_CHK_MASCOT: i32 = 3007;
+const ID_CHK_BATTERY: i32 = 3008;
+const ID_CHK_HOTKEY: i32 = 3009;
+const ID_CHK_LYRICS: i32 = 3010;
+const ID_CHK_LYRICS_ONLINE: i32 = 3011;
+const ID_BTN_RESET: i32 = 3012;
+const ID_BTN_CLOSE: i32 = 3013;
+
+const COLOR_BG: COLORREF = COLORREF(0x001F_1511); // #11151F
+const COLOR_CARD_BG: COLORREF = COLORREF(0x0031_221A); // #1A2231
+const COLOR_CARD_BORDER: COLORREF = COLORREF(0x0060_4B3D); // #3D4B60
+const COLOR_ACCENT_LAGUNA: COLORREF = COLORREF(0x00EC_CE05); // #05CEEC
+const COLOR_TEXT_PRIMARY: COLORREF = COLORREF(0x00F7_F5F5); // #F5F5F7
+const COLOR_TEXT_MUTED: COLORREF = COLORREF(0x00D6_C1B3); // #B3C1D6
+const COLOR_PREVIEW_SCREEN: COLORREF = COLORREF(0x0068_4834); // #344868
 
 thread_local! {
     static PENDING_HOST: Cell<isize> = const { Cell::new(0) };
@@ -123,9 +149,9 @@ impl SettingsLabels {
             row_reduced_motion: "Kurangi animasi".into(),
             row_show_mascot: "Tampilkan maskot Gogo".into(),
             row_show_battery: "Tampilkan baterai".into(),
-            row_hotkey: "Pintasan papan ketik".into(),
+            row_hotkey: "Pintasan papan ketik (Alt+Shift+I)".into(),
             row_lyrics_enabled: "Tampilkan lirik".into(),
-            row_lyrics_online: "Cari lirik daring".into(),
+            row_lyrics_online: "Cari lirik daring (lrclib.net)".into(),
             privacy_hint: "Lirik daring diambil dari lrclib.net hanya saat Anda mengaktifkannya."
                 .into(),
             reset_text: "Atur ulang bawaan".into(),
@@ -154,9 +180,9 @@ impl SettingsLabels {
             row_reduced_motion: "Reduce motion".into(),
             row_show_mascot: "Show Gogo mascot".into(),
             row_show_battery: "Show battery".into(),
-            row_hotkey: "Keyboard shortcut".into(),
+            row_hotkey: "Keyboard shortcut (Alt+Shift+I)".into(),
             row_lyrics_enabled: "Show lyrics".into(),
-            row_lyrics_online: "Look up lyrics online".into(),
+            row_lyrics_online: "Look up lyrics online (lrclib.net)".into(),
             privacy_hint: "Online lyrics are fetched from lrclib.net only while you keep this on."
                 .into(),
             reset_text: "Reset to defaults".into(),
@@ -216,250 +242,54 @@ impl Default for SettingsState {
     }
 }
 
-struct PaintSurface {
-    mem_dc: HDC,
-    bitmap: HBITMAP,
-    old_bitmap: HGDIOBJ,
-    bits: *mut u32,
-    width: i32,
-    height: i32,
-}
-
-impl PaintSurface {
-    fn empty() -> Self {
-        Self {
-            mem_dc: HDC::default(),
-            bitmap: HBITMAP::default(),
-            old_bitmap: HGDIOBJ::default(),
-            bits: std::ptr::null_mut(),
-            width: 0,
-            height: 0,
-        }
-    }
-
-    fn is_valid(&self) -> bool {
-        !self.mem_dc.0.is_null()
-            && !self.bitmap.0.is_null()
-            && !self.bits.is_null()
-            && self.width > 0
-            && self.height > 0
-    }
-
-    unsafe fn release(&mut self) {
-        if !self.mem_dc.0.is_null() {
-            if !self.old_bitmap.0.is_null() {
-                SelectObject(self.mem_dc, self.old_bitmap);
-                self.old_bitmap = HGDIOBJ::default();
-            }
-            if !self.bitmap.0.is_null() {
-                let _ = DeleteObject(self.bitmap.into());
-                self.bitmap = HBITMAP::default();
-            }
-            let _ = DeleteDC(self.mem_dc);
-            self.mem_dc = HDC::default();
-        }
-        self.bits = std::ptr::null_mut();
-        self.width = 0;
-        self.height = 0;
-    }
-
-    unsafe fn ensure(&mut self, width: i32, height: i32) -> Result<bool, String> {
-        if width <= 0 || height <= 0 {
-            return Err("settings surface size must be positive".to_string());
-        }
-        if self.is_valid() && self.width == width && self.height == height {
-            return Ok(false);
-        }
-        self.release();
-        let mem_dc = CreateCompatibleDC(None);
-        if mem_dc.0.is_null() {
-            return Err("CreateCompatibleDC failed for settings window".to_string());
-        }
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height, // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            },
-            bmiColors: [RGBQUAD::default()],
-        };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let bitmap = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-        {
-            Ok(bitmap) => bitmap,
-            Err(err) => {
-                let _ = DeleteDC(mem_dc);
-                return Err(format!(
-                    "CreateDIBSection failed for settings window: {err}"
-                ));
-            }
-        };
-        if bits.is_null() {
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(mem_dc);
-            return Err("CreateDIBSection returned null bits for settings window".to_string());
-        }
-        let old_bitmap = SelectObject(mem_dc, bitmap.into());
-        self.mem_dc = mem_dc;
-        self.bitmap = bitmap;
-        self.old_bitmap = old_bitmap;
-        self.bits = bits as *mut u32;
-        self.width = width;
-        self.height = height;
-        Ok(true)
-    }
+#[derive(Default)]
+struct Controls {
+    card_notch: HWND,
+    card_capsule: HWND,
+    lbl_scale: HWND,
+    cmb_scale: HWND,
+    lbl_lang: HWND,
+    cmb_lang: HWND,
+    chk_hide_idle: HWND,
+    chk_reduced: HWND,
+    chk_mascot: HWND,
+    chk_battery: HWND,
+    chk_hotkey: HWND,
+    chk_lyrics: HWND,
+    chk_lyrics_online: HWND,
+    lbl_privacy: HWND,
+    btn_reset: HWND,
+    btn_close: HWND,
 }
 
 struct SettingsHostInner {
     hwnd: HWND,
-    component: settings_ui::SettingsWindow,
-    window: Rc<MinimalSoftwareWindow>,
+    controls: Controls,
+    state: SettingsState,
     dpi_scale: f32,
-    surface: PaintSurface,
-    render_buffer: Vec<PremultipliedRgbaColor>,
+    bg_brush: HBRUSH,
+    font_regular: HFONT,
+    font_bold: HFONT,
+    font_small: HFONT,
     on_action: Rc<dyn Fn(SettingsAction)>,
     shown: bool,
-    mouse_inside: bool,
-    last_pointer: LogicalPosition,
+    syncing: bool,
 }
 
 impl SettingsHostInner {
+    fn px(&self, dip: f32) -> i32 {
+        (dip * self.dpi_scale).round() as i32
+    }
+
     fn emit(&self, action: SettingsAction) {
-        (self.on_action)(action);
-    }
-
-    fn invalidate(&self) {
-        if !self.hwnd.0.is_null() {
-            unsafe {
-                let _ = InvalidateRect(Some(self.hwnd), None, false);
-            }
+        if !self.syncing {
+            (self.on_action)(action);
         }
-    }
-
-    fn dispatch(&self, event: WindowEvent) {
-        // `dispatch_event_with_result` never panics across the FFI boundary.
-        let _ = self.component.window().dispatch_event_with_result(event);
-    }
-
-    fn to_logical(&self, lparam: LPARAM) -> LogicalPosition {
-        let x = (lparam.0 & 0xFFFF) as u16 as i16 as f32;
-        let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32;
-        let sf = if self.dpi_scale > 0.05 {
-            self.dpi_scale
-        } else {
-            1.0
-        };
-        LogicalPosition::new(x / sf, y / sf)
-    }
-
-    fn sync_window_size(&mut self, width: i32, height: i32) {
-        let sf = if self.dpi_scale > 0.05 {
-            self.dpi_scale
-        } else {
-            1.0
-        };
-        let logical = LogicalSize::new(width as f32 / sf, height as f32 / sf);
-        self.component.window().set_size(logical);
-        self.window.request_redraw();
-    }
-
-    fn sync_surface(&mut self) -> Option<(i32, i32)> {
-        let mut rc = RECT::default();
-        if unsafe { GetClientRect(self.hwnd, &mut rc) }.is_err() {
-            return None;
-        }
-        let w = (rc.right - rc.left).max(1);
-        let h = (rc.bottom - rc.top).max(1);
-        match unsafe { self.surface.ensure(w, h) } {
-            Ok(recreated) => {
-                let needed = (w as usize).saturating_mul(h as usize);
-                if recreated || self.render_buffer.len() != needed {
-                    self.render_buffer = vec![
-                        PremultipliedRgbaColor {
-                            red: 0,
-                            green: 0,
-                            blue: 0,
-                            alpha: 0
-                        };
-                        needed
-                    ];
-                    self.window.request_redraw();
-                }
-                Some((w, h))
-            }
-            Err(_) => None,
-        }
-    }
-
-    fn render_into_dib(&mut self, width: i32, height: i32) -> bool {
-        if !self.surface.is_valid() {
-            return false;
-        }
-        let px_w = width as usize;
-        let needed = px_w.saturating_mul(height as usize);
-        if self.render_buffer.len() != needed {
-            self.render_buffer = vec![
-                PremultipliedRgbaColor {
-                    red: 0,
-                    green: 0,
-                    blue: 0,
-                    alpha: 0
-                };
-                needed
-            ];
-        }
-        self.window.request_redraw();
-        let window = Rc::clone(&self.window);
-        let buffer = &mut self.render_buffer;
-        let mut rendered = false;
-        window.draw_if_needed(|renderer| {
-            buffer.fill(PremultipliedRgbaColor {
-                red: 0,
-                green: 0,
-                blue: 0,
-                alpha: 0,
-            });
-            renderer.render(buffer.as_mut_slice(), px_w);
-            rendered = true;
-        });
-        if !rendered {
-            return false;
-        }
-        unsafe {
-            let out = std::slice::from_raw_parts_mut(self.surface.bits as *mut u8, needed * 4);
-            for (i, px) in self.render_buffer[..needed].iter().enumerate() {
-                let o = i * 4;
-                out[o] = px.blue;
-                out[o + 1] = px.green;
-                out[o + 2] = px.red;
-                out[o + 3] = px.alpha;
-            }
-        }
-        true
-    }
-
-    unsafe fn paint(&mut self) {
-        let mut ps = PAINTSTRUCT::default();
-        let hdc = BeginPaint(self.hwnd, &mut ps);
-        if let Some((w, h)) = self.sync_surface() {
-            self.render_into_dib(w, h);
-            if !self.surface.mem_dc.0.is_null() {
-                let _ = BitBlt(hdc, 0, 0, w, h, Some(self.surface.mem_dc), 0, 0, SRCCOPY);
-            }
-        }
-        let _ = EndPaint(self.hwnd, &ps);
     }
 
     fn hide_native(&mut self) {
         if !self.hwnd.0.is_null() {
+            // SAFETY: valid owned HWND.
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -472,169 +302,629 @@ impl SettingsHostInner {
         self.hide_native();
     }
 
-    /// Handle one Win32 message for the settings window.
-    ///
-    /// Returns `true` when the message was consumed (caller should return 0,
-    /// or 1 for `WM_ERASEBKGND`); otherwise the caller should call `DefWindowProcW`.
-    pub fn handle_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
-        self.hwnd = hwnd;
-        match msg {
-            WM_ERASEBKGND => true,
-            WM_PAINT => {
-                unsafe { self.paint() };
+    unsafe fn build_controls(&mut self, hinstance: HINSTANCE) {
+        let parent = self.hwnd;
+        let dpi_scale = self.dpi_scale;
+        let px = move |dip: f32| (dip * dpi_scale).round() as i32;
+        let mk = |cls: PCWSTR,
+                  txt: PCWSTR,
+                  style: u32,
+                  x: f32,
+                  y: f32,
+                  w: f32,
+                  h: f32,
+                  id: i32,
+                  font: HFONT|
+         -> HWND {
+            let ctrl = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                cls,
+                txt,
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+                px(x),
+                px(y),
+                px(w),
+                px(h),
+                Some(parent),
+                Some(HMENU(id as isize as *mut std::ffi::c_void)),
+                Some(hinstance),
+                None,
+            )
+            .unwrap_or_default();
+            if !ctrl.0.is_null() {
+                SendMessageW(
+                    ctrl,
+                    WM_SETFONT,
+                    Some(WPARAM(font.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
+            ctrl
+        };
+
+        let f_reg = self.font_regular;
+        let f_bold = self.font_bold;
+        let f_small = self.font_small;
+
+        self.controls.card_notch = mk(
+            WC_BUTTONW,
+            w!("Notch"),
+            BS_OWNERDRAW as u32 | WS_TABSTOP.0,
+            20.0,
+            18.0,
+            190.0,
+            96.0,
+            ID_CARD_NOTCH,
+            f_bold,
+        );
+        self.controls.card_capsule = mk(
+            WC_BUTTONW,
+            w!("Capsule"),
+            BS_OWNERDRAW as u32 | WS_TABSTOP.0,
+            226.0,
+            18.0,
+            190.0,
+            96.0,
+            ID_CARD_CAPSULE,
+            f_bold,
+        );
+
+        self.controls.lbl_scale = mk(WC_STATICW, w!(""), 0, 22.0, 134.0, 150.0, 22.0, 0, f_reg);
+        self.controls.cmb_scale = mk(
+            WC_COMBOBOXW,
+            w!(""),
+            CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0,
+            182.0,
+            130.0,
+            234.0,
+            140.0,
+            ID_CMB_SCALE,
+            f_reg,
+        );
+
+        self.controls.lbl_lang = mk(WC_STATICW, w!(""), 0, 22.0, 170.0, 150.0, 22.0, 0, f_reg);
+        self.controls.cmb_lang = mk(
+            WC_COMBOBOXW,
+            w!(""),
+            CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0,
+            182.0,
+            166.0,
+            234.0,
+            120.0,
+            ID_CMB_LANG,
+            f_reg,
+        );
+
+        let chk = BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0;
+        self.controls.chk_hide_idle = mk(
+            WC_BUTTONW,
+            w!(""),
+            chk,
+            22.0,
+            212.0,
+            394.0,
+            24.0,
+            ID_CHK_HIDE_IDLE,
+            f_reg,
+        );
+        self.controls.chk_reduced = mk(
+            WC_BUTTONW,
+            w!(""),
+            chk,
+            22.0,
+            244.0,
+            394.0,
+            24.0,
+            ID_CHK_REDUCED,
+            f_reg,
+        );
+        self.controls.chk_mascot = mk(
+            WC_BUTTONW,
+            w!(""),
+            chk,
+            22.0,
+            276.0,
+            394.0,
+            24.0,
+            ID_CHK_MASCOT,
+            f_reg,
+        );
+        self.controls.chk_battery = mk(
+            WC_BUTTONW,
+            w!(""),
+            chk,
+            22.0,
+            308.0,
+            394.0,
+            24.0,
+            ID_CHK_BATTERY,
+            f_reg,
+        );
+        self.controls.chk_hotkey = mk(
+            WC_BUTTONW,
+            w!(""),
+            chk,
+            22.0,
+            340.0,
+            394.0,
+            24.0,
+            ID_CHK_HOTKEY,
+            f_reg,
+        );
+        self.controls.chk_lyrics = mk(
+            WC_BUTTONW,
+            w!(""),
+            chk,
+            22.0,
+            372.0,
+            394.0,
+            24.0,
+            ID_CHK_LYRICS,
+            f_reg,
+        );
+        self.controls.chk_lyrics_online = mk(
+            WC_BUTTONW,
+            w!(""),
+            chk,
+            22.0,
+            404.0,
+            394.0,
+            24.0,
+            ID_CHK_LYRICS_ONLINE,
+            f_reg,
+        );
+
+        self.controls.lbl_privacy = mk(WC_STATICW, w!(""), 0, 22.0, 438.0, 394.0, 36.0, 0, f_small);
+
+        self.controls.btn_reset = mk(
+            WC_BUTTONW,
+            w!(""),
+            BS_PUSHBUTTON as u32 | WS_TABSTOP.0,
+            22.0,
+            492.0,
+            190.0,
+            34.0,
+            ID_BTN_RESET,
+            f_bold,
+        );
+        self.controls.btn_close = mk(
+            WC_BUTTONW,
+            w!(""),
+            BS_PUSHBUTTON as u32 | WS_TABSTOP.0,
+            226.0,
+            492.0,
+            190.0,
+            34.0,
+            ID_BTN_CLOSE,
+            f_bold,
+        );
+    }
+
+    unsafe fn sync_controls(&mut self) {
+        if self.hwnd.0.is_null() {
+            return;
+        }
+        self.syncing = true;
+        let s = &self.state;
+        let l = &s.labels;
+
+        let set_text = |hwnd: HWND, text: &str| {
+            if !hwnd.0.is_null() {
+                let wide = HSTRING::from(text);
+                let _ = SetWindowTextW(hwnd, &wide);
+            }
+        };
+
+        set_text(self.hwnd, &l.title_text);
+        set_text(self.controls.lbl_scale, &l.row_scale);
+        set_text(self.controls.lbl_lang, &l.row_language);
+        set_text(self.controls.chk_hide_idle, &l.row_hide_when_idle);
+        set_text(self.controls.chk_reduced, &l.row_reduced_motion);
+        set_text(self.controls.chk_mascot, &l.row_show_mascot);
+        set_text(self.controls.chk_battery, &l.row_show_battery);
+        set_text(self.controls.chk_hotkey, &l.row_hotkey);
+        set_text(self.controls.chk_lyrics, &l.row_lyrics_enabled);
+        set_text(self.controls.chk_lyrics_online, &l.row_lyrics_online);
+        set_text(self.controls.lbl_privacy, &l.privacy_hint);
+        set_text(self.controls.btn_reset, &l.reset_text);
+        set_text(self.controls.btn_close, &l.close_text);
+
+        let fill_combo = |hwnd: HWND, items: &[&str], selected: i32| {
+            if hwnd.0.is_null() {
+                return;
+            }
+            SendMessageW(hwnd, CB_RESETCONTENT, None, None);
+            for item in items {
+                let wide = HSTRING::from(*item);
+                SendMessageW(
+                    hwnd,
+                    CB_ADDSTRING,
+                    None,
+                    Some(LPARAM(wide.as_ptr() as isize)),
+                );
+            }
+            SendMessageW(
+                hwnd,
+                CB_SETCURSEL,
+                Some(WPARAM(selected.max(0) as usize)),
+                None,
+            );
+        };
+
+        fill_combo(
+            self.controls.cmb_scale,
+            &[
+                l.scale_90_option.as_str(),
+                l.scale_100_option.as_str(),
+                l.scale_115_option.as_str(),
+            ],
+            s.scale.clamp(0, 2),
+        );
+        fill_combo(
+            self.controls.cmb_lang,
+            &[l.lang_id_option.as_str(), l.lang_en_option.as_str()],
+            s.language.clamp(0, 1),
+        );
+
+        let set_chk = |hwnd: HWND, checked: bool| {
+            if !hwnd.0.is_null() {
+                SendMessageW(
+                    hwnd,
+                    BM_SETCHECK,
+                    Some(WPARAM(if checked { BST_CHECKED } else { BST_UNCHECKED })),
+                    None,
+                );
+            }
+        };
+        set_chk(self.controls.chk_hide_idle, s.hide_when_idle);
+        set_chk(self.controls.chk_reduced, s.reduced_motion);
+        set_chk(self.controls.chk_mascot, s.show_mascot);
+        set_chk(self.controls.chk_battery, s.show_battery);
+        set_chk(self.controls.chk_hotkey, s.hotkey_enabled);
+        set_chk(self.controls.chk_lyrics, s.lyrics_enabled);
+        set_chk(self.controls.chk_lyrics_online, s.lyrics_online_enabled);
+
+        if !self.controls.card_notch.0.is_null() {
+            let _ = InvalidateRect(Some(self.controls.card_notch), None, false);
+        }
+        if !self.controls.card_capsule.0.is_null() {
+            let _ = InvalidateRect(Some(self.controls.card_capsule), None, false);
+        }
+        self.syncing = false;
+    }
+
+    unsafe fn draw_shape_card(&self, dis: &DRAWITEMSTRUCT, is_capsule: bool) {
+        let dc = dis.hDC;
+        let rc = dis.rcItem;
+        let selected = if is_capsule {
+            self.state.shape == 1
+        } else {
+            self.state.shape == 0
+        };
+        let pressed = (dis.itemState.0 & ODS_SELECTED.0) != 0;
+
+        let card_br = CreateSolidBrush(COLOR_CARD_BG);
+        let border_color = if selected || pressed {
+            COLOR_ACCENT_LAGUNA
+        } else {
+            COLOR_CARD_BORDER
+        };
+        let border_pen = CreatePen(PS_SOLID, if selected { 2 } else { 1 }, border_color);
+        let old_br = SelectObject(dc, card_br.into());
+        let old_pen = SelectObject(dc, border_pen.into());
+        let _ = RoundRect(
+            dc,
+            rc.left + 1,
+            rc.top + 1,
+            rc.right - 1,
+            rc.bottom - 1,
+            self.px(14.0),
+            self.px(14.0),
+        );
+        SelectObject(dc, old_br);
+        SelectObject(dc, old_pen);
+        let _ = DeleteObject(card_br.into());
+        let _ = DeleteObject(border_pen.into());
+
+        // Mini monitor header preview
+        let cx = (rc.left + rc.right) / 2;
+        let scr_br = CreateSolidBrush(COLOR_PREVIEW_SCREEN);
+        let old_sbr = SelectObject(dc, scr_br.into());
+        let old_spen = SelectObject(dc, GetStockObject(NULL_PEN));
+        let _ = RoundRect(
+            dc,
+            cx - self.px(56.0),
+            rc.top + self.px(12.0),
+            cx + self.px(56.0),
+            rc.top + self.px(52.0),
+            self.px(8.0),
+            self.px(8.0),
+        );
+        SelectObject(dc, old_sbr);
+        let _ = DeleteObject(scr_br.into());
+
+        // Black Notch or Capsule pill preview
+        let black_br = CreateSolidBrush(COLORREF(0x0000_0000));
+        let old_bbr = SelectObject(dc, black_br.into());
+        if is_capsule {
+            let _ = RoundRect(
+                dc,
+                cx - self.px(32.0),
+                rc.top + self.px(18.0),
+                cx + self.px(32.0),
+                rc.top + self.px(34.0),
+                self.px(16.0),
+                self.px(16.0),
+            );
+        } else {
+            let _ = Rectangle(
+                dc,
+                cx - self.px(34.0),
+                rc.top + self.px(12.0),
+                cx + self.px(34.0),
+                rc.top + self.px(22.0),
+            );
+            let _ = RoundRect(
+                dc,
+                cx - self.px(34.0),
+                rc.top + self.px(12.0),
+                cx + self.px(34.0),
+                rc.top + self.px(26.0),
+                self.px(8.0),
+                self.px(8.0),
+            );
+        }
+        SelectObject(dc, old_bbr);
+        let _ = DeleteObject(black_br.into());
+
+        if self.state.show_mascot {
+            let old_mbr = SelectObject(dc, GetStockObject(DC_BRUSH));
+            SetDCBrushColor(dc, COLOR_ACCENT_LAGUNA);
+            let eye_y = rc.top + self.px(if is_capsule { 26.0 } else { 19.0 });
+            for dx in [-4.0f32, 4.0] {
+                let ex = cx + self.px(dx);
+                let _ = RoundRect(
+                    dc,
+                    ex - self.px(1.5),
+                    eye_y - self.px(3.0),
+                    ex + self.px(1.5),
+                    eye_y + self.px(3.0),
+                    self.px(3.0),
+                    self.px(3.0),
+                );
+            }
+            SelectObject(dc, old_mbr);
+        }
+        SelectObject(dc, old_spen);
+
+        let label = if is_capsule {
+            self.state.labels.shape_capsule_option.as_str()
+        } else {
+            self.state.labels.shape_notch_option.as_str()
+        };
+        let mut wide: Vec<u16> = label.encode_utf16().collect();
+        let mut text_rc = RECT {
+            left: rc.left,
+            top: rc.top + self.px(56.0),
+            right: rc.right,
+            bottom: rc.bottom - self.px(6.0),
+        };
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(
+            dc,
+            if selected {
+                COLOR_ACCENT_LAGUNA
+            } else {
+                COLOR_TEXT_PRIMARY
+            },
+        );
+        let old_font = SelectObject(dc, self.font_bold.into());
+        DrawTextW(
+            dc,
+            &mut wide,
+            &mut text_rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        SelectObject(dc, old_font);
+    }
+
+    unsafe fn handle_command(&mut self, wparam: WPARAM, lparam: LPARAM) -> bool {
+        if self.syncing {
+            return false;
+        }
+        let id = (wparam.0 & 0xFFFF) as i32;
+        let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+        let ctrl = HWND(lparam.0 as *mut std::ffi::c_void);
+        let is_checked =
+            |h: HWND| SendMessageW(h, BM_GETCHECK, None, None).0 == BST_CHECKED as isize;
+
+        match id {
+            ID_CARD_NOTCH if code == BN_CLICKED => {
+                self.state.shape = 0;
+                self.emit(SettingsAction::SetShape(0));
                 true
             }
-            WM_SIZE => {
-                let mut rc = RECT::default();
-                unsafe {
-                    if GetClientRect(self.hwnd, &mut rc).is_ok() {
-                        let w = (rc.right - rc.left).max(1);
-                        let h = (rc.bottom - rc.top).max(1);
-                        self.sync_window_size(w, h);
-                        if let Ok(recreated) = self.surface.ensure(w, h) {
-                            if recreated {
-                                let needed = (w as usize).saturating_mul(h as usize);
-                                self.render_buffer = vec![
-                                    PremultipliedRgbaColor {
-                                        red: 0,
-                                        green: 0,
-                                        blue: 0,
-                                        alpha: 0,
-                                    };
-                                    needed
-                                ];
-                            }
-                        }
-                    }
+            ID_CARD_CAPSULE if code == BN_CLICKED => {
+                self.state.shape = 1;
+                self.emit(SettingsAction::SetShape(1));
+                true
+            }
+            ID_CMB_SCALE if code == CBN_SELCHANGE => {
+                let sel = SendMessageW(ctrl, CB_GETCURSEL, None, None).0 as i32;
+                if (0..=2).contains(&sel) {
+                    self.emit(SettingsAction::SetScale(sel));
                 }
-                self.window.request_redraw();
-                self.invalidate();
                 true
             }
-            WM_CLOSE => {
+            ID_CMB_LANG if code == CBN_SELCHANGE => {
+                let sel = SendMessageW(ctrl, CB_GETCURSEL, None, None).0 as i32;
+                if (0..=1).contains(&sel) {
+                    self.emit(SettingsAction::SetLanguage(sel));
+                }
+                true
+            }
+            ID_CHK_HIDE_IDLE if code == BN_CLICKED => {
+                self.emit(SettingsAction::SetHideWhenIdle(is_checked(ctrl)));
+                true
+            }
+            ID_CHK_REDUCED if code == BN_CLICKED => {
+                self.emit(SettingsAction::SetReducedMotion(is_checked(ctrl)));
+                true
+            }
+            ID_CHK_MASCOT if code == BN_CLICKED => {
+                self.emit(SettingsAction::SetShowMascot(is_checked(ctrl)));
+                true
+            }
+            ID_CHK_BATTERY if code == BN_CLICKED => {
+                self.emit(SettingsAction::SetShowBattery(is_checked(ctrl)));
+                true
+            }
+            ID_CHK_HOTKEY if code == BN_CLICKED => {
+                self.emit(SettingsAction::SetHotkeyEnabled(is_checked(ctrl)));
+                true
+            }
+            ID_CHK_LYRICS if code == BN_CLICKED => {
+                self.emit(SettingsAction::SetLyricsEnabled(is_checked(ctrl)));
+                true
+            }
+            ID_CHK_LYRICS_ONLINE if code == BN_CLICKED => {
+                self.emit(SettingsAction::SetLyricsOnlineEnabled(is_checked(ctrl)));
+                true
+            }
+            ID_BTN_RESET if code == BN_CLICKED => {
+                self.emit(SettingsAction::ResetDefaults);
+                true
+            }
+            ID_BTN_CLOSE if code == BN_CLICKED => {
                 self.close_requested();
                 true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn handle_message(
+        &mut self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        self.hwnd = hwnd;
+        match msg {
+            WM_CLOSE => {
+                self.close_requested();
+                Some(LRESULT(0))
             }
             WM_KEYDOWN => {
                 if wparam.0 == VK_ESCAPE.0 as usize {
                     self.close_requested();
-                    true
+                    Some(LRESULT(0))
                 } else {
-                    false
+                    None
                 }
             }
-            WM_MOUSEMOVE => {
-                let pos = self.to_logical(lparam);
-                self.last_pointer = pos;
-                self.dispatch(WindowEvent::PointerMoved { position: pos });
-                if !self.mouse_inside {
-                    self.mouse_inside = true;
-                    let mut track = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: self.hwnd,
-                        dwHoverTime: 0,
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+                let hdc = HDC(wparam.0 as *mut std::ffi::c_void);
+                let ctrl = HWND(lparam.0 as *mut std::ffi::c_void);
+                // SAFETY: valid HDC supplied by Windows for WM_CTLCOLOR*.
+                unsafe {
+                    SetBkColor(hdc, COLOR_BG);
+                    let color = if ctrl == self.controls.lbl_privacy {
+                        COLOR_TEXT_MUTED
+                    } else {
+                        COLOR_TEXT_PRIMARY
                     };
-                    unsafe {
-                        let _ = TrackMouseEvent(&mut track);
+                    SetTextColor(hdc, color);
+                }
+                Some(LRESULT(self.bg_brush.0 as isize))
+            }
+            WM_DRAWITEM => {
+                if lparam.0 != 0 {
+                    // SAFETY: Windows passes a valid DRAWITEMSTRUCT pointer for WM_DRAWITEM.
+                    let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
+                    if dis.CtlID == ID_CARD_NOTCH as u32 {
+                        unsafe { self.draw_shape_card(dis, false) };
+                        return Some(LRESULT(1));
+                    }
+                    if dis.CtlID == ID_CARD_CAPSULE as u32 {
+                        unsafe { self.draw_shape_card(dis, true) };
+                        return Some(LRESULT(1));
                     }
                 }
-                self.invalidate();
-                true
+                None
             }
-            WM_MOUSELEAVE => {
-                self.mouse_inside = false;
-                self.dispatch(WindowEvent::PointerExited);
-                self.invalidate();
-                true
-            }
-            WM_LBUTTONDOWN => {
-                let pos = self.to_logical(lparam);
-                self.last_pointer = pos;
-                self.dispatch(WindowEvent::PointerMoved { position: pos });
-                self.dispatch(WindowEvent::PointerPressed {
-                    position: pos,
-                    button: PointerEventButton::Left,
-                });
-                unsafe {
-                    SetCapture(self.hwnd);
+            WM_COMMAND => {
+                if unsafe { self.handle_command(wparam, lparam) } {
+                    Some(LRESULT(0))
+                } else {
+                    None
                 }
-                self.invalidate();
-                true
             }
-            WM_LBUTTONUP => {
-                let pos = self.to_logical(lparam);
-                self.last_pointer = pos;
-                self.dispatch(WindowEvent::PointerMoved { position: pos });
-                self.dispatch(WindowEvent::PointerReleased {
-                    position: pos,
-                    button: PointerEventButton::Left,
-                });
-                unsafe {
-                    let _ = ReleaseCapture();
-                }
-                self.invalidate();
-                true
-            }
-            WM_MOUSEWHEEL => {
-                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32;
-                let pos = self.last_pointer;
-                self.dispatch(WindowEvent::PointerScrolled {
-                    position: pos,
-                    delta_x: 0.0,
-                    delta_y: -(delta / 120.0) * 40.0,
-                });
-                self.invalidate();
-                true
-            }
-            _ => false,
+            _ => None,
         }
     }
 }
 
 impl Drop for SettingsHostInner {
     fn drop(&mut self) {
+        // SAFETY: resources are owned exclusively by SettingsHostInner and released once.
         unsafe {
             if !self.hwnd.0.is_null() {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(self.hwnd);
                 self.hwnd = HWND::default();
             }
-            self.surface.release();
+            if !self.bg_brush.0.is_null() {
+                let _ = DeleteObject(self.bg_brush.into());
+            }
+            if !self.font_regular.0.is_null() {
+                let _ = DeleteObject(self.font_regular.into());
+            }
+            if !self.font_bold.0.is_null() {
+                let _ = DeleteObject(self.font_bold.into());
+            }
+            if !self.font_small.0.is_null() {
+                let _ = DeleteObject(self.font_small.into());
+            }
         }
     }
 }
 
-fn register_settings_class() -> Result<(), String> {
+fn register_settings_class(bg_brush: HBRUSH) -> Result<(), String> {
     CLASS_REGISTRATION
-        .get_or_init(|| unsafe {
-            let hmodule: HMODULE =
-                GetModuleHandleW(None).map_err(|err| format!("GetModuleHandleW failed: {err}"))?;
-            let hinstance = HINSTANCE(hmodule.0);
-            let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
-            let wc = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: Default::default(),
-                lpfnWndProc: Some(settings_wndproc),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: hinstance,
-                hIcon: Default::default(),
-                hCursor: cursor,
-                hbrBackground: Default::default(),
-                lpszMenuName: windows::core::PCWSTR::null(),
-                lpszClassName: SETTINGS_CLASS,
-                hIconSm: Default::default(),
-            };
-            let atom = RegisterClassExW(&wc);
-            if atom == 0 {
-                let err = windows::core::Error::from_thread();
-                if err.code().0 != 0 && err.code().0 & 0xFFFF != 1410 {
-                    return Err(format!(
-                        "RegisterClassExW(GogoIslandSettings) failed: {err}"
-                    ));
+        .get_or_init(|| {
+            // SAFETY: constant window class registered once per process.
+            unsafe {
+                let hmodule: HMODULE = GetModuleHandleW(None)
+                    .map_err(|err| format!("GetModuleHandleW failed: {err}"))?;
+                let hinstance = HINSTANCE(hmodule.0);
+                let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+                let wc = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    style: Default::default(),
+                    lpfnWndProc: Some(settings_wndproc),
+                    cbClsExtra: 0,
+                    cbWndExtra: 0,
+                    hInstance: hinstance,
+                    hIcon: Default::default(),
+                    hCursor: cursor,
+                    hbrBackground: bg_brush,
+                    lpszMenuName: PCWSTR::null(),
+                    lpszClassName: SETTINGS_CLASS,
+                    hIconSm: Default::default(),
+                };
+                let atom = RegisterClassExW(&wc);
+                if atom == 0 {
+                    let err = windows::core::Error::from_thread();
+                    if err.code().0 != 0 && (err.code().0 & 0xFFFF) != 1410 {
+                        return Err(format!(
+                            "RegisterClassExW(GogoIslandSettings) failed: {err}"
+                        ));
+                    }
                 }
+                Ok(())
             }
-            Ok(())
         })
         .clone()
 }
@@ -661,111 +951,84 @@ unsafe extern "system" fn settings_wndproc(
 
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if ptr != 0 {
-        // SAFETY: the pointer is owned by `SettingsHostInner`'s Box and only
-        // cleared in `SettingsHost::drop` right before the Box is freed.
+        // SAFETY: pointer is owned by SettingsHost's Box and cleared in Drop before freeing.
         let inner = &mut *(ptr as *mut SettingsHostInner);
-        if inner.handle_message(hwnd, msg, wparam, lparam) {
-            return LRESULT(if msg == WM_ERASEBKGND { 1 } else { 0 });
+        if let Some(res) = inner.handle_message(hwnd, msg, wparam, lparam) {
+            return res;
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-/// Owns the native settings window and its Slint component.
+/// Owns the native Win32 settings window.
 pub struct SettingsHost {
     inner: Box<SettingsHostInner>,
 }
 
 impl SettingsHost {
-    /// Create the (hidden) settings window and wire its Slint callbacks.
+    /// Create the (hidden) native settings window and wire its action callback.
     pub fn new(on_action: impl Fn(SettingsAction) + 'static) -> Result<Self, String> {
-        slint_platform::ensure_platform()?;
-        register_settings_class()?;
-
-        let window = slint_platform::new_software_window()?;
-        let component = match settings_ui::SettingsWindow::new() {
-            Ok(component) => component,
-            Err(err) => {
-                slint_platform::discard_pending_window(&window);
-                return Err(format!("failed to create Slint settings component: {err}"));
-            }
-        };
-
-        let on_action: Rc<dyn Fn(SettingsAction)> = Rc::new(on_action);
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_shape_changed(move |v| emit(SettingsAction::SetShape(v)));
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_scale_changed(move |v| emit(SettingsAction::SetScale(v)));
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_hide_when_idle_changed(move |v| emit(SettingsAction::SetHideWhenIdle(v)));
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_language_changed(move |v| emit(SettingsAction::SetLanguage(v)));
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_reduced_motion_changed(move |v| emit(SettingsAction::SetReducedMotion(v)));
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_show_mascot_changed(move |v| emit(SettingsAction::SetShowMascot(v)));
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_show_battery_changed(move |v| emit(SettingsAction::SetShowBattery(v)));
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_hotkey_enabled_changed(move |v| emit(SettingsAction::SetHotkeyEnabled(v)));
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_lyrics_enabled_changed(move |v| emit(SettingsAction::SetLyricsEnabled(v)));
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_lyrics_online_enabled_changed(move |v| {
-                emit(SettingsAction::SetLyricsOnlineEnabled(v))
-            });
-        }
-        {
-            let emit = Rc::clone(&on_action);
-            component.on_reset_requested(move || emit(SettingsAction::ResetDefaults));
-        }
-        let hwnd_slot: Rc<Cell<isize>> = Rc::new(Cell::new(0));
-        {
-            let emit = Rc::clone(&on_action);
-            let slot = Rc::clone(&hwnd_slot);
-            component.on_close_requested(move || {
-                emit(SettingsAction::Close);
-                let raw = slot.get();
-                if raw != 0 {
-                    unsafe {
-                        let _ = ShowWindow(HWND(raw as *mut std::ffi::c_void), SW_HIDE);
-                    }
-                }
-            });
-        }
-
-        component
-            .show()
-            .map_err(|err| format!("failed to initialize Slint settings window: {err}"))?;
-
         let dpi = unsafe { GetDpiForSystem() };
         let dpi = if dpi == 0 { 96 } else { dpi };
         let dpi_scale = dpi as f32 / 96.0;
 
-        window.dispatch_event(WindowEvent::ScaleFactorChanged {
-            scale_factor: dpi_scale,
-        });
-        window.set_size(LogicalSize::new(LOGICAL_WIDTH, LOGICAL_HEIGHT));
+        // SAFETY: GDI brush and fonts are owned by SettingsHostInner and deleted in Drop.
+        let (bg_brush, font_regular, font_bold, font_small) = unsafe {
+            let bg = CreateSolidBrush(COLOR_BG);
+            let f_reg = CreateFontW(
+                -(14.0 * dpi_scale).round() as i32,
+                0,
+                0,
+                0,
+                FW_NORMAL.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+                w!("Segoe UI"),
+            );
+            let f_bold = CreateFontW(
+                -(14.0 * dpi_scale).round() as i32,
+                0,
+                0,
+                0,
+                FW_SEMIBOLD.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+                w!("Segoe UI"),
+            );
+            let f_small = CreateFontW(
+                -(12.0 * dpi_scale).round() as i32,
+                0,
+                0,
+                0,
+                FW_NORMAL.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+                w!("Segoe UI"),
+            );
+            (bg, f_reg, f_bold, f_small)
+        };
 
+        register_settings_class(bg_brush)?;
+
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let client_w = (LOGICAL_WIDTH * dpi_scale).round().max(1.0) as i32;
         let client_h = (LOGICAL_HEIGHT * dpi_scale).round().max(1.0) as i32;
         let mut frame = RECT {
@@ -774,15 +1037,8 @@ impl SettingsHost {
             right: client_w,
             bottom: client_h,
         };
-        let _ = unsafe {
-            AdjustWindowRectExForDpi(
-                &mut frame,
-                WS_OVERLAPPEDWINDOW,
-                false,
-                WINDOW_EX_STYLE(0),
-                dpi,
-            )
-        };
+        let _ =
+            unsafe { AdjustWindowRectExForDpi(&mut frame, style, false, WINDOW_EX_STYLE(0), dpi) };
         let win_w = (frame.right - frame.left).max(1);
         let win_h = (frame.bottom - frame.top).max(1);
 
@@ -813,15 +1069,16 @@ impl SettingsHost {
 
         let mut inner = Box::new(SettingsHostInner {
             hwnd: HWND::default(),
-            component,
-            window,
+            controls: Controls::default(),
+            state: SettingsState::default(),
             dpi_scale,
-            surface: PaintSurface::empty(),
-            render_buffer: Vec::new(),
-            on_action,
+            bg_brush,
+            font_regular,
+            font_bold,
+            font_small,
+            on_action: Rc::new(on_action),
             shown: false,
-            mouse_inside: false,
-            last_pointer: LogicalPosition::new(0.0, 0.0),
+            syncing: false,
         });
 
         let ptr = (&mut *inner as *mut SettingsHostInner) as isize;
@@ -832,7 +1089,7 @@ impl SettingsHost {
                 WINDOW_EX_STYLE(0),
                 SETTINGS_CLASS,
                 SETTINGS_TITLE,
-                WS_OVERLAPPEDWINDOW,
+                style,
                 x,
                 y,
                 win_w,
@@ -848,66 +1105,39 @@ impl SettingsHost {
             Ok(hwnd) => hwnd,
             Err(err) => return Err(format!("CreateWindowExW(GogoIslandSettings) failed: {err}")),
         };
+
         unsafe {
-            // Ensure the stable pointer is installed even if WM_NCCREATE was skipped.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const std::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
         }
         inner.hwnd = hwnd;
-        hwnd_slot.set(hwnd.0 as isize);
+        unsafe {
+            inner.build_controls(hinstance);
+            inner.sync_controls();
+        }
 
-        let mut host = SettingsHost { inner };
-        host.apply(&SettingsState::default());
-        Ok(host)
+        Ok(SettingsHost { inner })
     }
 
-    /// Push a settings state snapshot into the Slint component.
+    /// Push a settings state snapshot into the native Win32 controls.
     pub fn apply(&mut self, state: &SettingsState) {
-        let c = &self.inner.component;
-        c.set_shape(state.shape);
-        c.set_scale_index(state.scale);
-        c.set_language(state.language);
-        c.set_hide_when_idle(state.hide_when_idle);
-        c.set_reduced_motion(state.reduced_motion);
-        c.set_show_mascot(state.show_mascot);
-        c.set_show_battery(state.show_battery);
-        c.set_hotkey_enabled(state.hotkey_enabled);
-        c.set_lyrics_enabled(state.lyrics_enabled);
-        c.set_lyrics_online_enabled(state.lyrics_online_enabled);
-
-        let l = &state.labels;
-        c.set_title_text(l.title_text.as_str().into());
-        c.set_subtitle_text(l.subtitle_text.as_str().into());
-        c.set_sec_appearance(l.sec_appearance.as_str().into());
-        c.set_sec_behavior(l.sec_behavior.as_str().into());
-        c.set_sec_widget(l.sec_widget.as_str().into());
-        c.set_row_shape(l.row_shape.as_str().into());
-        c.set_shape_notch_option(l.shape_notch_option.as_str().into());
-        c.set_shape_capsule_option(l.shape_capsule_option.as_str().into());
-        c.set_row_scale(l.row_scale.as_str().into());
-        c.set_scale_90_option(l.scale_90_option.as_str().into());
-        c.set_scale_100_option(l.scale_100_option.as_str().into());
-        c.set_scale_115_option(l.scale_115_option.as_str().into());
-        c.set_row_language(l.row_language.as_str().into());
-        c.set_lang_id_option(l.lang_id_option.as_str().into());
-        c.set_lang_en_option(l.lang_en_option.as_str().into());
-        c.set_row_hide_when_idle(l.row_hide_when_idle.as_str().into());
-        c.set_row_reduced_motion(l.row_reduced_motion.as_str().into());
-        c.set_row_show_mascot(l.row_show_mascot.as_str().into());
-        c.set_row_show_battery(l.row_show_battery.as_str().into());
-        c.set_row_hotkey(l.row_hotkey.as_str().into());
-        c.set_row_lyrics_enabled(l.row_lyrics_enabled.as_str().into());
-        c.set_row_lyrics_online(l.row_lyrics_online.as_str().into());
-        c.set_privacy_hint(l.privacy_hint.as_str().into());
-        c.set_reset_text(l.reset_text.as_str().into());
-        c.set_close_text(l.close_text.as_str().into());
-
-        self.inner.window.request_redraw();
-        self.inner.invalidate();
+        self.inner.state = state.clone();
+        // SAFETY: inner.hwnd is owned and alive on the UI thread.
+        unsafe {
+            self.inner.sync_controls();
+        }
     }
 
     /// Show (or bring to foreground) the settings window.
     pub fn show(&mut self) {
         if !self.inner.hwnd.0.is_null() {
+            // SAFETY: owned HWND.
             unsafe {
                 let _ = ShowWindow(self.inner.hwnd, SW_SHOWNORMAL);
                 let _ = SetForegroundWindow(self.inner.hwnd);
@@ -915,8 +1145,6 @@ impl SettingsHost {
             }
         }
         self.inner.shown = true;
-        self.inner.window.request_redraw();
-        self.inner.invalidate();
     }
 
     /// Hide the settings window without destroying it.
@@ -924,90 +1152,8 @@ impl SettingsHost {
         self.inner.hide_native();
     }
 
-    /// Native settings window handle.
-    pub fn hwnd(&self) -> HWND {
-        self.inner.hwnd
-    }
-
-    /// Dispatch a Win32 message directly to the host (for custom message loops).
-    ///
-    /// Returns `true` when the message was handled here.
-    pub fn handle_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
-        self.inner.handle_message(hwnd, msg, wparam, lparam)
-    }
-}
-
-impl Drop for SettingsHost {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.inner.hwnd.0.is_null() {
-                SetWindowLongPtrW(self.inner.hwnd, GWLP_USERDATA, 0);
-                let _ = DestroyWindow(self.inner.hwnd);
-                self.inner.hwnd = HWND::default();
-            }
-            self.inner.surface.release();
-        }
-    }
-}
-
-#[cfg(test)]
-mod smoke_tests {
-    use super::*;
-    use std::cell::RefCell;
-
-    fn alpha_at(inner: &SettingsHostInner, x: i32, y: i32) -> u8 {
-        let w = inner.surface.width;
-        let h = inner.surface.height;
-        assert!(x >= 0 && y >= 0 && x < w && y < h);
-        unsafe {
-            let bytes = inner.surface.bits as *const u8;
-            *bytes.add(((y * w + x) as usize) * 4 + 3)
-        }
-    }
-
-    #[test]
-    fn settings_smoke_renders_and_clicks() {
-        let actions: Rc<RefCell<Vec<SettingsAction>>> = Rc::new(RefCell::new(Vec::new()));
-        let sink = Rc::clone(&actions);
-        let mut host = SettingsHost::new(move |action| sink.borrow_mut().push(action))
-            .expect("settings host new");
-        assert!(!host.hwnd().0.is_null());
-        host.apply(&SettingsState::default());
-        let (w, h) = host.inner.sync_surface().expect("surface");
-        assert_eq!(w, (460.0 * host.inner.dpi_scale).round() as i32);
-        assert!(host.inner.render_into_dib(w, h));
-        assert!(
-            alpha_at(&host.inner, 20, 100) > 200,
-            "card background should be opaque"
-        );
-
-        // Click the "Capsule" segment in the Shape row: card x 18..442, segmented x about 170..428, half right.
-        let sf = host.inner.dpi_scale;
-        let lx = 400.0 * sf;
-        let ly = 72.0 * sf + 6.0 * sf + 16.0 * sf;
-        let lp =
-            LPARAM((((ly as i32) as u32 & 0xFFFF) << 16 | ((lx as i32) as u32 & 0xFFFF)) as isize);
-        let hwnd = host.hwnd();
-        assert!(host.handle_message(hwnd, WM_LBUTTONDOWN, WPARAM(1), lp));
-        assert!(host.handle_message(hwnd, WM_LBUTTONUP, WPARAM(0), lp));
-
-        // Click the Close button: x 342..442, y 520..550.
-        let cx = 390.0 * sf;
-        let cy = 535.0 * sf;
-        let cp =
-            LPARAM((((cy as i32) as u32 & 0xFFFF) << 16 | ((cx as i32) as u32 & 0xFFFF)) as isize);
-        assert!(host.handle_message(hwnd, WM_LBUTTONDOWN, WPARAM(1), cp));
-        assert!(host.handle_message(hwnd, WM_LBUTTONUP, WPARAM(0), cp));
-
-        let got = actions.borrow().clone();
-        eprintln!("settings actions: {got:?}");
-        assert!(
-            got.contains(&SettingsAction::SetShape(1)),
-            "expected SetShape(1) in {got:?}"
-        );
-        assert!(
-            got.contains(&SettingsAction::Close),
-            "expected Close in {got:?}"
-        );
+    /// Returns true if the settings window is currently shown.
+    pub fn is_shown(&self) -> bool {
+        self.inner.shown
     }
 }

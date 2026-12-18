@@ -1,13 +1,19 @@
 use std::process::Command;
 
 #[test]
-fn native_overlay_clicks_drive_widgets() {
+fn compositor_overlay_clicks_drive_widgets() {
     let result = Command::new(env!("CARGO_BIN_EXE_GogoIsland"))
-        .args(["--renderer", "slint", "--click-test"])
+        .args(["--click-test"])
         .output()
         .unwrap();
-    assert!(result.status.success(), "{:?}", result);
-    assert!(String::from_utf8_lossy(&result.stdout).contains("overlay clicks passed"));
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success(),
+        "status={:?}\nstdout={stdout}\nstderr={stderr}",
+        result.status
+    );
+    assert!(stdout.contains("overlay clicks passed"), "stdout={stdout}");
 }
 
 #[test]
@@ -29,29 +35,23 @@ fn native_overlay_disarms_idle_win32_timer() {
 }
 
 #[test]
-fn unknown_renderer_is_an_error() {
+fn removed_renderer_flag_is_rejected() {
     let out = Command::new(env!("CARGO_BIN_EXE_GogoIsland"))
-        .args(["--renderer", "missing", "--click-test"])
+        .args(["--renderer", "slint", "--click-test"])
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Expected --renderer"));
-}
-
-#[test]
-fn compositor_overlay_clicks_drive_widgets() {
-    let result = Command::new(env!("CARGO_BIN_EXE_GogoIsland"))
-        .args(["--renderer", "compositor", "--click-test"])
-        .output()
-        .unwrap();
-    assert!(result.status.success(), "{:?}", result);
-    assert!(String::from_utf8_lossy(&result.stdout).contains("overlay clicks passed"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--renderer"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
 fn compositor_proof_proves_zero_per_frame_shell_rasterization() {
     let result = Command::new(env!("CARGO_BIN_EXE_GogoIsland"))
-        .args(["--renderer", "compositor", "--compositor-proof"])
+        .args(["--compositor-proof"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&result.stdout);

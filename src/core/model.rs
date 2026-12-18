@@ -191,7 +191,7 @@ pub struct MediaTrack {
     pub can_seek: bool,
     pub cover_w: i32,
     pub cover_h: i32,
-    /// RGBA8 pixels for Slint image rendering.
+    /// RGBA8 pixels for compositor artwork rendering.
     pub cover_rgba: Arc<[u8]>,
     pub cover_hash: u64,
     pub anchor_position_sec: u32,

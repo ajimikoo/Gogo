@@ -18,7 +18,7 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
-// Palette constants matching `rust/src/render/native/paint.rs` and `rust/ui/island.slint`.
+// Laguna palette constants for the retained compositor scene.
 pub(super) const WHITE: Rgba = (255, 255, 255, 255);
 pub(super) const FG_SECONDARY: Rgba = (184, 182, 194, 255);
 pub(super) const FG_DIM: Rgba = (138, 137, 146, 255);
@@ -682,7 +682,7 @@ pub(super) fn paint_glyph_dc(
             Ok(())
         };
 
-        // Coordinates are centered on the source glyph's Slint view box.
+        // Coordinates are centered on the source glyph's canonical vector view box.
         let point = |x: f32, y: f32| Vector2 {
             x: cx + x * s,
             y: cy + y * s,
@@ -1239,7 +1239,7 @@ pub(super) fn upload_rgba_cover_surface(
     })
 }
 
-/// Render the Slint cover.slint sunset at a fixed source resolution on cache misses.
+/// Render the default Laguna sunset cover placeholder at a fixed source resolution on cache misses.
 pub(super) fn procedural_cover(seed: u32, accent: (u8, u8, u8)) -> CoverImage {
     const N: u32 = 108;
     let (sky, horizon) = if seed % 2 == 1 {

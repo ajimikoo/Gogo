@@ -130,7 +130,12 @@ pub fn run() -> Result<(), String> {
     {
         return crate::render::run_memory_checkpoint_profile(&path);
     }
-    let selection = crate::render::Selection::parse(&args)?;
+    if args.iter().any(|a| a == "--renderer") {
+        return Err(
+            "--renderer selection has been removed; GogoIsland uses Windows Composition exclusively."
+                .into(),
+        );
+    }
     let click_test = args.iter().any(|a| a == "--click-test");
     let compositor_proof = args.iter().any(|a| a == "--compositor-proof");
     let mut compositor_stress: Option<std::path::PathBuf> = None;
@@ -217,22 +222,7 @@ pub fn run() -> Result<(), String> {
         || idle_timer_test_secs.is_some()
         || motion_benchmark;
     let _guard = if !headless {
-        let comparing = selection != crate::render::Selection::Slint
-            || args.iter().any(|a| a == "--renderer")
-            || crate::render::comparison_file().is_some();
-        let Some(lock) = SingleInstance::acquire_with_notification(!comparing) else {
-            if comparing {
-                // SAFETY: constant strings and no parent.
-                unsafe {
-                    MessageBoxW(
-                        None,
-                        w!("Exit the running GogoIsland instance before comparing renderers."),
-                        w!("GogoIsland"),
-                        MB_OK | MB_ICONWARNING,
-                    );
-                }
-                return Err("Another instance is running".into());
-            }
+        let Some(lock) = SingleInstance::acquire_with_notification(true) else {
             return Ok(());
         };
         Some(lock)
@@ -283,15 +273,17 @@ pub fn run() -> Result<(), String> {
     s.config.reduced_motion |= click_test || snapshot_dir.is_some() || perf_audit.is_some();
     (s.clock_hour, s.clock_minute, s.clock_text) = current_clock();
     let monitor = resolve_monitor(&s.config.monitor_device);
-    let overlay = crate::render::Backend::new(selection).inspect_err(|message| {
-        if !headless {
-            let text = windows::core::HSTRING::from(message.as_str());
-            // SAFETY: text lives through this synchronous call.
-            unsafe {
-                MessageBoxW(None, &text, w!("GogoIsland renderer"), MB_OK | MB_ICONERROR);
+    let overlay = crate::render::Backend::new()
+        .map_err(|e| format!("Compositor initialization: {e}"))
+        .inspect_err(|message| {
+            if !headless {
+                let text = windows::core::HSTRING::from(message.as_str());
+                // SAFETY: text lives through this synchronous call.
+                unsafe {
+                    MessageBoxW(None, &text, w!("GogoIsland renderer"), MB_OK | MB_ICONERROR);
+                }
             }
-        }
-    })?;
+        })?;
     eprintln!("renderer={}", overlay.name());
     let hwnd = overlay.hwnd();
     TARGET.store(hwnd.0 as isize, Ordering::Release);
@@ -490,55 +482,28 @@ impl App {
         }
         let t = now();
         let g = self.geometry();
-        let compositor_driven = self.overlay.is_compositor_driven();
         let moving = !self.motion.is_settled(t);
-        let live_buf =
-            (!compositor_driven && moving).then(|| self.motion.live_contour_geometry(&g, t));
-        let live = live_buf.as_ref().unwrap_or(&g);
         self.collapsing &= moving;
-        if !moving {
-            self.overlay.settle();
+        let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, &g, t);
+        let mut focus = self.focus_rect();
+        if focus.width > 0.0 && focus.height > 0.0 {
+            focus.x -= g.local_body.x;
+            focus.y -= g.local_body.y;
         }
-        if !compositor_driven && !self.ui_content_dirty && self.overlay.can_fast_morph() {
-            self.overlay.apply_morph_geometry(
-                live.visible,
-                live.local_body.x,
-                live.local_body.y,
-                live.local_body.width,
-                live.local_body.height,
-                live.metrics.corner_radius,
-                live.metrics.shoulder,
-                live.metrics.top_gap,
-            );
-        } else {
-            let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, live, t);
-            let mut focus = self.focus_rect();
-            if focus.width > 0.0 && focus.height > 0.0 {
-                focus.x -= g.local_body.x;
-                focus.y -= g.local_body.y;
-            }
-            ui.focus = focus;
-            self.overlay.apply(&ui);
-            self.ui_content_dirty = false;
-        }
+        ui.focus = focus;
+        self.overlay.apply(&ui);
+        self.ui_content_dirty = false;
         let ok = self.overlay.render_now();
-        let click_through = if compositor_driven {
-            !g.visible
-        } else {
-            self.collapsing || !live.visible
-        };
-        self.overlay.set_click_through_all(click_through);
-        if !live.visible {
+        self.overlay.set_click_through_all(!g.visible);
+        if !g.visible {
             self.overlay.hide_overlay();
         } else if self.services.is_some() && !self.overlay.is_shown() {
             self.overlay.show_overlay();
         }
-        let next_frame = if compositor_driven {
-            self.frame_clock.suspend();
-            None
-        } else {
-            self.frame_clock.on_frame_rendered(t, moving)
-        };
+        // Preserve commit 7437d57: reset frame_clock.render_pending in compositor mode
+        // so timer-driven hover collapse always renders cleanly.
+        self.frame_clock.suspend();
+        let next_frame = None;
         self.arm_shell(ShellTaskId::Frame, next_frame);
         let recovery_deadline = self
             .overlay
@@ -797,7 +762,6 @@ impl App {
                     fx.immediate || s.effective_reduced_motion(),
                     t,
                 );
-                self.overlay.retarget(&self.motion, t, g.surface_dip.width);
             }
             self.ui_content_dirty = true;
             self.draw();

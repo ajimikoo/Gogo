@@ -1,5 +1,5 @@
-//! Pooled retained shared-element content layer manager for Sprint R04.2
-//! (`--renderer compositor`).
+//! Pooled retained shared-element content layer manager for the Windows Composition
+//! renderer.
 //!
 //! Key R04.2 optimizations & correctness improvements over R04.1:
 //! - **Pooled retained layer lifecycle**: Layers are retained in `layers: HashMap<ElementId, _>`

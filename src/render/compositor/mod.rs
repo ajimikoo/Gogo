@@ -1,4 +1,4 @@
-//! Sprint R04.2 production-candidate Windows Compositor renderer (`--renderer compositor`).
+//! Production Windows Composition renderer (`Windows.UI.Composition` + D3D11 + D2D + DirectWrite).
 //!
 //! Architecture:
 //! - Retained GPU-driven island shell (`RetainedShell`: `ShapeVisual`,
@@ -34,11 +34,8 @@ use d2d::Device;
 use region::RegionController;
 use shell::{RetainedShell, ShellTarget};
 
-use crate::ui::{
-    overlay::{create_overlay_window, outcome_hash_str, RenderStepTiming, RenderedOutcome},
-    view_model::visual_state,
-    UiState,
-};
+use super::{create_overlay_window, outcome_hash_str, RenderStepTiming, RenderedOutcome};
+use crate::ui::{view_model::visual_state, UiState};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows::{
@@ -116,7 +113,7 @@ pub struct Host {
 
 impl Host {
     pub fn new() -> std::result::Result<Self, String> {
-        let window = Window(create_overlay_window(true)?);
+        let window = Window(create_overlay_window()?);
         Self::attach(window).map_err(|e| format!("Compositor initialization failed: {e}"))
     }
 
@@ -558,8 +555,56 @@ impl Host {
         self.shown
     }
 
-    pub(crate) fn recorder(&self) -> Result<super::native::capture::Recorder> {
-        super::native::capture::Recorder::start(self.hwnd(), &self.device.d3d)
+    pub fn name(&self) -> &'static str {
+        "compositor"
+    }
+
+    pub fn render_now(&mut self) -> bool {
+        self.render_now_timed().presented
+    }
+
+    pub fn compositor_stats(&self) -> Option<CompositorStats> {
+        Some(self.stats())
+    }
+
+    pub fn reset_compositor_stats(&self) {
+        self.reset_stats();
+    }
+
+    pub fn compositor_is_animating(&self) -> bool {
+        self.is_animating()
+    }
+
+    pub fn compositor_live_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
+        self.live_shell_bounds_dip()
+    }
+
+    pub fn compositor_submitted_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
+        self.submitted_shell_bounds_dip()
+    }
+
+    pub fn compositor_pending_settle_delay_ms(&self) -> Option<u64> {
+        self.pending_region_settle_delay_ms()
+    }
+
+    pub fn compositor_settle_region(&mut self) -> bool {
+        self.settle_region()
+    }
+
+    pub fn compositor_capture_provenance(&self) -> Option<CaptureProvenance> {
+        Some(self.capture_provenance())
+    }
+
+    pub fn compositor_resource_counts(&self) -> Option<CompositorResourceCounts> {
+        Some(self.resource_counts())
+    }
+
+    pub fn compositor_inject_update_failure(&mut self) -> std::result::Result<(), String> {
+        self.inject_update_failure()
+    }
+
+    pub(crate) fn recorder(&self) -> Result<capture::Recorder> {
+        capture::Recorder::start(self.hwnd(), &self.device.d3d)
     }
     pub fn copy_bgra_pixels(&self) -> (i32, i32, Vec<u8>) {
         let (frame, provenance) = capture::capture_overlay_bgra(
@@ -670,7 +715,7 @@ pub fn run_memory_checkpoint_profile(
     );
 
     // 2. Win32 window creation
-    let window = Window(create_overlay_window(true)?);
+    let window = Window(create_overlay_window()?);
     record(
         "02_win32_window",
         (0, 0, 0),
