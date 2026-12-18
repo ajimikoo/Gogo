@@ -81,7 +81,17 @@ impl RegionKey {
         let (bx0, by0, bx1, by1) = other.outer_bounds();
         // Require same shape family (notch vs capsule) so top corners never clip.
         let same_shape = (self.s >= 0) == (other.s >= 0);
-        same_shape && ax0 <= bx0 && ay0 <= by0 && ax1 >= bx1 && ay1 >= by1
+        let corners_fit = self.r <= other.r
+            || (self.x + self.r <= other.x && self.x + self.w - self.r >= other.x + other.w);
+        let shoulders_fit =
+            self.s <= 0 || self.s >= other.s || (self.x <= bx0 && self.x + self.w >= bx1);
+        same_shape
+            && corners_fit
+            && shoulders_fit
+            && ax0 <= bx0
+            && ay0 <= by0
+            && ax1 >= bx1
+            && ay1 >= by1
     }
 
     /// Bounding union that safely contains both `self` and `other` during a lateral
@@ -98,7 +108,7 @@ impl RegionKey {
             y: y0,
             w: (x1 - x0).max(1),
             h: (y1 - y0).max(1),
-            r: self.r.min(other.r),
+            r: 0,
             s: if other.s >= 0 { 0 } else { -1 },
         }
     }
@@ -445,6 +455,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn equal_bounds_do_not_hide_corner_changes() {
+        for s in [-1, 10] {
+            let small = RegionKey {
+                s,
+                ..notch_compact()
+            };
+            let large = RegionKey { r: 15, ..small };
+            assert!(!large.encloses(small));
+            assert!(small.encloses(large));
+        }
+    }
     #[test]
     fn reduced_motion_collapse_applies_immediately() {
         let mut ctrl = RegionController::new();

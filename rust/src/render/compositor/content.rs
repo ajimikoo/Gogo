@@ -237,10 +237,7 @@ impl ContentScene {
 
         for item in items {
             active_ids.insert(item.id);
-            let ox = (ui.body_x + item.rect.x) * dpi;
-            let oy = (ui.body_y + item.rect.y) * dpi;
-            let w_px = (item.rect.w * dpi).max(1.0);
-            let h_px = (item.rect.h * dpi).max(1.0);
+            let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
             let target_off = Vector3 {
                 x: ox,
                 y: oy,

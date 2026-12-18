@@ -1326,3 +1326,47 @@ pub(super) fn upload_rgba_cover_surface(
         Ok(())
     })
 }
+
+pub(super) fn canvas_rect(u: &crate::ui::UiState, rect: UiRect, dpi: f32) -> (f32, f32, f32, f32) {
+    (
+        (u.body_x + rect.x) * dpi,
+        (u.body_y + rect.y) * dpi,
+        (rect.w * dpi).max(1.0),
+        (rect.h * dpi).max(1.0),
+    )
+}
+#[test]
+fn body_relative_placement_across_modes() {
+    for (state, shape, tab, lyrics, grid) in [
+        (2, 0, 0, false, false),
+        (2, 1, 0, false, false),
+        (3, 0, 0, false, false),
+        (3, 0, 0, true, false),
+        (3, 0, 2, false, false),
+        (3, 0, 1, false, false),
+        (3, 0, 1, false, true),
+    ] {
+        let u = crate::ui::UiState {
+            visible: true,
+            visual_state: state,
+            shape,
+            active_tab: tab,
+            lyrics_panel_open: lyrics,
+            mode_grid_open: grid,
+            body_x: 43.,
+            body_y: 7.,
+            body_w: 392.,
+            body_h: 182.,
+            ..Default::default()
+        };
+        let items = super::widgets::build_full_scene(&u);
+        assert!(!items.is_empty());
+        for item in items {
+            for dpi in [1., 1.25, 1.5, 2.] {
+                let (x, y, _, _) = canvas_rect(&u, item.rect, dpi);
+                assert!((x / dpi - item.rect.x - 43.).abs() < 0.001);
+                assert!((y / dpi - item.rect.y - 7.).abs() < 0.001);
+            }
+        }
+    }
+}

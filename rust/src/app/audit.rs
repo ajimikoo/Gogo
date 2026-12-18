@@ -44,7 +44,12 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     let capture = |app: &mut App, name: &str| -> Result<(), String> {
         snap_immediate(app);
         let g = app.geometry();
-        save_overlay_png(&app.overlay, &g, &out_dir.join(format!("{name}.png")))
+        save_overlay_png(&app.overlay, &g, &out_dir.join(format!("{name}.png")))?;
+        eprintln!(
+            "{name} source={:?}",
+            app.overlay.compositor_capture_provenance()
+        );
+        Ok(())
     };
 
     // 01. Idle notch
@@ -721,6 +726,20 @@ pub(super) fn run_motion_benchmark(
 
     // Optional warmup to stabilize caches and CPU frequency scaling.
     let warmup_end = Instant::now() + Duration::from_secs(warmup_secs.min(10));
+    let pump_msgs = || {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        };
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    };
+
+    let pacing = std::env::var("GOGO_BENCH_PACING").unwrap_or_default();
     let mut sim_now = now();
     app.sm.handle_event(&SetReducedMotion(false), sim_now);
     app.sm
@@ -753,6 +772,15 @@ pub(super) fn run_motion_benchmark(
          trigger: BenchHook<'_>,
          mid_event: Option<(u32, BenchHook<'_>)>| {
             let id = scenario[1..3].parse::<u8>().unwrap();
+            if pacing == "settled" {
+                for _ in 0..45 {
+                    crate::render::pump_capture();
+                    std::thread::sleep(std::time::Duration::from_millis(6));
+                }
+            }
+            if !pacing.is_empty() {
+                pump_msgs();
+            }
             let t = *sim_now;
             app.sm = fixture(id, t);
             snap_at(app, t);
@@ -820,6 +848,15 @@ pub(super) fn run_motion_benchmark(
             let mut content_dirty = true;
 
             for frame_idx in 0..90u32 {
+                if matches!(pacing.as_str(), "paced" | "settled") {
+                    let deadline = input_t + std::time::Duration::from_millis(*sim_now - start_sim);
+                    while Instant::now() < deadline {
+                        crate::render::pump_capture();
+                    }
+                }
+                if !pacing.is_empty() {
+                    pump_msgs();
+                }
                 if let Some((at_frame, ref mut cb)) = mid {
                     if frame_idx == at_frame {
                         intermediate_event = match id {

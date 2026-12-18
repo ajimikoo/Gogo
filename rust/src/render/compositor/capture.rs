@@ -459,10 +459,7 @@ fn paint_offscreen_island(
     let items = build_full_scene(u);
     let mut text_cache = TextFormatCache::new();
     for item in items {
-        let ox = item.rect.x * dpi;
-        let oy = item.rect.y * dpi;
-        let w = (item.rect.w * dpi).max(1.0);
-        let h = (item.rect.h * dpi).max(1.0);
+        let (ox, oy, w, h) = super::components::canvas_rect(u, item.rect, dpi);
         match &item.ink {
             Ink::Solid(rgba) => unsafe {
                 let brush = dc.CreateSolidColorBrush(&d2d_color(*rgba), None)?;

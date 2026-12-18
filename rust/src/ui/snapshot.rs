@@ -37,6 +37,7 @@ pub fn save_overlay_png(host: &Backend, geom: &OverlayGeometry, path: &Path) -> 
 
     let crop_w = x1 - x0;
     let crop_h = y1 - y0;
+    let mut mask = Vec::with_capacity(crop_w * crop_h * 3);
     let mut rgb = vec![255u8; crop_w * crop_h * 3];
 
     for row in 0..crop_h {
@@ -48,6 +49,7 @@ pub fn save_overlay_png(host: &Backend, geom: &OverlayGeometry, path: &Path) -> 
             let g = bgra[si + 1] as u16;
             let r = bgra[si + 2] as u16;
             let a = bgra[si + 3] as u16;
+            mask.extend_from_slice(&[a as u8; 3]);
             let inv_a = 255u16.saturating_sub(a);
             // Source is premultiplied BGRA over #FFFFFF background: out = fg + bg*(1 - alpha)
             let di = dst_row + col * 3;
@@ -60,6 +62,13 @@ pub fn save_overlay_png(host: &Backend, geom: &OverlayGeometry, path: &Path) -> 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
     }
+    let masks = path.parent().unwrap_or(Path::new(".")).join("alpha");
+    fs::create_dir_all(&masks).map_err(|e| e.to_string())?;
+    fs::write(
+        masks.join(path.file_name().ok_or("missing snapshot filename")?),
+        encode_rgb_png(crop_w as u32, crop_h as u32, &mask),
+    )
+    .map_err(|e| e.to_string())?;
     let png = encode_rgb_png(crop_w as u32, crop_h as u32, &rgb);
     fs::write(path, png).map_err(|e| format!("write PNG failed: {e}"))
 }
