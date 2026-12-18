@@ -1,28 +1,46 @@
-# Build dari Sumber · GogoIsland (C++20 Native Windows)
+# Building GogoIsland from Source
 
-## Prasyarat
+## Requirements
 
-- Windows 10 atau Windows 11 x64
-- Visual Studio 2022 Build Tools (atau Visual Studio) dengan workload **Desktop development with C++** (`MSVC v143 x64`), **Windows 10/11 SDK** (termasuk header `C++/WinRT`), serta **CMake** & **Ninja** bawaan installer VS.
-- **Tidak ada dependensi pustaka eksternal/NuGet/vcpkg**: seluruhnya memakai API sistem Windows (`Win32`, `C++/WinRT`, `Windows.UI.Composition`, `Direct3D 11`, `Direct2D`, `DirectWrite`, `WIC`, `BCrypt`).
+- **OS**: Windows 10 (version 1903 or newer) or Windows 11 (x64)
+- **Rust**: Stable Rust toolchain (`rustup`, MSVC x64 target `x86_64-pc-windows-msvc`)
+- **Build Tools**: Visual Studio Build Tools (MSVC linker) + Windows 10/11 SDK (`rc.exe` for compiling `resources/app.rc`)
+- **PowerShell**: Windows PowerShell 5.1 or PowerShell 7 (`pwsh`)
 
-## Perintah Build, Tes Otomatis (`CTest`), dan Paket Portable
+## Standard Build & Package
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release -Package
-```
-
-Skrip di atas menjalankan secara otomatis:
-1. Konfigurasi CMake x64 (`/std:c++20 /W4 /WX /O2 /GL /LTCG`)
-2. Kompilasi `gogoisland_core`, `GogoIsland.exe`, `release_tool.exe`, dan target tes
-3. `ctest --test-dir build --output-on-failure` (`core_tests` & `release_tool_tests`)
-4. Pembuatan dan verifikasi paket portable (`dist/GogoIsland-v<VERSI>-windows-x64-portable.zip` + `dist/SHA256SUMS.txt`)
-
-## Menjalankan Uji Interaktif & Tolok Ukur Lokal
+From the repository root (`D:\GogoIsland`):
 
 ```powershell
-.\build\GogoIsland.exe
-.\build\GogoIsland.exe --click-test --benchmark --static-secs 30 --report-file build\frames.txt
+# Run tests, build Release binary, and create portable ZIP
+.\build.ps1 -Config Release -Package
 ```
 
-GogoIsland tidak mengunduh dependensi jaringan saat dikompilasi, tidak menyertakan WebView2, Tauri, atau komponen audio/mikrofon, dan saat dijalankan tidak membuka koneksi jaringan kecuali pencarian lirik opt-in ke `lrclib.net` yang hanya aktif ketika tombol **Lirik** dinyalakan.
+Outputs:
+- `build\GogoIsland.exe` — Standalone native x64 executable (~0.77 MiB)
+- `build\GogoIsland.zip` — Portable archive (`GogoIsland.exe`, `README.md`, `LICENSE`)
+
+### Build Options
+```powershell
+.\build.ps1 -Config Debug -SkipTests     # Fast debug build
+.\build.ps1 -Config Release -SkipTests   # Release build without re-running tests
+.\build.ps1 -Config Release -Offline     # Offline build using local Cargo cache
+```
+
+## Direct Cargo Commands
+
+```powershell
+cargo fmt --all -- --check
+cargo check --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo build --release --locked
+```
+
+## Release Packaging & Checksum Verification
+
+```powershell
+.\tools\release.ps1 -Action version
+.\tools\release.ps1 -Action package-portable -ExePath .\build\GogoIsland.exe -OutDir .\dist
+.\tools\release.ps1 -Action validate-release -DistDir .\dist
+```
