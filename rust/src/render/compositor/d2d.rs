@@ -49,6 +49,8 @@ impl Device {
     pub(super) fn new(c: &Compositor) -> Result<Self> {
         // SAFETY: typed COM locals; D2D device retains DXGI device.
         unsafe {
+            #[cfg(test)]
+            super::recovery_tests::fail_once("init")?;
             let mut d = None;
             D3D11CreateDevice(
                 None,

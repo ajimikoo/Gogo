@@ -41,8 +41,16 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
         t0,
     );
 
+    let visible =
+        app.overlay.is_compositor_driven() && std::env::var_os("GOGO_VISIBLE_SNAPSHOTS").is_some();
     let capture = |app: &mut App, name: &str| -> Result<(), String> {
         snap_immediate(app);
+        if visible {
+            app.overlay.show_overlay();
+            for _ in 0..24 {
+                crate::render::pump_capture();
+            }
+        }
         let g = app.geometry();
         save_overlay_png(&app.overlay, &g, &out_dir.join(format!("{name}.png")))?;
         eprintln!(

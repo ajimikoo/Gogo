@@ -534,7 +534,17 @@ impl ContentScene {
                 radius,
             } => {
                 if let Some(cov) = image.as_ref().filter(|cv| cv.is_valid()) {
-                    if let Some(brush) = self.cover_lru.get(cov.hash) {
+                    // Cache by image and normalized corner radius. Use a square crop just
+                    // large enough for the expanded cover, including when compact appears first.
+                    let side = (108. * dpi).ceil().min(cov.w.min(cov.h) as f32).max(1.);
+                    let r = side * radius * dpi / px_dim.0.max(1) as f32;
+                    let key = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        (cov.hash, side.to_bits(), r.to_bits()).hash(&mut h);
+                        h.finish()
+                    };
+                    if let Some(brush) = self.cover_lru.get(key) {
                         sprite.SetBrush(&brush)?;
                         CounterBank::inc(&counters.surface_reuses);
                         crate::runtime::metrics::record_artwork_cache_hit();
@@ -542,19 +552,19 @@ impl ContentScene {
                     }
                     let surface = graphics.CreateDrawingSurface(
                         Size {
-                            Width: cov.w as f32,
-                            Height: cov.h as f32,
+                            Width: side,
+                            Height: side,
                         },
                         DirectXPixelFormat::B8G8R8A8UIntNormalized,
                         DirectXAlphaMode::Premultiplied,
                     )?;
                     CounterBank::inc(&counters.surface_creations);
-                    upload_rgba_cover_surface(&surface, cov, counters)?;
+                    upload_rgba_cover_surface(&surface, cov, d2d_factory, side, r, counters)?;
                     let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
                     brush.SetStretch(CompositionStretch::UniformToFill)?;
                     brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
                     sprite.SetBrush(&brush)?;
-                    self.cover_lru.insert(cov.hash, surface, brush);
+                    self.cover_lru.insert(key, surface, brush);
                     crate::runtime::metrics::record_artwork_conversion();
                     return Ok(());
                 }

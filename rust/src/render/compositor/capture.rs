@@ -142,7 +142,8 @@ fn try_capture_wgc(
     let winrt_device: IDirect3DDevice = inspectable.cast()?;
 
     let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd)? };
+    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }
+        .map_err(|e| windows::core::Error::new(e.code(), format!("CreateForWindow: {e}")))?;
     let size = item.Size().unwrap_or(SizeInt32 {
         Width: canvas_px.0,
         Height: canvas_px.1,
@@ -162,39 +163,43 @@ fn try_capture_wgc(
     )?;
     let session = pool.CreateCaptureSession(&item)?;
     let _ = session.SetIsCursorCaptureEnabled(false);
-    session.StartCapture()?;
+    let result = (|| {
+        session
+            .StartCapture()
+            .map_err(|e| windows::core::Error::new(e.code(), format!("StartCapture: {e}")))?;
 
-    let deadline = Instant::now() + Duration::from_millis(220);
-    let mut captured = None;
-    let mut msg = MSG::default();
-    while Instant::now() < deadline {
-        unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+        let deadline = Instant::now() + Duration::from_millis(220);
+        let mut captured = None;
+        let mut msg = MSG::default();
+        while Instant::now() < deadline {
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
             }
+            if let Ok(frame) = pool.TryGetNextFrame() {
+                captured = Some(frame);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
         }
-        if let Ok(frame) = pool.TryGetNextFrame() {
-            captured = Some(frame);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(8));
-    }
 
+        let frame = captured.ok_or_else(|| {
+            windows::core::Error::new(
+                windows::Win32::Foundation::E_FAIL,
+                "WGC frame timeout (no frame delivered within 220ms)",
+            )
+        })?;
+        let content_size = frame.ContentSize().unwrap_or(size);
+        let surface = frame.Surface()?;
+        let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
+        let src_tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
+        readback_d3d11_texture(d3d, &src_tex, content_size.Width, content_size.Height)
+    })();
     let _ = session.Close();
     let _ = pool.Close();
-
-    let frame = captured.ok_or_else(|| {
-        windows::core::Error::new(
-            windows::Win32::Foundation::E_FAIL,
-            "WGC frame timeout (no frame delivered within 220ms)",
-        )
-    })?;
-    let content_size = frame.ContentSize().unwrap_or(size);
-    let surface = frame.Surface()?;
-    let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
-    let src_tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
-    readback_d3d11_texture(d3d, &src_tex, content_size.Width, content_size.Height)
+    result
 }
 
 fn readback_d3d11_texture(
@@ -611,10 +616,19 @@ pub(super) fn paint_cover_bitmap_dc(
             opacityBrush: std::mem::ManuallyDrop::new(None),
             layerOptions: D2D1_LAYER_OPTIONS1_NONE,
         };
+        let scale = (w / cw as f32).max(h / ch as f32);
+        let dx = (cw as f32 * scale - w) * 0.5;
+        let dy = (ch as f32 * scale - h) * 0.5;
+        let dst = D2D_RECT_F {
+            left: ox - dx,
+            top: oy - dy,
+            right: ox + w + dx,
+            bottom: oy + h + dy,
+        };
         dc.PushLayer(&layer_params, None);
         dc.DrawBitmap(
             &bmp,
-            Some(&rr.rect),
+            Some(&dst),
             1.0,
             D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
             None,

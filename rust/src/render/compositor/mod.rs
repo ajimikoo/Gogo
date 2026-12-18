@@ -7,8 +7,7 @@
 //! - Pooled retained shared-element content scene (`ContentScene`: `SetIsVisible` layer
 //!   pool, bounded `BrushCache`, `TextFormatCache`, `SurfaceCache`, `CoverLru`, live
 //!   in-flight `AnimTrack` reversal continuity, and coordinated reveal animations).
-//! - Full visual & functional parity with Rust Slint across every mode (`widgets.rs`,
-//!   `components.rs`, zero fallback shortcuts).
+//! - Native widget scenes sharing the Rust view model and layout.
 //! - Exact symmetric concave-shoulder polygon input region (`region.rs`) with deferred
 //!   collapse shrink (`ShellTaskId::CompositorSettle`) preventing collapse visual clipping
 //!   while guaranteeing 0 per-frame `SetWindowRgn` calls and true settled click-through.
@@ -140,7 +139,11 @@ impl Host {
             c.cast::<ICompositorDesktopInterop>()?
                 .CreateDesktopWindowTarget(window.0, true)?
         };
-        let device = Device::new(&c)?;
+        let device = Device::new(&c).or_else(|e| match e.code() {
+            windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED
+            | windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_RESET => Device::new(&c),
+            _ => Err(e),
+        })?;
         let counters = CounterBank::default();
         let shell = RetainedShell::new(&c, &counters)?;
         let content_container = c.CreateContainerVisual()?;
@@ -387,6 +390,8 @@ impl Host {
         };
 
         let result = (|| -> Result<bool> {
+            #[cfg(test)]
+            recovery_tests::fail_once("draw")?;
             self.shell.ensure_shoulder_surfaces(
                 &self.c,
                 &self.device.graphics,
@@ -554,5 +559,91 @@ impl Host {
         );
         *self.last_capture_provenance.borrow_mut() = provenance;
         frame
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {static FAILURE:Cell<Option<&'static str>>=const { Cell::new(None) };}
+
+    pub(super) fn fail_once(stage: &str) -> Result<()> {
+        if FAILURE.get() == Some(stage) {
+            FAILURE.set(None);
+            return Err(windows::core::Error::from_hresult(
+                windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires interactive Windows composition and D3D hardware"]
+    fn recover_without_input() {
+        FAILURE.set(Some("init"));
+        let mut host = Host::new().unwrap();
+        assert!(FAILURE.get().is_none());
+        host.set_canvas(480., 282., 1.).unwrap();
+        let mut ui = UiState {
+            visible: true,
+            visual_state: visual_state::COMPACT_MUSIC,
+            has_media: true,
+            body_x: 144.,
+            body_w: 192.,
+            body_h: 30.,
+            corner_radius: 11.,
+            shoulder: 10.,
+            ..Default::default()
+        };
+        ui.layout.ui_scale = 1.;
+        for phase in ["first", "content", "upload", "dpi", "idle"] {
+            match phase {
+                "content" => ui.title = "Rebuild fixture".into(),
+                "upload" => {
+                    ui.cover = Some(crate::ui::CoverImage {
+                        w: 16,
+                        h: 8,
+                        hash: 99,
+                        rgba8: vec![255; 16 * 8 * 4].into(),
+                    })
+                }
+                "dpi" => host.set_canvas(480., 282., 1.5).unwrap(),
+                "idle" => {
+                    ui.visual_state = visual_state::IDLE;
+                    ui.has_media = false;
+                    ui.cover = None;
+                }
+                _ => {}
+            }
+            host.apply(&ui);
+            FAILURE.set(Some(if phase == "upload" { "upload" } else { "draw" }));
+            let before = host.stats();
+            let step = host.render_now_timed();
+            assert!(FAILURE.get().is_none(), "{phase}");
+            assert!(step.presented, "{phase}");
+            assert_eq!(host.stats().rebuilds, before.rebuilds + 1);
+            assert_eq!(host.state.as_ref(), Some(&ui));
+            assert_eq!(
+                host.stats().d2d_begin_draw_calls,
+                host.stats().d2d_end_draw_calls
+            );
+            assert_eq!(host.submitted_shell_bounds_dip().unwrap().2, 192.);
+            assert!(host.next_recovery_delay_ms().is_none());
+            assert!(!host.render_now_timed().rendered);
+            assert!(host.resource_counts().active_layers > 0);
+        }
+        // Simulate a second failure while creating the replacement device.
+        FAILURE.set(Some("init"));
+        host.dirty = true;
+        host.render_with_update(|_| Err(windows::core::Error::from_hresult(E_FAIL)));
+        assert!(host.next_recovery_delay_ms().is_some());
+        let retries = host.stats().rebuilds;
+        assert!(!host.render_now_timed().rendered);
+        assert_eq!(host.stats().rebuilds, retries);
+        host.next_retry_at = Some(Instant::now());
+        host.render_now_timed();
+        assert!(host.next_recovery_delay_ms().is_none());
     }
 }

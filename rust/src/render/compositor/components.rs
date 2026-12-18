@@ -13,7 +13,6 @@ use windows::{
     Win32::Graphics::{
         Direct2D::{Common::*, *},
         DirectWrite::*,
-        Dxgi::Common::*,
     },
     UI::Composition::CompositionDrawingSurface,
 };
@@ -1248,52 +1247,19 @@ pub(super) fn paint_glyph_dc(
 pub(super) fn upload_rgba_cover_surface(
     surface: &CompositionDrawingSurface,
     cov: &CoverImage,
+    factory: &ID2D1Factory1,
+    side: f32,
+    radius: f32,
     counters: &CounterBank,
 ) -> Result<()> {
-    let mut bgra = Vec::with_capacity(cov.rgba8.len());
-    for px in cov.rgba8.as_chunks::<4>().0 {
-        let a = px[3] as u32;
-        bgra.push(((px[2] as u32 * a) / 255) as u8);
-        bgra.push(((px[1] as u32 * a) / 255) as u8);
-        bgra.push(((px[0] as u32 * a) / 255) as u8);
-        bgra.push(px[3]);
-    }
-    with_surface_dc(surface, counters, |dc, ox, oy| unsafe {
-        dc.SetDpi(96.0, 96.0);
-        dc.Clear(None);
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            ..Default::default()
-        };
-        let bmp = dc.CreateBitmap(
-            D2D_SIZE_U {
-                width: cov.w,
-                height: cov.h,
-            },
-            Some(bgra.as_ptr() as *const _),
-            cov.w * 4,
-            &props,
-        )?;
-        let dst = D2D_RECT_F {
-            left: ox,
-            top: oy,
-            right: ox + cov.w as f32,
-            bottom: oy + cov.h as f32,
-        };
-        dc.DrawBitmap(
-            &bmp,
-            Some(&dst),
-            1.0,
-            D2D1_INTERPOLATION_MODE_LINEAR,
-            None,
-            None,
-        );
-        Ok(())
+    with_surface_dc(surface, counters, |dc, ox, oy| {
+        unsafe {
+            dc.SetDpi(96., 96.);
+            dc.Clear(None);
+        }
+        #[cfg(test)]
+        super::recovery_tests::fail_once("upload")?;
+        super::capture::paint_cover_bitmap_dc(dc, factory, ox, oy, side, side, cov, radius)
     })
 }
 
