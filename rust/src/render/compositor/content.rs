@@ -152,6 +152,8 @@ struct Reveals {
     values: CompositionPropertySet,
     bindings: [ExpressionAnimation; 4],
     names: [HSTRING; 4],
+    exit_binding: ExpressionAnimation,
+    exit_name: HSTRING,
     opacity: HSTRING,
     fade: ScalarKeyFrameAnimation,
     easing: CubicBezierEasingFunction,
@@ -176,11 +178,15 @@ impl Reveals {
             bind(&names[2])?,
             bind(&names[3])?,
         ];
-        CounterBank::add(&counters.animation_creations, 5);
+        let exit_name = HSTRING::from("Exit");
+        let exit_binding = bind(&exit_name)?;
+        CounterBank::add(&counters.animation_creations, 6);
         Ok(Self {
             values,
             bindings,
             names,
+            exit_binding,
+            exit_name,
             opacity: HSTRING::from("Opacity"),
             fade: c.CreateScalarKeyFrameAnimation()?,
             easing: c.CreateCubicBezierEasingFunction(
@@ -270,12 +276,56 @@ impl Reveals {
             duration_ms: span,
         })
     }
+    #[allow(clippy::too_many_arguments)]
+    fn fade_out(
+        &self,
+        sprite: &SpriteVisual,
+        slot: &mut Option<usize>,
+        exit_pulse: &mut PulseState,
+        from: f32,
+        now: Instant,
+        exit_ms: u64,
+        counters: &CounterBank,
+    ) -> Result<ScalarTrack> {
+        if (from - 1.0).abs() <= 0.02 && *exit_pulse != PulseState::Occupied {
+            if *exit_pulse == PulseState::Free {
+                self.prepare(1.0, 0.0, exit_ms, 0)?;
+                self.values.StartAnimation(&self.exit_name, &self.fade)?;
+                CounterBank::inc(&counters.animation_starts);
+                *exit_pulse = PulseState::Started;
+            }
+            if *slot != Some(4) {
+                sprite.StartAnimation(&self.opacity, &self.exit_binding)?;
+                CounterBank::inc(&counters.animation_starts);
+                *slot = Some(4);
+            }
+        } else {
+            *slot = None;
+            self.prepare(from, 0.0, exit_ms, 0)?;
+            sprite.SetOpacity(0.0)?;
+            sprite.StartAnimation(&self.opacity, &self.fade)?;
+            CounterBank::inc(&counters.animation_starts);
+        }
+        Ok(ScalarTrack {
+            from,
+            to: 0.0,
+            start: now,
+            duration_ms: exit_ms,
+        })
+    }
 }
 
 struct RetainedLayer {
     pulse: Option<usize>,
     sprite: SpriteVisual,
     visible: bool,
+    exiting: bool,
+    exit_end: Option<Instant>,
+    owned_surface: Option<(
+        CompositionDrawingSurface,
+        CompositionSurfaceBrush,
+        (i32, i32),
+    )>,
     ink: Ink,
     px_dim: (i32, i32),
     dpi: f32,
@@ -335,8 +385,56 @@ impl ContentScene {
         self.surface_cache.len()
     }
 
+    pub(super) fn surface_cache_bytes(&self) -> usize {
+        let volatile_bytes: usize = self
+            .layers
+            .values()
+            .filter_map(|l| l.owned_surface.as_ref())
+            .map(|(_, _, (w, h))| (*w as usize).saturating_mul(*h as usize).saturating_mul(4))
+            .sum();
+        self.surface_cache
+            .estimated_bytes()
+            .saturating_add(volatile_bytes)
+    }
+
     pub(super) fn cover_lru_len(&self) -> usize {
         self.cover_lru.len()
+    }
+
+    pub(super) fn cover_lru_bytes(&self) -> usize {
+        self.cover_lru.estimated_bytes()
+    }
+
+    /// Earliest remaining exit animation duration (ms) + 16 ms guard so
+    /// `ShellTaskId::CompositorSettle` hides exiting layers cleanly with zero ghost layers.
+    pub(super) fn pending_exit_delay_ms(&self) -> Option<u64> {
+        let now = Instant::now();
+        self.layers
+            .values()
+            .filter(|l| l.visible && l.exiting)
+            .filter_map(|l| l.exit_end)
+            .max()
+            .map(|end| end.saturating_duration_since(now).as_millis() as u64 + 16)
+    }
+
+    /// Hides exiting layers whose coordinated fade-out has completed.
+    pub(super) fn finish_exiting(&mut self, now: Instant, counters: &CounterBank) -> Result<bool> {
+        let mut hid_any = false;
+        for layer in self.layers.values_mut() {
+            if layer.visible && layer.exiting && layer.exit_end.is_none_or(|end| now >= end) {
+                if layer.pulse.is_none() {
+                    let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
+                }
+                layer.sprite.SetIsVisible(false)?;
+                layer.visible = false;
+                layer.exiting = false;
+                layer.exit_end = None;
+                layer.opacity_track = ScalarTrack::static_at(0.0, now);
+                CounterBank::inc(&counters.layer_hides);
+                hid_any = true;
+            }
+        }
+        Ok(hid_any)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -375,8 +473,9 @@ impl ContentScene {
             if let Some(index) = self
                 .layers
                 .get(&item.id)
-                .filter(|l| l.visible)
+                .filter(|l| l.visible && !l.exiting)
                 .and_then(|l| l.pulse)
+                .filter(|&idx| idx < 4)
             {
                 pass[index] = PulseState::Occupied;
             }
@@ -384,16 +483,29 @@ impl ContentScene {
         for item in items {
             active_ids.insert(item.id);
             let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
+            let px_dim = (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32);
+            // Snap settled text & glyph sprites to integer physical pixels so fractional DPI
+            // (125%, 150%) renders 1:1 without bilinear resampling blur.
+            let snap_px =
+                !item.id.animates_size() && matches!(item.ink, Ink::Text { .. } | Ink::Glyph(_, _));
             let target_off = Vector3 {
-                x: ox,
-                y: oy,
+                x: if snap_px { ox.round() } else { ox },
+                y: if snap_px { oy.round() } else { oy },
                 z: 0.0,
             };
-            let target_sz = Vector2 { x: w_px, y: h_px };
-            let px_dim = (w_px.round() as i32, h_px.round() as i32);
+            let target_sz = Vector2 {
+                x: if snap_px { px_dim.0 as f32 } else { w_px },
+                y: if snap_px { px_dim.1 as f32 } else { h_px },
+            };
 
             if let Some(mut existing) = self.layers.remove(&item.id) {
+                let was_exiting = existing.exiting;
                 let was_hidden = !existing.visible;
+                if was_exiting {
+                    existing.exiting = false;
+                    existing.exit_end = None;
+                    any_changed = true;
+                }
                 if was_hidden {
                     existing.sprite.SetIsVisible(true)?;
                     existing.visible = true;
@@ -413,6 +525,8 @@ impl ContentScene {
                         d2d_factory,
                         write,
                         &existing.sprite,
+                        item.id,
+                        &mut existing.owned_surface,
                         &item.ink,
                         px_dim,
                         dpi,
@@ -544,12 +658,15 @@ impl ContentScene {
                 sprite.SetSize(target_sz)?;
                 CounterBank::inc(&counters.layer_creations);
 
+                let mut owned_surface = None;
                 self.apply_ink(
                     c,
                     graphics,
                     d2d_factory,
                     write,
                     &sprite,
+                    item.id,
+                    &mut owned_surface,
                     &item.ink,
                     px_dim,
                     dpi,
@@ -582,6 +699,9 @@ impl ContentScene {
                         pulse,
                         sprite,
                         visible: true,
+                        exiting: false,
+                        exit_end: None,
+                        owned_surface,
                         ink: item.ink,
                         px_dim,
                         dpi,
@@ -594,17 +714,61 @@ impl ContentScene {
             }
         }
 
-        // Hide inactive pooled layers instead of destroying them.
+        // Coordinated exit for secondary layers on animated collapse/mode switch,
+        // and immediate hide on reduced-motion/snap or once an exit fade finishes.
+        let mut exit_pulse = if self.layers.values().any(|l| {
+            l.visible && l.exiting && l.pulse == Some(4) && l.exit_end.is_some_and(|e| now < e)
+        }) {
+            PulseState::Occupied
+        } else {
+            PulseState::Free
+        };
+        let exit_ms = (animate_ms / 2).clamp(60, 95);
         for (&id, layer) in &mut self.layers {
             if !active_ids.contains(&id) && layer.visible {
-                if layer.pulse.is_none() {
-                    layer.sprite.StopAnimation(&self.reveals.opacity)?;
+                if animate_ms == 0 || (layer.exiting && layer.exit_end.is_none_or(|e| now >= e)) {
+                    if layer.pulse.is_none() {
+                        let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
+                    }
+                    layer.sprite.SetIsVisible(false)?;
+                    layer.visible = false;
+                    layer.exiting = false;
+                    layer.exit_end = None;
+                    layer.opacity_track = ScalarTrack::static_at(0.0, now);
+                    CounterBank::inc(&counters.layer_hides);
+                    any_changed = true;
+                } else if !layer.exiting {
+                    let live_op = layer.opacity_track.sample(now);
+                    if live_op <= 0.02 {
+                        if layer.pulse.is_none() {
+                            let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
+                        }
+                        layer.sprite.SetIsVisible(false)?;
+                        layer.visible = false;
+                        layer.exiting = false;
+                        layer.exit_end = None;
+                        layer.opacity_track = ScalarTrack::static_at(0.0, now);
+                        CounterBank::inc(&counters.layer_hides);
+                    } else {
+                        let anim_t0 = Instant::now();
+                        layer.opacity_track = self.reveals.fade_out(
+                            &layer.sprite,
+                            &mut layer.pulse,
+                            &mut exit_pulse,
+                            live_op,
+                            now,
+                            exit_ms,
+                            counters,
+                        )?;
+                        CounterBank::add(
+                            &counters.stage_anim_submit_us,
+                            anim_t0.elapsed().as_micros() as u64,
+                        );
+                        layer.exiting = true;
+                        layer.exit_end = Some(now + std::time::Duration::from_millis(exit_ms));
+                    }
+                    any_changed = true;
                 }
-                layer.sprite.SetIsVisible(false)?;
-                layer.visible = false;
-                layer.opacity_track = ScalarTrack::static_at(0.0, now);
-                CounterBank::inc(&counters.layer_hides);
-                any_changed = true;
             }
         }
 
@@ -624,6 +788,12 @@ impl ContentScene {
         d2d_factory: &ID2D1Factory1,
         write: &IDWriteFactory,
         sprite: &SpriteVisual,
+        id: ElementId,
+        owned_surface: &mut Option<(
+            CompositionDrawingSurface,
+            CompositionSurfaceBrush,
+            (i32, i32),
+        )>,
         ink: &Ink,
         px_dim: (i32, i32),
         dpi: f32,
@@ -672,7 +842,10 @@ impl ContentScene {
                     brush.SetStretch(CompositionStretch::UniformToFill)?;
                     brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
                     sprite.SetBrush(&brush)?;
-                    self.cover_lru.insert(key, surface, brush);
+                    let cover_bytes = (side.ceil() as usize)
+                        .saturating_mul(side.ceil() as usize)
+                        .saturating_mul(4);
+                    self.cover_lru.insert(key, surface, brush, cover_bytes);
                     crate::runtime::metrics::record_artwork_conversion();
                     return Ok(());
                 }
@@ -769,12 +942,47 @@ impl ContentScene {
                 align,
                 wrap,
             } => {
-                let key = ink.surface_cache_key(px_dim, dpi).unwrap_or(0);
                 let fmt =
                     self.text_formats
                         .get_or_create(write, *size * dpi, *weight, *align, *wrap)?;
                 let w = px_dim.0.max(1) as f32;
                 let h = px_dim.1.max(1) as f32;
+                if id.is_volatile_text() {
+                    let need_new = owned_surface
+                        .as_ref()
+                        .is_none_or(|(_, _, dim)| *dim != px_dim);
+                    if need_new {
+                        let surface = graphics.CreateDrawingSurface(
+                            Size {
+                                Width: w,
+                                Height: h,
+                            },
+                            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                            DirectXAlphaMode::Premultiplied,
+                        )?;
+                        CounterBank::inc(&counters.surface_creations);
+                        let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+                        brush.SetStretch(CompositionStretch::Fill)?;
+                        brush.SetBitmapInterpolationMode(
+                            CompositionBitmapInterpolationMode::Linear,
+                        )?;
+                        *owned_surface = Some((surface, brush, px_dim));
+                    } else {
+                        CounterBank::inc(&counters.surface_reuses);
+                    }
+                    if let Some((surface, brush, _)) = owned_surface.as_ref() {
+                        super::d2d::with_surface_dc(surface, counters, |dc, ox, oy| {
+                            unsafe {
+                                dc.SetDpi(96.0, 96.0);
+                                dc.Clear(None);
+                            }
+                            paint_text_dc(dc, ox, oy, w, h, text, &fmt, *color)
+                        })?;
+                        sprite.SetBrush(brush)?;
+                    }
+                    return Ok(());
+                }
+                let key = ink.surface_cache_key(px_dim, dpi).unwrap_or(0);
                 let brush = self.surface_cache.get_or_paint(
                     c,
                     graphics,

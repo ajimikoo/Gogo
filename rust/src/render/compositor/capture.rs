@@ -596,6 +596,7 @@ pub(super) fn paint_cover_bitmap_dc(
             cw * 4,
             &props,
         )?;
+        let _ = factory;
         let rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: ox,
@@ -606,36 +607,29 @@ pub(super) fn paint_cover_bitmap_dc(
             radiusX: radius.min(w * 0.5).min(h * 0.5),
             radiusY: radius.min(w * 0.5).min(h * 0.5),
         };
-        let geom = factory.CreateRoundedRectangleGeometry(&rr)?;
-        let mut layer_params = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: rr.rect,
-            geometricMask: std::mem::ManuallyDrop::new(Some(geom.cast()?)),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: windows_numerics::Matrix3x2::identity(),
-            opacity: 1.0,
-            opacityBrush: std::mem::ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
         let scale = (w / cw as f32).max(h / ch as f32);
         let dx = (cw as f32 * scale - w) * 0.5;
         let dy = (ch as f32 * scale - h) * 0.5;
-        let dst = D2D_RECT_F {
-            left: ox - dx,
-            top: oy - dy,
-            right: ox + w + dx,
-            bottom: oy + h + dy,
+        let brush_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
         };
-        dc.PushLayer(&layer_params, None);
-        dc.DrawBitmap(
-            &bmp,
-            Some(&dst),
-            1.0,
-            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-            None,
-            None,
-        );
-        dc.PopLayer();
-        std::mem::ManuallyDrop::drop(&mut layer_params.geometricMask);
+        let xform = windows_numerics::Matrix3x2 {
+            m11: scale,
+            m12: 0.0,
+            m21: 0.0,
+            m22: scale,
+            m31: ox - dx,
+            m32: oy - dy,
+        };
+        let base_props = D2D1_BRUSH_PROPERTIES {
+            opacity: 1.0,
+            transform: xform,
+        };
+        let brush = dc.CreateBitmapBrush(&bmp, Some(&brush_props), Some(&base_props))?;
+        dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        dc.FillRoundedRectangle(&rr, &brush);
     }
     Ok(())
 }

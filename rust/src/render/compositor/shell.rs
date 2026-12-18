@@ -20,9 +20,7 @@ use windows_numerics::Vector2;
 
 const TICKS_PER_MS: i64 = 10_000;
 
-/// Restrained Apple-inspired cubic-bezier(0.22, 1.0, 0.36, 1.0) evaluator
-/// for analytical mid-flight retargeting (matches `CreateCubicBezierEasingFunction`).
-pub(super) fn eval_ease_out(u: f32) -> f32 {
+fn eval_cubic_bezier(u: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     let x_target = u.clamp(0.0, 1.0);
     if x_target <= 0.0 {
         return 0.0;
@@ -30,7 +28,6 @@ pub(super) fn eval_ease_out(u: f32) -> f32 {
     if x_target >= 1.0 {
         return 1.0;
     }
-    let (x1, y1, x2, y2) = (0.22f32, 1.0f32, 0.36f32, 1.0f32);
     let mut t = x_target;
     for _ in 0..6 {
         let mt = 1.0 - t;
@@ -43,6 +40,18 @@ pub(super) fn eval_ease_out(u: f32) -> f32 {
     }
     let mt = 1.0 - t;
     (3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t).clamp(0.0, 1.0)
+}
+
+/// Restrained Apple-inspired cubic-bezier(0.22, 1.0, 0.36, 1.0) evaluator
+/// for analytical mid-flight retargeting (matches `CreateCubicBezierEasingFunction`).
+pub(super) fn eval_ease_out(u: f32) -> f32 {
+    eval_cubic_bezier(u, 0.22, 1.0, 0.36, 1.0)
+}
+
+/// Smooth reversal S-curve cubic-bezier(0.28, 0.05, 0.25, 1.0) absorbing incoming
+/// momentum when reversing direction mid-flight.
+pub(super) fn eval_reversal_curve(u: f32) -> f32 {
+    eval_cubic_bezier(u, 0.28, 0.05, 0.25, 1.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,6 +99,7 @@ struct ShellAnimTrack {
     to: ShellTarget,
     start: Instant,
     duration_ms: u64,
+    reversing: bool,
 }
 
 impl ShellAnimTrack {
@@ -98,7 +108,12 @@ impl ShellAnimTrack {
             return self.to;
         }
         let elapsed_ms = now.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
-        let k = eval_ease_out(elapsed_ms / self.duration_ms as f32);
+        let u = elapsed_ms / self.duration_ms as f32;
+        let k = if self.reversing {
+            eval_reversal_curve(u)
+        } else {
+            eval_ease_out(u)
+        };
         ShellTarget::lerp(self.from, self.to, k)
     }
 
@@ -112,6 +127,7 @@ impl ShellAnimTrack {
 /// all bound via persistent `ExpressionAnimation`s to `props`.
 pub(super) struct RetainedShell {
     tween: ScalarKeyFrameAnimation,
+    reversal_tween: ScalarKeyFrameAnimation,
     progress: HSTRING,
     pub(super) props: CompositionPropertySet,
     pub(super) body_visual: ShapeVisual,
@@ -169,7 +185,7 @@ impl RetainedShell {
 
         CounterBank::inc(&counters.geometry_recreations);
 
-        CounterBank::inc(&counters.animation_creations);
+        CounterBank::add(&counters.animation_creations, 2);
         let tween = c.CreateScalarKeyFrameAnimation()?;
         tween.InsertKeyFrame(0., 0.)?;
         tween.InsertKeyFrameWithEasingFunction(
@@ -180,8 +196,19 @@ impl RetainedShell {
                 Vector2 { x: 0.36, y: 1. },
             )?,
         )?;
+        let reversal_tween = c.CreateScalarKeyFrameAnimation()?;
+        reversal_tween.InsertKeyFrame(0., 0.)?;
+        reversal_tween.InsertKeyFrameWithEasingFunction(
+            1.,
+            1.,
+            &c.CreateCubicBezierEasingFunction(
+                Vector2 { x: 0.28, y: 0.05 },
+                Vector2 { x: 0.25, y: 1. },
+            )?,
+        )?;
         let shell = Self {
             tween,
+            reversal_tween,
             progress: HSTRING::from("Progress"),
             props,
             body_visual,
@@ -399,11 +426,25 @@ impl RetainedShell {
             self.props.InsertScalar(&HSTRING::from(name), b)?;
         }
         self.props.InsertScalar(&self.progress, 1.)?;
+        let reversing = was_in_flight
+            && duration_ms > 0
+            && self.track.as_ref().is_some_and(|prev| {
+                let dh_prev = prev.to.h - prev.from.h;
+                let dh_next = target.h - from.h;
+                let dw_prev = prev.to.w - prev.from.w;
+                let dw_next = target.w - from.w;
+                dh_prev * dh_next < -1.0 || dw_prev * dw_next < -1.0
+            });
         if duration_ms > 0 {
-            let mut span = self.tween.Duration()?;
+            let active_tween = if reversing {
+                &self.reversal_tween
+            } else {
+                &self.tween
+            };
+            let mut span = active_tween.Duration()?;
             span.duration = duration_ms as i64 * TICKS_PER_MS;
-            self.tween.SetDuration(span)?;
-            self.props.StartAnimation(&self.progress, &self.tween)?;
+            active_tween.SetDuration(span)?;
+            self.props.StartAnimation(&self.progress, active_tween)?;
             CounterBank::inc(&counters.animation_starts);
         }
         CounterBank::inc(&counters.property_updates);
@@ -412,6 +453,7 @@ impl RetainedShell {
             to: target,
             start: now,
             duration_ms,
+            reversing,
         });
         self.current_target = Some(target);
         CounterBank::add(&counters.stage_shell_us, t0.elapsed().as_micros() as u64);
@@ -559,5 +601,19 @@ mod tests {
         assert!((mid.h - 106.0).abs() < 0.01);
         assert!((mid.r - 19.5).abs() < 0.01);
         assert!((mid.s - 13.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn reversal_curve_is_monotonic_and_softer_at_launch() {
+        assert_eq!(eval_reversal_curve(0.0), 0.0);
+        assert_eq!(eval_reversal_curve(1.0), 1.0);
+        let mut prev = 0.0f32;
+        for i in 1..=20 {
+            let v = eval_reversal_curve(i as f32 / 20.0);
+            assert!(v >= prev && v <= 1.0);
+            prev = v;
+        }
+        // Reversal curve should ease out of the previous trajectory softer than standard ease-out.
+        assert!(eval_reversal_curve(0.10) < eval_ease_out(0.10));
     }
 }

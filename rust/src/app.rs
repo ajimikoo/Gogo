@@ -47,7 +47,7 @@ use windows::Win32::{
 
 mod audit;
 mod input;
-mod widgets;
+pub(crate) mod widgets;
 
 const MEDIA: u32 = WM_APP + 22;
 const DEVICE: u32 = WM_APP + 23;
@@ -123,6 +123,13 @@ pub fn run() -> Result<(), String> {
     set_dpi_awareness();
     metrics::init_from_env();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(path) = args
+        .windows(2)
+        .find(|a| a[0] == "--memory-profile")
+        .map(|a| std::path::PathBuf::from(&a[1]))
+    {
+        return crate::render::run_memory_checkpoint_profile(&path);
+    }
     let selection = crate::render::Selection::parse(&args)?;
     let click_test = args.iter().any(|a| a == "--click-test");
     let compositor_proof = args.iter().any(|a| a == "--compositor-proof");

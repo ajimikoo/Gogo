@@ -38,7 +38,7 @@ static bool click(POINT pt, HWND expected) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 2) return 1;
+    if (argc < 2 || argc > 3) return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -58,7 +58,9 @@ int wmain(int argc, wchar_t** argv) {
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdOutput = si.hStdError = wr;
     PROCESS_INFORMATION pi{};
+    bool motionMode = (argc >= 3 && std::wstring(argv[2]) == L"--motion");
     SetEnvironmentVariableW(L"GOGO_RECEIVER_PROBE", L"1");
+    if (motionMode) SetEnvironmentVariableW(L"GOGO_RECEIVER_MOTION", L"1");
     wchar_t args[] = L"GogoIsland.exe --renderer compositor --click-test";
     if (!CreateProcessW(argv[1], args, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return 5;
     CloseHandle(wr);
@@ -66,8 +68,9 @@ int wmain(int argc, wchar_t** argv) {
     std::string log;
     char buf[512];
     DWORD count{};
-    while (log.find("probe ") == std::string::npos ||
-           log.find('\n', log.find("probe ")) == std::string::npos) {
+    const std::string tag = motionMode ? "motion " : "probe ";
+    while (log.find(tag) == std::string::npos ||
+           log.find('\n', log.find(tag)) == std::string::npos) {
         if (!ReadFile(rd, buf, sizeof(buf), &count, nullptr) || !count) {
             std::printf("%s", log.c_str());
             return 6;
@@ -75,8 +78,48 @@ int wmain(int argc, wchar_t** argv) {
         log.append(buf, count);
     }
     uintptr_t handle{};
+    std::istringstream fields(log.substr(log.find(tag) + tag.size()));
+    if (motionMode) {
+        POINT corner{}, shoulderOut{}, control{}, vacated{};
+        if (!(fields >> handle >> corner.x >> corner.y >> shoulderOut.x >> shoulderOut.y
+                     >> control.x >> control.y >> vacated.x >> vacated.y)) return 7;
+        HWND island = reinterpret_cast<HWND>(handle);
+        DWORD owner{};
+        if (!GetWindowThreadProcessId(island, &owner) || owner != pi.dwProcessId) return 8;
+        RECT rect{};
+        if (!GetWindowRect(island, &rect) || !SetWindowPos(receiver, island, rect.left, rect.top,
+            rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE | SWP_SHOWWINDOW)) return 9;
+        // Mid-expansion (~60ms into 240ms expand)
+        pump(60);
+        bool expCorner = click(corner, receiver);
+        bool expShoulder = click(shoulderOut, receiver);
+        bool expInside = click(control, island);
+        bool noFocusExp = (GetForegroundWindow() != island);
+        // Wait into active collapse (~380ms total -> ~60ms into collapse)
+        pump(320);
+        HWND vacatedDuringCollapse = WindowFromPoint(vacated);
+        bool colCorner = click(corner, receiver);
+        // Wait for deferred settle (~300ms after collapse start)
+        pump(320);
+        bool colVacatedSettled = click(vacated, receiver);
+        bool noFocusFinal = (GetForegroundWindow() != island);
+        SetCursorPos(saved.x, saved.y);
+        pump(80);
+        DestroyWindow(receiver);
+        DWORD exitCode = STILL_ACTIVE;
+        WaitForSingleObject(pi.hProcess, 7000);
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        CloseHandle(pi.hProcess);
+        CloseHandle(rd);
+        std::printf(
+            "motion_probe exp_corner=%d exp_shoulder=%d exp_inside=%d col_corner=%d vacated_during_collapse_is_island=%d col_vacated_settled=%d no_focus_steal=%d clicks=%d overlay_exit=%lu\n",
+            expCorner, expShoulder, expInside, colCorner,
+            vacatedDuringCollapse == island ? 1 : 0,
+            colVacatedSettled, (noFocusExp && noFocusFinal) ? 1 : 0, clicks, exitCode);
+        return (expCorner && expShoulder && expInside && colCorner && colVacatedSettled &&
+                noFocusExp && noFocusFinal && exitCode == 0) ? 0 : 10;
+    }
     POINT corner{}, control{};
-    std::istringstream fields(log.substr(log.find("probe ") + 6));
     if (!(fields >> handle >> corner.x >> corner.y >> control.x >> control.y)) return 7;
     HWND island = reinterpret_cast<HWND>(handle);
     DWORD owner{};
@@ -90,6 +133,7 @@ int wmain(int argc, wchar_t** argv) {
     pump(15);
     SetWindowPos(receiver, island, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
     bool inside = outside && clicks == 1 && click(control, island);
+    bool noFocus = (GetForegroundWindow() != island);
     SetCursorPos(saved.x, saved.y);
     pump(120);
     DestroyWindow(receiver);
@@ -98,8 +142,8 @@ int wmain(int argc, wchar_t** argv) {
     GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hProcess);
     CloseHandle(rd);
-    std::printf("corner=(%ld,%ld) control=(%ld,%ld) outside=%d received=%d inside=%d overlay_exit=%lu\n",
-        corner.x, corner.y, control.x, control.y, outside, clicks, inside, exitCode);
-    return outside && inside && clicks == 1 && exitCode == 0 ? 0 : 10;
+    std::printf("corner=(%ld,%ld) control=(%ld,%ld) outside=%d received=%d inside=%d no_focus_steal=%d overlay_exit=%lu\n",
+        corner.x, corner.y, control.x, control.y, outside, clicks, inside, noFocus ? 1 : 0, exitCode);
+    return outside && inside && noFocus && clicks == 1 && exitCode == 0 ? 0 : 10;
 }
 

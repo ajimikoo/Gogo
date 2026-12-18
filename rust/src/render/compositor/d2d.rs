@@ -32,10 +32,11 @@ use windows::{
 
 pub(super) type Rgba = (u8, u8, u8, u8);
 
-pub(super) const MAX_BRUSH_CACHE: usize = 64;
-pub(super) const MAX_TEXT_FORMAT_CACHE: usize = 64;
-pub(super) const MAX_SURFACE_CACHE: usize = 72;
-pub(super) const MAX_COVER_LRU: usize = 4;
+pub(super) const MAX_BRUSH_CACHE: usize = 32;
+pub(super) const MAX_TEXT_FORMAT_CACHE: usize = 24;
+pub(super) const MAX_SURFACE_CACHE: usize = 40;
+pub(super) const MAX_SURFACE_CACHE_BYTES: usize = 1_536 * 1024;
+pub(super) const MAX_COVER_LRU: usize = 3;
 
 pub(super) struct Device {
     pub(super) graphics: CompositionGraphicsDevice,
@@ -336,30 +337,40 @@ struct SurfaceCacheEntry {
     _surface: CompositionDrawingSurface,
     brush: CompositionSurfaceBrush,
     last_use: u64,
+    bytes: usize,
 }
 
 pub(super) struct SurfaceCache {
     entries: HashMap<u64, SurfaceCacheEntry>,
     clock: u64,
     max_entries: usize,
+    max_bytes: usize,
+    total_bytes: usize,
 }
 
 impl SurfaceCache {
     pub(super) fn new(max_entries: usize) -> Self {
         Self {
-            entries: HashMap::with_capacity(max_entries.min(96)),
+            entries: HashMap::with_capacity(max_entries.min(64)),
             clock: 0,
             max_entries: max_entries.max(8),
+            max_bytes: MAX_SURFACE_CACHE_BYTES,
+            total_bytes: 0,
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.clock = 0;
+        self.total_bytes = 0;
     }
 
     pub(super) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    pub(super) fn estimated_bytes(&self) -> usize {
+        self.total_bytes
     }
 
     pub(super) fn get_or_paint<F>(
@@ -383,15 +394,25 @@ impl SurfaceCache {
         }
         CounterBank::inc(&counters.surface_cache_misses);
 
-        if self.entries.len() >= self.max_entries {
-            if let Some((&evict_k, _)) = self.entries.iter().min_by_key(|(_, v)| v.last_use) {
-                self.entries.remove(&evict_k);
-                CounterBank::inc(&counters.surface_cache_evictions);
-            }
-        }
-
         let w = px_dim.0.max(1) as f32;
         let h = px_dim.1.max(1) as f32;
+        let bytes = (px_dim.0.max(1) as usize)
+            .saturating_mul(px_dim.1.max(1) as usize)
+            .saturating_mul(4);
+
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.max_entries
+                || self.total_bytes.saturating_add(bytes) > self.max_bytes)
+        {
+            if let Some((&evict_k, _)) = self.entries.iter().min_by_key(|(_, v)| v.last_use) {
+                if let Some(removed) = self.entries.remove(&evict_k) {
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                }
+                CounterBank::inc(&counters.surface_cache_evictions);
+            } else {
+                break;
+            }
+        }
         let surface = graphics.CreateDrawingSurface(
             Size {
                 Width: w,
@@ -408,41 +429,55 @@ impl SurfaceCache {
         brush.SetStretch(CompositionStretch::Fill)?;
         brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
 
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
         self.entries.insert(
             key,
             SurfaceCacheEntry {
                 _surface: surface,
                 brush: brush.clone(),
                 last_use: self.clock,
+                bytes,
             },
         );
         Ok(brush)
     }
 }
 
-/// Bounded 4-entry LRU cache for decoded album covers, keeping the backing
+/// Bounded LRU cache for decoded album covers, keeping the backing
 /// `CompositionDrawingSurface` alive alongside its `CompositionSurfaceBrush`.
 pub(super) struct CoverLru {
-    entries: Vec<(u64, CompositionDrawingSurface, CompositionSurfaceBrush)>,
+    entries: Vec<(
+        u64,
+        CompositionDrawingSurface,
+        CompositionSurfaceBrush,
+        usize,
+    )>,
+    total_bytes: usize,
 }
 
 impl CoverLru {
     pub(super) fn new() -> Self {
         Self {
             entries: Vec::with_capacity(MAX_COVER_LRU),
+            total_bytes: 0,
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.entries.clear();
+        self.total_bytes = 0;
     }
 
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
 
+    pub(super) fn estimated_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
     pub(super) fn get(&mut self, hash: u64) -> Option<CompositionSurfaceBrush> {
-        let pos = self.entries.iter().position(|(h, _, _)| *h == hash)?;
+        let pos = self.entries.iter().position(|(h, _, _, _)| *h == hash)?;
         let entry = self.entries.remove(pos);
         let brush = entry.2.clone();
         self.entries.push(entry);
@@ -454,14 +489,63 @@ impl CoverLru {
         hash: u64,
         surface: CompositionDrawingSurface,
         brush: CompositionSurfaceBrush,
+        bytes: usize,
     ) {
-        if let Some(pos) = self.entries.iter().position(|(h, _, _)| *h == hash) {
-            self.entries.remove(pos);
+        if let Some(pos) = self.entries.iter().position(|(h, _, _, _)| *h == hash) {
+            let removed = self.entries.remove(pos);
+            self.total_bytes = self.total_bytes.saturating_sub(removed.3);
         } else if self.entries.len() >= MAX_COVER_LRU {
-            self.entries.remove(0);
+            let removed = self.entries.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(removed.3);
         }
-        self.entries.push((hash, surface, brush));
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.push((hash, surface, brush, bytes));
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct DxgiMemoryInfo {
+    pub local_usage_bytes: u64,
+    pub local_budget_bytes: u64,
+    pub nonlocal_usage_bytes: u64,
+}
+
+pub(super) fn query_dxgi_memory_info(d3d: &ID3D11Device) -> DxgiMemoryInfo {
+    let mut info = DxgiMemoryInfo::default();
+    unsafe {
+        if let Ok(dxgi_dev) = d3d.cast::<IDXGIDevice>() {
+            if let Ok(adapter) = dxgi_dev.GetAdapter() {
+                if let Ok(adapter3) =
+                    adapter.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter3>()
+                {
+                    let mut local = Default::default();
+                    if adapter3
+                        .QueryVideoMemoryInfo(
+                            0,
+                            windows::Win32::Graphics::Dxgi::DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                            &mut local,
+                        )
+                        .is_ok()
+                    {
+                        info.local_usage_bytes = local.CurrentUsage;
+                        info.local_budget_bytes = local.Budget;
+                    }
+                    let mut nonlocal = Default::default();
+                    if adapter3
+                        .QueryVideoMemoryInfo(
+                            0,
+                            windows::Win32::Graphics::Dxgi::DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+                            &mut nonlocal,
+                        )
+                        .is_ok()
+                    {
+                        info.nonlocal_usage_bytes = nonlocal.CurrentUsage;
+                    }
+                }
+            }
+        }
+    }
+    info
 }
 
 #[cfg(test)]
@@ -478,6 +562,9 @@ mod tests {
     fn surface_cache_capacity_is_bounded() {
         let cache = SurfaceCache::new(MAX_SURFACE_CACHE);
         assert_eq!(cache.len(), 0);
+        assert_eq!(cache.total_bytes, 0);
         assert!(cache.max_entries <= MAX_SURFACE_CACHE);
+        const { assert!(MAX_SURFACE_CACHE_BYTES <= 2 * 1024 * 1024) };
+        const { assert!(MAX_COVER_LRU <= 4) };
     }
 }

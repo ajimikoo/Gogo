@@ -196,6 +196,22 @@ impl ElementId {
             Self::Cover | Self::SeekFill | Self::HudFill | Self::DeviceVolFill | Self::MusicVolFill
         )
     }
+
+    /// Ticking/changing numeric or clock labels that should repaint in-place on a
+    /// dedicated layer surface rather than polluting the shared `SurfaceCache`.
+    pub(super) fn is_volatile_text(self) -> bool {
+        matches!(
+            self,
+            Self::TimeMainDisplay
+                | Self::TimeElapsed
+                | Self::TimeDuration
+                | Self::CompactClock
+                | Self::HeaderClock
+                | Self::HudValue
+                | Self::MusicVolPct
+                | Self::DeviceVolPct
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

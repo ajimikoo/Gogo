@@ -229,11 +229,20 @@ impl Host {
     }
 
     pub fn pending_region_settle_delay_ms(&self) -> Option<u64> {
-        self.region.pending_settle_delay_ms()
+        match (
+            self.region.pending_settle_delay_ms(),
+            self.content.pending_exit_delay_ms(),
+        ) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
-    /// Applies any deferred collapse region shrink once the compositor animation settles.
+    /// Applies any deferred collapse region shrink and hides finished exiting content layers.
     pub fn settle_region(&mut self) -> bool {
+        let _ = self.content.finish_exiting(Instant::now(), &self.counters);
         match self.region.settle(self.hwnd(), &self.counters) {
             Ok(applied) => applied,
             Err(e) => {
@@ -366,8 +375,8 @@ impl Host {
         let duration_ms = self.transition_duration_ms(&u);
         let is_notch = u.shape == 0;
         let dpi = self.dpi;
-        let w_px = (u.body_w * dpi).max(1.0);
-        let h_px = (u.body_h * dpi).max(1.0);
+        let w_px = (u.body_w * dpi).round().max(1.0);
+        let h_px = (u.body_h * dpi).round().max(1.0);
         let r_px = (u.corner_radius * dpi).clamp(0.0, (w_px * 0.5).min(h_px));
         let s_px = if is_notch {
             (u.shoulder * dpi).clamp(0.0, (h_px - r_px).max(0.0))
@@ -375,8 +384,8 @@ impl Host {
             0.0
         };
         let target = ShellTarget {
-            x: u.body_x * dpi,
-            y: u.body_y * dpi,
+            x: (u.body_x * dpi).round(),
+            y: (u.body_y * dpi).round(),
             w: w_px,
             h: h_px,
             r: r_px,
@@ -563,6 +572,439 @@ impl Host {
         *self.last_capture_provenance.borrow_mut() = provenance;
         frame
     }
+
+    pub fn dxgi_memory_info(&self) -> (u64, u64, u64) {
+        let m = d2d::query_dxgi_memory_info(&self.device.d3d);
+        (
+            m.local_usage_bytes,
+            m.local_budget_bytes,
+            m.nonlocal_usage_bytes,
+        )
+    }
+
+    pub fn cache_bytes(&self) -> (usize, usize) {
+        (
+            self.content.surface_cache_bytes(),
+            self.content.cover_lru_bytes(),
+        )
+    }
+}
+
+/// Phase A diagnostic: measure process, GDI/USER, handle, DXGI GPU memory, and
+/// compositor cache checkpoints from raw startup through 1,000 transitions and idle.
+pub fn run_memory_checkpoint_profile(
+    out_path: &std::path::Path,
+) -> std::result::Result<(), String> {
+    use crate::core::model::AppEvent::*;
+    use crate::core::model::{
+        AppState, DeviceStatus, Language, OverlayShape, PanelMode, PanelScale,
+    };
+    use crate::core::state_machine::StateMachine;
+    use crate::platform::win_util::{primary_monitor, query_process_memory_metrics};
+    use crate::runtime::registry::PRODUCTION_WIDGETS;
+    use crate::shell::geometry::compute_geometry_for_state_with_width;
+    use windows::Win32::Graphics::{
+        Direct2D::*, Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, DirectWrite::*,
+        Dxgi::IDXGIDevice,
+    };
+    use windows::Win32::System::WinRT::Composition::ICompositorInterop;
+
+    let mut csv = String::from(
+        "checkpoint,working_set_mib,private_ws_mib,private_commit_mib,peak_ws_mib,peak_commit_mib,dxgi_local_mib,dxgi_budget_mib,dxgi_nonlocal_mib,handles,gdi_objects,user_objects,active_layers,pooled_layers,surface_cache_entries,surface_cache_kb,cover_lru_entries,cover_lru_kb,anim_creations,anim_starts\n",
+    );
+    let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let mut record = |label: &str,
+                      dxgi: (u64, u64, u64),
+                      rc: CompositorResourceCounts,
+                      cache_kb: (f64, f64),
+                      stats: CompositorStats| {
+        let m = query_process_memory_metrics();
+        csv.push_str(&format!(
+            "{label},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{:.1},{},{:.1},{},{}\n",
+            mib(m.working_set_bytes),
+            mib(m.private_working_set_bytes),
+            mib(m.private_commit_bytes),
+            mib(m.peak_working_set_bytes),
+            mib(m.peak_pagefile_bytes),
+            mib(dxgi.0),
+            mib(dxgi.1),
+            mib(dxgi.2),
+            m.handle_count,
+            m.gdi_objects,
+            m.user_objects,
+            rc.active_layers,
+            rc.pooled_layers,
+            rc.surface_cache_entries,
+            cache_kb.0,
+            rc.cover_lru_entries,
+            cache_kb.1,
+            stats.animation_creations,
+            stats.animation_starts,
+        ));
+    };
+
+    let pump_msgs = |ms: u64| {
+        let start = Instant::now();
+        let mut msg = MSG::default();
+        loop {
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if start.elapsed().as_millis() as u64 >= ms {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    // 1. Process startup
+    record(
+        "01_process_startup",
+        (0, 0, 0),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 2. Win32 window creation
+    let window = Window(create_overlay_window(true)?);
+    record(
+        "02_win32_window",
+        (0, 0, 0),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 3. Composition initialization
+    let (apt, queue, c, target) = (|| -> Result<_> {
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)?;
+        }
+        let apt = Apartment;
+        let queue = DispatcherGuard(unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: std::mem::size_of::<DispatcherQueueOptions>() as _,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            })?
+        });
+        let c = Compositor::new()?;
+        let target = unsafe {
+            c.cast::<ICompositorDesktopInterop>()?
+                .CreateDesktopWindowTarget(window.0, true)?
+        };
+        Ok((apt, queue, c, target))
+    })()
+    .map_err(|e| format!("Composition init failed: {e}"))?;
+    record(
+        "03_composition_init",
+        (0, 0, 0),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 4. D3D11 device initialization
+    let d3d: ID3D11Device = unsafe {
+        let mut d = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut d),
+            None,
+            None,
+        )
+        .map_err(|e| format!("D3D11CreateDevice failed: {e}"))?;
+        d.ok_or_else(|| "D3D11CreateDevice returned None".to_string())?
+    };
+    let dxgi_info = d2d::query_dxgi_memory_info(&d3d);
+    record(
+        "04_d3d11_device",
+        (
+            dxgi_info.local_usage_bytes,
+            dxgi_info.local_budget_bytes,
+            dxgi_info.nonlocal_usage_bytes,
+        ),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 5. Direct2D + CompositionGraphicsDevice initialization
+    let (d2d_device, d2d_factory, graphics) = unsafe {
+        let dx: IDXGIDevice = d3d.cast().map_err(|e| e.to_string())?;
+        let d2d_device = D2D1CreateDevice(&dx, None).map_err(|e| e.to_string())?;
+        let d2d_factory: ID2D1Factory1 = d2d_device
+            .GetFactory()
+            .map_err(|e| e.to_string())?
+            .cast()
+            .map_err(|e| e.to_string())?;
+        let graphics = c
+            .cast::<ICompositorInterop>()
+            .map_err(|e| e.to_string())?
+            .CreateGraphicsDevice(&d2d_device)
+            .map_err(|e| e.to_string())?;
+        (d2d_device, d2d_factory, graphics)
+    };
+    let dxgi_info = d2d::query_dxgi_memory_info(&d3d);
+    record(
+        "05_d2d_init",
+        (
+            dxgi_info.local_usage_bytes,
+            dxgi_info.local_budget_bytes,
+            dxgi_info.nonlocal_usage_bytes,
+        ),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 6. DirectWrite initialization
+    let write: IDWriteFactory =
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| e.to_string())? };
+    let dxgi_info = d2d::query_dxgi_memory_info(&d3d);
+    record(
+        "06_dwrite_init",
+        (
+            dxgi_info.local_usage_bytes,
+            dxgi_info.local_budget_bytes,
+            dxgi_info.nonlocal_usage_bytes,
+        ),
+        Default::default(),
+        (0.0, 0.0),
+        Default::default(),
+    );
+
+    // 7. Shell construction
+    let counters = CounterBank::default();
+    let shell = RetainedShell::new(&c, &counters).map_err(|e| e.to_string())?;
+    let content_container = c.CreateContainerVisual().map_err(|e| e.to_string())?;
+    content_container
+        .SetClip(&shell.content_clip)
+        .map_err(|e| e.to_string())?;
+    let root = c.CreateContainerVisual().map_err(|e| e.to_string())?;
+    let children = root.Children().map_err(|e| e.to_string())?;
+    children
+        .InsertAtTop(&shell.left_shoulder)
+        .map_err(|e| e.to_string())?;
+    children
+        .InsertAtTop(&shell.right_shoulder)
+        .map_err(|e| e.to_string())?;
+    children
+        .InsertAtTop(&shell.body_visual)
+        .map_err(|e| e.to_string())?;
+    children
+        .InsertAtTop(&content_container)
+        .map_err(|e| e.to_string())?;
+    target.SetRoot(&root).map_err(|e| e.to_string())?;
+    let dxgi_info = d2d::query_dxgi_memory_info(&d3d);
+    record(
+        "07_shell_construction",
+        (
+            dxgi_info.local_usage_bytes,
+            dxgi_info.local_budget_bytes,
+            dxgi_info.nonlocal_usage_bytes,
+        ),
+        Default::default(),
+        (0.0, 0.0),
+        counters.snapshot(),
+    );
+
+    // 8. Persistent animation initialization
+    let content = ContentScene::new(&c, &counters).map_err(|e| e.to_string())?;
+    let device = Device {
+        graphics,
+        d3d,
+        d2d_device,
+        d2d_factory,
+        write,
+    };
+    let mut host = Host {
+        counters,
+        shell,
+        content_container,
+        content,
+        region: RegionController::new(),
+        device,
+        _target: target,
+        c,
+        window,
+        _queue: queue,
+        _apt: apt,
+        dpi: 1.0,
+        canvas_px: (0, 0),
+        shown: false,
+        state: None,
+        prev_visual_state: None,
+        dirty: true,
+        last_submitted_outcome: None,
+        last_capture_provenance: RefCell::new(CaptureProvenance::NotCaptured),
+        next_retry_at: None,
+        retry_backoff_ms: 100,
+    };
+    let mon = primary_monitor();
+    let dpi = mon.dpi_scale;
+    host.set_canvas(480.0, 282.0, dpi)?;
+    record(
+        "08_persistent_animations",
+        host.dxgi_memory_info(),
+        host.resource_counts(),
+        (
+            host.cache_bytes().0 as f64 / 1024.0,
+            host.cache_bytes().1 as f64 / 1024.0,
+        ),
+        host.stats(),
+    );
+
+    let mut sm = StateMachine::new(AppState {
+        grid_modes: PRODUCTION_WIDGETS.modes().collect(),
+        ..Default::default()
+    });
+    let mut t = 1_000u64;
+    for ev in [
+        SetReducedMotion(false),
+        SetLanguage(Language::En),
+        SetScale(PanelScale::Standard),
+        SetShape(OverlayShape::Notch),
+        ClockUpdated {
+            hour: 21,
+            minute: 43,
+            text: "21:43".into(),
+        },
+        ClearMedia,
+    ] {
+        sm.handle_event(&ev, t);
+    }
+
+    let render_step = |host: &mut Host, sm: &StateMachine, t: u64| {
+        let compact_w = crate::shell::geometry::estimate_compact_width_dip(sm.state());
+        let g = compute_geometry_for_state_with_width(sm.state(), mon.work_area, dpi, compact_w);
+        let ui = crate::app::widgets::snapshot_with_target(sm.state(), &g, &g, t);
+        host.apply(&ui);
+        let _ = host.render_now_timed();
+    };
+
+    let mut snap_host = |label: &str, host: &Host| {
+        let (sb, cb) = host.cache_bytes();
+        record(
+            label,
+            host.dxgi_memory_info(),
+            host.resource_counts(),
+            (sb as f64 / 1024.0, cb as f64 / 1024.0),
+            host.stats(),
+        );
+    };
+
+    // 9. First idle
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("09_first_idle", &host);
+
+    // 10. First compact music
+    t += 100;
+    sm.handle_event(&ToggleSimulatedMedia, t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("10_first_compact_music", &host);
+
+    // 11. First expansion
+    t += 100;
+    sm.handle_event(&PointerHoverChanged(true), t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("11_first_expansion", &host);
+
+    // 12. First lyrics view
+    t += 100;
+    sm.handle_event(&ToggleLyricsClicked, t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("12_first_lyrics", &host);
+    sm.handle_event(&ToggleLyricsClicked, t + 10);
+
+    // 13. First device view
+    t += 100;
+    sm.handle_event(&SelectMode(PanelMode::Device), t);
+    sm.handle_event(
+        &RealDeviceUpdated {
+            device: DeviceStatus {
+                audio_available: true,
+                volume_pct: 72,
+                muted: false,
+                output_name: "Speakers (Realtek Audio)".into(),
+                has_battery: true,
+                battery_pct: 84,
+                charging: true,
+                brightness_supported: true,
+                brightness_pct: 65,
+            },
+            suppress_hud: true,
+        },
+        t,
+    );
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("13_first_device", &host);
+
+    // 14. First focus view
+    t += 100;
+    sm.handle_event(&SelectMode(PanelMode::Focus), t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("14_first_focus", &host);
+
+    // 15. First mode grid
+    t += 100;
+    sm.handle_event(&ToggleModeGrid, t);
+    render_step(&mut host, &sm, t);
+    pump_msgs(40);
+    snap_host("15_first_mode_grid", &host);
+    sm.handle_event(&ToggleModeGrid, t + 10);
+    sm.handle_event(&SelectMode(PanelMode::Music), t + 20);
+
+    // 16. After 1,000 transitions (expand/collapse + playback ticks)
+    for i in 0..500u64 {
+        t += 120;
+        sm.handle_event(&PointerHoverChanged(true), t);
+        if i % 5 == 0 {
+            sm.handle_event(&PlaybackTick1s, t);
+        }
+        render_step(&mut host, &sm, t);
+        t += 120;
+        sm.handle_event(&PointerHoverChanged(false), t);
+        sm.tick(t + 100);
+        render_step(&mut host, &sm, t + 100);
+        if i % 10 == 0 {
+            pump_msgs(2);
+        }
+    }
+    pump_msgs(40);
+    snap_host("16_after_1000_transitions", &host);
+
+    // 17. After settlement
+    pump_msgs(320);
+    let _ = host.settle_region();
+    pump_msgs(60);
+    snap_host("17_after_settlement", &host);
+
+    // 18. After prolonged idle (10 s)
+    pump_msgs(10_000);
+    snap_host("18_after_prolonged_idle", &host);
+
+    if let Some(parent) = out_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(out_path, &csv).map_err(|e| format!("write memory profile failed: {e}"))?;
+    print!("{csv}");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -648,5 +1090,123 @@ mod recovery_tests {
         host.next_retry_at = Some(Instant::now());
         host.render_now_timed();
         assert!(host.next_recovery_delay_ms().is_none());
+    }
+
+    /// Exercises device-loss recovery through a real Win32 `SetTimer`/`WM_TIMER`
+    /// message loop without mutating `next_retry_at` directly.
+    #[test]
+    #[ignore = "requires interactive Windows composition and D3D hardware"]
+    fn recover_via_production_event_loop() {
+        use std::cell::RefCell;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, KillTimer, PeekMessageW, SetTimer, TranslateMessage, MSG, PM_REMOVE,
+            WM_TIMER,
+        };
+
+        let host = RefCell::new(Host::new().unwrap());
+        host.borrow_mut().set_canvas(480., 282., 1.25).unwrap();
+        let mut ui = UiState {
+            visible: true,
+            visual_state: visual_state::COMPACT_MUSIC,
+            has_media: true,
+            title: "Production Loop Recovery".into(),
+            body_x: 144.,
+            body_w: 192.,
+            body_h: 30.,
+            corner_radius: 11.,
+            shoulder: 10.,
+            ..Default::default()
+        };
+        ui.layout.ui_scale = 1.0;
+
+        // First render succeeds cleanly.
+        {
+            let mut h = host.borrow_mut();
+            h.apply(&ui);
+            let step = h.render_now_timed();
+            assert!(step.presented);
+        }
+
+        // Inject a double fault on a new visual update: draw fails with
+        // DXGI_ERROR_DEVICE_REMOVED and the immediate rebuild fails at "init",
+        // leaving the new state pending until the scheduled backoff retry fires.
+        ui.title = "Recovered via WM_TIMER".into();
+        FAILURE.set(Some("init"));
+        {
+            let mut h = host.borrow_mut();
+            h.apply(&ui);
+            h.render_with_update(|_| {
+                Err(windows::core::Error::from_hresult(
+                    windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+                ))
+            });
+            assert!(
+                h.next_recovery_delay_ms().is_some(),
+                "double fault must schedule backoff retry"
+            );
+        }
+
+        // Arm a real Win32 timer on the host's production HWND using the reported delay.
+        const RECOVERY_TIMER_ID: usize = 9001;
+        let hwnd = host.borrow().hwnd();
+        let delay = host.borrow().next_recovery_delay_ms().unwrap().max(16) as u32;
+        let timer_armed = unsafe { SetTimer(Some(hwnd), RECOVERY_TIMER_ID, delay, None) };
+        assert_ne!(timer_armed, 0, "SetTimer must succeed on production HWND");
+
+        // Pump the real Win32 message queue until WM_TIMER fires and drives recovery.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut timer_fired = false;
+        let mut recovered = false;
+        while Instant::now() < deadline && !recovered {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_TIMER && msg.wParam.0 == RECOVERY_TIMER_ID {
+                        timer_fired = true;
+                        let _ = KillTimer(Some(hwnd), RECOVERY_TIMER_ID);
+                        let mut h = host.borrow_mut();
+                        let step = h.render_now_timed();
+                        if h.next_recovery_delay_ms().is_none() && step.presented {
+                            recovered = true;
+                        } else if let Some(next_ms) = h.next_recovery_delay_ms() {
+                            let _ = SetTimer(
+                                Some(hwnd),
+                                RECOVERY_TIMER_ID,
+                                next_ms.max(16) as u32,
+                                None,
+                            );
+                        }
+                    } else {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        unsafe {
+            let _ = KillTimer(Some(hwnd), RECOVERY_TIMER_ID);
+        }
+
+        let h = host.borrow();
+        assert!(timer_fired, "WM_TIMER must fire in production event loop");
+        assert!(recovered, "host must recover automatically via WM_TIMER");
+        assert!(h.next_recovery_delay_ms().is_none());
+        assert_eq!(h.stats().d2d_begin_draw_calls, h.stats().d2d_end_draw_calls);
+        assert!(h.resource_counts().active_layers > 0);
+        assert_eq!(h.submitted_shell_bounds_dip().unwrap().2, 192.0);
+    }
+
+    #[test]
+    fn volatile_text_ids_are_classified_correctly() {
+        use super::components::ElementId;
+        assert!(ElementId::CompactClock.is_volatile_text());
+        assert!(ElementId::HeaderClock.is_volatile_text());
+        assert!(ElementId::TimeElapsed.is_volatile_text());
+        assert!(ElementId::TimeDuration.is_volatile_text());
+        assert!(ElementId::TimeMainDisplay.is_volatile_text());
+        assert!(ElementId::HudValue.is_volatile_text());
+        assert!(!ElementId::TrackTitle.is_volatile_text());
+        assert!(!ElementId::TrackArtist.is_volatile_text());
     }
 }

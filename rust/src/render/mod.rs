@@ -6,7 +6,8 @@ use crate::ui::{
     UiState,
 };
 pub use compositor::{
-    query_dwm_timing_info, CaptureProvenance, CompositorResourceCounts, CompositorStats,
+    query_dwm_timing_info, run_memory_checkpoint_profile, CaptureProvenance,
+    CompositorResourceCounts, CompositorStats,
 };
 pub(crate) use native::capture::pump_capture;
 use windows::Win32::Foundation::HWND;

@@ -419,9 +419,14 @@ pub struct ProcessMemoryMetrics {
     pub working_set_bytes: u64,
     pub private_working_set_bytes: u64,
     pub private_commit_bytes: u64,
+    pub peak_working_set_bytes: u64,
+    pub peak_pagefile_bytes: u64,
+    pub handle_count: u32,
+    pub gdi_objects: u32,
+    pub user_objects: u32,
 }
 
-/// Query current process memory metrics directly from Win32 kernel32/PSAPI.
+/// Query current process memory, handle, and GDI/USER object metrics directly from Win32.
 pub fn query_process_memory_metrics() -> ProcessMemoryMetrics {
     let mut out = ProcessMemoryMetrics::default();
     unsafe {
@@ -439,7 +444,21 @@ pub fn query_process_memory_metrics() -> ProcessMemoryMetrics {
         {
             out.working_set_bytes = pmc.WorkingSetSize as u64;
             out.private_commit_bytes = pmc.PrivateUsage as u64;
+            out.peak_working_set_bytes = pmc.PeakWorkingSetSize as u64;
+            out.peak_pagefile_bytes = pmc.PeakPagefileUsage as u64;
         }
+        let mut handles: u32 = 0;
+        if windows::Win32::System::Threading::GetProcessHandleCount(proc, &mut handles).is_ok() {
+            out.handle_count = handles;
+        }
+        out.gdi_objects = windows::Win32::System::Threading::GetGuiResources(
+            proc,
+            windows::Win32::System::Threading::GR_GDIOBJECTS,
+        );
+        out.user_objects = windows::Win32::System::Threading::GetGuiResources(
+            proc,
+            windows::Win32::System::Threading::GR_USEROBJECTS,
+        );
 
         let mut si = SYSTEM_INFO::default();
         GetSystemInfo(&mut si);

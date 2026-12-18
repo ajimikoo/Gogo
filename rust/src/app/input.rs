@@ -407,6 +407,77 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
 
     let g = geom();
     if std::env::var_os("GOGO_RECEIVER_PROBE").is_some() {
+        let motion_mode = std::env::var_os("GOGO_RECEIVER_MOTION").is_some();
+        if motion_mode {
+            // Start in Compact Music with real animations enabled for in-motion click-through probe.
+            APP.with(|slot| {
+                let mut app = slot.borrow_mut();
+                let app = app.as_mut().unwrap();
+                app.sm.handle_event(&SetReducedMotion(false), now());
+                app.sm.handle_event(&PointerHoverChanged(false), now());
+                app.sm.tick(now() + 120);
+                let g = app.geometry();
+                app.motion.snap_to(&g.metrics, g.shape, g.visible, now());
+                let _ = app.draw();
+                app.overlay.show_overlay();
+            });
+            let g_compact = geom();
+            let screen_x =
+                |x: f32| g_compact.surface_px.x + (x * g_compact.dpi_scale).round() as i32;
+            let screen_y =
+                |y: f32| g_compact.surface_px.y + (y * g_compact.dpi_scale).round() as i32;
+            // Compute expanded geometry to give exact coordinates for active motion clicks.
+            APP.with(|slot| {
+                let mut app = slot.borrow_mut();
+                let app = app.as_mut().unwrap();
+                app.sm.handle_event(&PointerHoverChanged(true), now());
+                let _ = app.draw();
+            });
+            let g_exp = geom();
+            let exp_sx = |x: f32| g_exp.surface_px.x + (x * g_exp.dpi_scale).round() as i32;
+            let exp_sy = |y: f32| g_exp.surface_px.y + (y * g_exp.dpi_scale).round() as i32;
+            // Print: motion <hwnd> <outside_x> <outside_y> <shoulder_out_x> <shoulder_out_y> <inside_x> <inside_y> <vacated_x> <vacated_y>
+            println!(
+                "motion {} {} {} {} {} {} {} {} {}",
+                hwnd.0 as usize,
+                exp_sx(g_exp.local_body.x + 1.),
+                exp_sy(g_exp.local_body.bottom() - 2.),
+                exp_sx(g_exp.local_body.x - g_exp.metrics.shoulder - 8.),
+                exp_sy(g_exp.local_body.y + 4.),
+                exp_sx(g_exp.play_hit.center_x()),
+                exp_sy(g_exp.play_hit.center_y()),
+                screen_x(g_exp.local_body.x + 24.),
+                screen_y(g_exp.local_body.bottom() - 24.),
+            );
+            // Pump 180ms while receiver tests active expansion, then trigger collapse.
+            let t_exp = std::time::Instant::now();
+            while t_exp.elapsed() < std::time::Duration::from_millis(320) {
+                crate::render::pump_capture();
+            }
+            // Start animated collapse (200ms + deferred settle).
+            APP.with(|slot| {
+                let mut app = slot.borrow_mut();
+                let app = app.as_mut().unwrap();
+                let t = now();
+                app.sm.handle_event(&PointerHoverChanged(false), t);
+                app.sm.tick(t + 100);
+                let _ = app.draw();
+            });
+            let t_col = std::time::Instant::now();
+            let mut settled = false;
+            while t_col.elapsed() < std::time::Duration::from_millis(650) {
+                crate::render::pump_capture();
+                if !settled && t_col.elapsed() >= std::time::Duration::from_millis(250) {
+                    APP.with(|slot| {
+                        if let Some(app) = slot.borrow_mut().as_mut() {
+                            let _ = app.overlay.compositor_settle_region();
+                        }
+                    });
+                    settled = true;
+                }
+            }
+            return Ok(());
+        }
         APP.with(|slot| {
             let mut app = slot.borrow_mut();
             let app = app.as_mut().unwrap();
