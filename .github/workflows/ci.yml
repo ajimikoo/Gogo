@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   actionlint:
-    name: Validate Workflows & Release Scripts
+    name: Validate Workflows (actionlint)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -33,7 +33,7 @@ jobs:
           node --test .github/scripts/pr-version.test.mjs
 
   windows-x64:
-    name: Build, Lint, Test & Package (Rust Native Windows x64)
+    name: Build, Test & Verify Package (Windows x64)
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
