@@ -1,42 +1,109 @@
+<#
+.SYNOPSIS
+    Unified Rust Native build and packaging script for GogoIsland.
+
+.DESCRIPTION
+    Builds GogoIsland from the repository root using Cargo (Windows.UI.Composition
+    native backend), optionally runs the test suite, places the executable at
+    build/GogoIsland.exe, and optionally creates a portable build/GogoIsland.zip.
+
+.EXAMPLE
+    .\build.ps1
+    .\build.ps1 -Config Release -Package
+    .\build.ps1 -Config Debug -SkipTests
+#>
+[CmdletBinding()]
 param(
-    [ValidateSet("Release", "Debug")]
+    [ValidateSet("Debug", "Release")]
     [string]$Config = "Release",
+
     [switch]$SkipTests,
-    [switch]$Package
+
+    [switch]$Package,
+
+    [switch]$Offline
 )
 
 $ErrorActionPreference = "Stop"
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-if (-not (Test-Path $vswhere)) {
-    throw "Visual Studio Installer / vswhere.exe not found at $vswhere"
-}
+$ProgressPreference = "SilentlyContinue"
+$RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+Push-Location $RepoRoot
 
-$vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if (-not $vsPath) {
-    throw "MSVC x64 Build Tools not found via vswhere."
-}
-
-$vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
-if (-not (Test-Path $vcvars)) {
-    throw "vcvars64.bat not found at $vcvars"
-}
-
-$root = $PSScriptRoot
-$buildDir = Join-Path $root "build"
-
-$testStep = if ($SkipTests) { "" } else { " && ctest --test-dir `"$buildDir`" --output-on-failure" }
-$cmd = "call `"$vcvars`" >nul && cmake -S `"$root`" -B `"$buildDir`" -G Ninja -DCMAKE_BUILD_TYPE=$Config && cmake --build `"$buildDir`"$testStep"
-cmd /c $cmd
-if ($LASTEXITCODE -ne 0) {
-    throw "Build or tests failed with exit code $LASTEXITCODE"
-}
-
-if ($Package) {
-    $exe = Join-Path $buildDir "GogoIsland.exe"
-    $relTool = Join-Path $buildDir "release_tool.exe"
-    $distDir = Join-Path $root "dist"
-    & $relTool package-portable --exe $exe --repo-root $root --out-dir $distDir
-    if ($LASTEXITCODE -ne 0) {
-        throw "Packaging failed with exit code $LASTEXITCODE"
+try {
+    $cargoArgs = @("--locked")
+    if ($Offline) {
+        $cargoArgs += "--offline"
     }
+
+    if (-not $SkipTests) {
+        Write-Host "==> Running Rust test suite..." -ForegroundColor Cyan
+        & cargo test @cargoArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo test failed with exit code $LASTEXITCODE"
+        }
+    }
+
+    $buildArgs = @("build") + $cargoArgs + @("--bin", "GogoIsland")
+    $targetSubdir = "debug"
+    if ($Config -eq "Release") {
+        $buildArgs += "--release"
+        $targetSubdir = "release"
+    }
+
+    Write-Host "==> Building GogoIsland ($Config)..." -ForegroundColor Cyan
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    & cargo @buildArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build failed with exit code $LASTEXITCODE"
+    }
+    $sw.Stop()
+
+    $sourceExe = Join-Path $RepoRoot "target\$targetSubdir\GogoIsland.exe"
+    if (-not (Test-Path $sourceExe)) {
+        throw "Expected executable not found at $sourceExe"
+    }
+
+    $buildDir = Join-Path $RepoRoot "build"
+    New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+
+    $destExe = Join-Path $buildDir "GogoIsland.exe"
+    Copy-Item -Path $sourceExe -Destination $destExe -Force
+
+    $exeInfo = Get-Item $destExe
+    $exeHash = (Get-FileHash -Path $destExe -Algorithm SHA256).Hash
+    Write-Host ("==> Built: {0} ({1:N0} bytes, {2:N2} MiB) in {3:N2}s" -f $destExe, $exeInfo.Length, ($exeInfo.Length / 1MB), $sw.Elapsed.TotalSeconds) -ForegroundColor Green
+    Write-Host "    SHA-256: $exeHash"
+
+    if ($Package) {
+        $zipPath = Join-Path $buildDir "GogoIsland.zip"
+        if (Test-Path $zipPath) {
+            Remove-Item -Path $zipPath -Force
+        }
+
+        $stagingDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gogoisland-stage-" + [System.Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
+        try {
+            Copy-Item -Path $destExe -Destination (Join-Path $stagingDir "GogoIsland.exe") -Force
+            foreach ($doc in @("README.md", "LICENSE")) {
+                $docPath = Join-Path $RepoRoot $doc
+                if (Test-Path $docPath) {
+                    Copy-Item -Path $docPath -Destination (Join-Path $stagingDir $doc) -Force
+                }
+            }
+            Compress-Archive -Path (Join-Path $stagingDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
+        }
+        finally {
+            if (Test-Path $stagingDir) {
+                Remove-Item -Path $stagingDir -Recurse -Force
+            }
+        }
+
+        $zipInfo = Get-Item $zipPath
+        $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
+        Write-Host ("==> Packaged: {0} ({1:N0} bytes, {2:N2} MiB)" -f $zipPath, $zipInfo.Length, ($zipInfo.Length / 1MB)) -ForegroundColor Green
+        Write-Host "    SHA-256: $zipHash"
+    }
+}
+finally {
+    Pop-Location
 }
