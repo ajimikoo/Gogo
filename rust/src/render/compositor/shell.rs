@@ -111,6 +111,8 @@ impl ShellAnimTrack {
 /// Retained GPU-composited shell: 1 `ShapeVisual` body + 2 DPI-cached concave shoulder sprites,
 /// all bound via persistent `ExpressionAnimation`s to `props`.
 pub(super) struct RetainedShell {
+    tween: ScalarKeyFrameAnimation,
+    progress: HSTRING,
     pub(super) props: CompositionPropertySet,
     pub(super) body_visual: ShapeVisual,
     pub(super) body_geom: CompositionRoundedRectangleGeometry,
@@ -136,7 +138,13 @@ impl RetainedShell {
             ("R", 11.0),
             ("S", 10.0),
             ("Notch", 1.0),
-            ("Expand", 0.0),
+            ("Progress", 1.0),
+            ("FromX", 0.),
+            ("FromY", 0.),
+            ("FromW", 120.),
+            ("FromH", 30.),
+            ("FromR", 11.),
+            ("FromS", 10.),
             ("CanvasW", 480.0),
             ("CanvasH", 272.0),
         ] {
@@ -161,7 +169,20 @@ impl RetainedShell {
 
         CounterBank::inc(&counters.geometry_recreations);
 
+        CounterBank::inc(&counters.animation_creations);
+        let tween = c.CreateScalarKeyFrameAnimation()?;
+        tween.InsertKeyFrame(0., 0.)?;
+        tween.InsertKeyFrameWithEasingFunction(
+            1.,
+            1.,
+            &c.CreateCubicBezierEasingFunction(
+                Vector2 { x: 0.22, y: 1. },
+                Vector2 { x: 0.36, y: 1. },
+            )?,
+        )?;
         let shell = Self {
+            tween,
+            progress: HSTRING::from("Progress"),
             props,
             body_visual,
             body_geom,
@@ -191,51 +212,61 @@ impl RetainedShell {
         // while bottom corners retain dynamic GPU-antialiased radius R.
         self.body_geom.StartAnimation(
             &HSTRING::from("Offset"),
-            &bind("Vector2(m.X, m.Notch > 0.5 ? -m.R : m.Y)")?,
+            &bind("Vector2(Lerp(m.FromX,m.X,m.Progress), m.Notch > 0.5 ? -Lerp(m.FromR,m.R,m.Progress) : Lerp(m.FromY,m.Y,m.Progress))")?,
         )?;
         self.body_geom.StartAnimation(
             &HSTRING::from("Size"),
-            &bind("Vector2(m.W, m.Notch > 0.5 ? m.H + m.R : m.H)")?,
+            &bind("Vector2(Lerp(m.FromW,m.W,m.Progress), m.Notch > 0.5 ? Lerp(m.FromH,m.H,m.Progress) + Lerp(m.FromR,m.R,m.Progress) : Lerp(m.FromH,m.H,m.Progress))")?,
         )?;
-        self.body_geom
-            .StartAnimation(&HSTRING::from("CornerRadius"), &bind("Vector2(m.R, m.R)")?)?;
+        self.body_geom.StartAnimation(
+            &HSTRING::from("CornerRadius"),
+            &bind("Vector2(Lerp(m.FromR,m.R,m.Progress), Lerp(m.FromR,m.R,m.Progress))")?,
+        )?;
 
         // Concave shoulders: anchored flush against top-left and top-right of Notch body
         // with 0.5px opaque overlap to guarantee zero hairline seams at any DPI.
         self.left_shoulder.StartAnimation(
             &HSTRING::from("Offset"),
-            &bind("Vector3(m.X - m.S + 0.5, 0.0, 0.0)")?,
+            &bind("Vector3(Lerp(m.FromX,m.X,m.Progress) - Lerp(m.FromS,m.S,m.Progress) + 0.5, 0.0, 0.0)")?,
         )?;
-        self.left_shoulder
-            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
+        self.left_shoulder.StartAnimation(
+            &HSTRING::from("Size"),
+            &bind("Vector2(Lerp(m.FromS,m.S,m.Progress), Lerp(m.FromS,m.S,m.Progress))")?,
+        )?;
         self.left_shoulder.StartAnimation(
             &HSTRING::from("Opacity"),
-            &bind("m.Notch > 0.5 && m.S > 0.5 ? 1.0 : 0.0")?,
+            &bind("m.Notch > 0.5 && Lerp(m.FromS,m.S,m.Progress) > 0.5 ? 1.0 : 0.0")?,
         )?;
 
         self.right_shoulder.StartAnimation(
             &HSTRING::from("Offset"),
-            &bind("Vector3(m.X + m.W - 0.5, 0.0, 0.0)")?,
+            &bind("Vector3(Lerp(m.FromX,m.X,m.Progress) + Lerp(m.FromW,m.W,m.Progress) - 0.5, 0.0, 0.0)")?,
         )?;
-        self.right_shoulder
-            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
+        self.right_shoulder.StartAnimation(
+            &HSTRING::from("Size"),
+            &bind("Vector2(Lerp(m.FromS,m.S,m.Progress), Lerp(m.FromS,m.S,m.Progress))")?,
+        )?;
         self.right_shoulder.StartAnimation(
             &HSTRING::from("Opacity"),
-            &bind("m.Notch > 0.5 && m.S > 0.5 ? 1.0 : 0.0")?,
+            &bind("m.Notch > 0.5 && Lerp(m.FromS,m.S,m.Progress) > 0.5 ? 1.0 : 0.0")?,
         )?;
 
         // Content clip follows the animated shell bounds continuously on the GPU.
-        self.content_clip
-            .StartAnimation(&HSTRING::from("LeftInset"), &bind("Max(0.0, m.X)")?)?;
+        self.content_clip.StartAnimation(
+            &HSTRING::from("LeftInset"),
+            &bind("Max(0.0, Lerp(m.FromX,m.X,m.Progress))")?,
+        )?;
         self.content_clip.StartAnimation(
             &HSTRING::from("RightInset"),
-            &bind("Max(0.0, m.CanvasW - (m.X + m.W))")?,
+            &bind("Max(0.0, m.CanvasW - (Lerp(m.FromX,m.X,m.Progress) + Lerp(m.FromW,m.W,m.Progress)))")?,
         )?;
-        self.content_clip
-            .StartAnimation(&HSTRING::from("TopInset"), &bind("Max(0.0, m.Y)")?)?;
+        self.content_clip.StartAnimation(
+            &HSTRING::from("TopInset"),
+            &bind("Max(0.0, Lerp(m.FromY,m.Y,m.Progress))")?,
+        )?;
         self.content_clip.StartAnimation(
             &HSTRING::from("BottomInset"),
-            &bind("Max(0.0, m.CanvasH - (m.Y + m.H))")?,
+            &bind("Max(0.0, m.CanvasH - (Lerp(m.FromY,m.Y,m.Progress) + Lerp(m.FromH,m.H,m.Progress)))")?,
         )?;
 
         Ok(())
@@ -320,13 +351,14 @@ impl RetainedShell {
     /// When `duration_ms == 0` (initial snap or reduced motion), writes scalars immediately.
     pub(super) fn animate_to(
         &mut self,
-        c: &Compositor,
         target: ShellTarget,
         duration_ms: u64,
         counters: &CounterBank,
     ) -> Result<bool> {
         let t0 = Instant::now();
-        if self.current_target.is_some_and(|t| t.approx_eq(target)) {
+        if self.current_target.is_some_and(|t| t.approx_eq(target))
+            && (duration_ms > 0 || !self.is_animating())
+        {
             return Ok(false);
         }
         let now = Instant::now();
@@ -346,65 +378,35 @@ impl RetainedShell {
             .InsertScalar(&HSTRING::from("Notch"), target.notch)?;
         CounterBank::inc(&counters.property_updates);
 
-        if duration_ms == 0 || from.approx_eq(target) {
-            for (name, val) in [
-                ("X", target.x),
-                ("Y", target.y),
-                ("W", target.w),
-                ("H", target.h),
-                ("R", target.r),
-                ("S", target.s),
-                ("Expand", target.expand),
-            ] {
-                let h = HSTRING::from(name);
-                let _ = self.props.StopAnimation(&h);
-                self.props.InsertScalar(&h, val)?;
-            }
-            CounterBank::inc(&counters.property_updates);
-            self.track = Some(ShellAnimTrack {
-                from: target,
-                to: target,
-                start: now,
-                duration_ms: 0,
-            });
-            self.current_target = Some(target);
-            CounterBank::add(&counters.stage_shell_us, t0.elapsed().as_micros() as u64);
-            return Ok(true);
-        }
-
-        let easing = c.CreateCubicBezierEasingFunction(
-            Vector2 { x: 0.22, y: 1.0 },
-            Vector2 { x: 0.36, y: 1.0 },
-        )?;
-        let span_ticks = (duration_ms.max(1) as i64) * TICKS_PER_MS;
-
-        for (name, a, b) in [
-            ("X", from.x, target.x),
-            ("Y", from.y, target.y),
-            ("W", from.w, target.w),
-            ("H", from.h, target.h),
-            ("R", from.r, target.r),
-            ("S", from.s, target.s),
-            ("Expand", from.expand, target.expand),
+        // One compositor clock coordinates all geometry and the content clip.
+        let duration_ms = if from.approx_eq(target) {
+            0
+        } else {
+            duration_ms
+        };
+        self.props.StopAnimation(&self.progress)?;
+        for (name, origin, a, b) in [
+            ("X", "FromX", from.x, target.x),
+            ("Y", "FromY", from.y, target.y),
+            ("W", "FromW", from.w, target.w),
+            ("H", "FromH", from.h, target.h),
+            ("R", "FromR", from.r, target.r),
+            ("S", "FromS", from.s, target.s),
         ] {
-            let h = HSTRING::from(name);
-            let _ = self.props.StopAnimation(&h);
-            if (a - b).abs() < 0.05 {
-                self.props.InsertScalar(&h, b)?;
-                continue;
+            if duration_ms > 0 {
+                self.props.InsertScalar(&HSTRING::from(origin), a)?;
             }
-            let anim = c.CreateScalarKeyFrameAnimation()?;
-            anim.InsertKeyFrame(0.0, a)?;
-            anim.InsertKeyFrameWithEasingFunction(1.0, b, &easing)?;
-            let mut dur = anim.Duration()?;
-            dur.duration = span_ticks;
-            anim.SetDuration(dur)?;
-            self.props.InsertScalar(&h, b)?;
-            self.props.StartAnimation(&h, &anim)?;
-            CounterBank::inc(&counters.animation_creations);
+            self.props.InsertScalar(&HSTRING::from(name), b)?;
+        }
+        self.props.InsertScalar(&self.progress, 1.)?;
+        if duration_ms > 0 {
+            let mut span = self.tween.Duration()?;
+            span.duration = duration_ms as i64 * TICKS_PER_MS;
+            self.tween.SetDuration(span)?;
+            self.props.StartAnimation(&self.progress, &self.tween)?;
+            CounterBank::inc(&counters.animation_starts);
         }
         CounterBank::inc(&counters.property_updates);
-
         self.track = Some(ShellAnimTrack {
             from,
             to: target,

@@ -18,6 +18,7 @@ pub struct CompositorStats {
     pub set_window_rgn_calls: u64,
     pub set_window_pos_calls: u64,
     pub animation_creations: u64,
+    pub animation_starts: u64,
     pub property_updates: u64,
     pub layer_sync_calls: u64,
     pub rebuilds: u64,
@@ -74,6 +75,9 @@ impl CompositorStats {
             animation_creations: self
                 .animation_creations
                 .saturating_sub(earlier.animation_creations),
+            animation_starts: self
+                .animation_starts
+                .saturating_sub(earlier.animation_starts),
             property_updates: self
                 .property_updates
                 .saturating_sub(earlier.property_updates),
@@ -141,6 +145,7 @@ pub struct CounterBank {
     pub set_window_rgn_calls: AtomicU64,
     pub set_window_pos_calls: AtomicU64,
     pub animation_creations: AtomicU64,
+    pub animation_starts: AtomicU64,
     pub property_updates: AtomicU64,
     pub layer_sync_calls: AtomicU64,
     pub rebuilds: AtomicU64,
@@ -187,6 +192,7 @@ impl CounterBank {
             set_window_rgn_calls: self.set_window_rgn_calls.load(Ordering::Relaxed),
             set_window_pos_calls: self.set_window_pos_calls.load(Ordering::Relaxed),
             animation_creations: self.animation_creations.load(Ordering::Relaxed),
+            animation_starts: self.animation_starts.load(Ordering::Relaxed),
             property_updates: self.property_updates.load(Ordering::Relaxed),
             layer_sync_calls: self.layer_sync_calls.load(Ordering::Relaxed),
             rebuilds: self.rebuilds.load(Ordering::Relaxed),
@@ -222,6 +228,7 @@ impl CounterBank {
         self.set_window_rgn_calls.store(0, Ordering::Relaxed);
         self.set_window_pos_calls.store(0, Ordering::Relaxed);
         self.animation_creations.store(0, Ordering::Relaxed);
+        self.animation_starts.store(0, Ordering::Relaxed);
         self.property_updates.store(0, Ordering::Relaxed);
         self.layer_sync_calls.store(0, Ordering::Relaxed);
         self.rebuilds.store(0, Ordering::Relaxed);

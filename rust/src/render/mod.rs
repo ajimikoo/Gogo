@@ -163,9 +163,9 @@ impl Backend {
         }
     }
 
-    pub fn compositor_force_device_rebuild(&mut self) -> Result<(), String> {
+    pub fn compositor_inject_update_failure(&mut self) -> Result<(), String> {
         match self {
-            Self::Compositor(b) => b.force_device_rebuild(),
+            Self::Compositor(b) => b.inject_update_failure(),
             _ => Ok(()),
         }
     }

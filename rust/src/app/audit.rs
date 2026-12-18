@@ -1309,7 +1309,7 @@ pub(super) fn run_motion_benchmark(
     app.overlay.flush_profile();
     if let Some(cs) = app.overlay.compositor_stats() {
         let cs_json = format!(
-            "{{\n  \"app_render_calls\": {},\n  \"d2d_begin_draw_calls\": {},\n  \"d2d_end_draw_calls\": {},\n  \"shell_raster_ops\": {},\n  \"surface_creations\": {},\n  \"surface_reuses\": {},\n  \"surface_uploads\": {},\n  \"geometry_recreations\": {},\n  \"set_window_rgn_calls\": {},\n  \"set_window_pos_calls\": {},\n  \"animation_creations\": {},\n  \"property_updates\": {},\n  \"layer_sync_calls\": {},\n  \"rebuilds\": {},\n  \"brush_cache_hits\": {},\n  \"brush_cache_creations\": {},\n  \"surface_cache_hits\": {},\n  \"surface_cache_misses\": {},\n  \"layer_pool_reuses\": {},\n  \"layer_creations\": {},\n  \"deferred_region_shrinks\": {},\n  \"region_clip_prevented\": {},\n  \"reversal_retargets\": {},\n  \"stage_scene_build_us\": {},\n  \"stage_shell_us\": {},\n  \"stage_region_us\": {},\n  \"stage_content_sync_us\": {},\n  \"stage_d2d_draw_us\": {},\n  \"stage_anim_submit_us\": {}\n}}\n",
+            "{{\n  \"app_render_calls\": {},\n  \"d2d_begin_draw_calls\": {},\n  \"d2d_end_draw_calls\": {},\n  \"shell_raster_ops\": {},\n  \"surface_creations\": {},\n  \"surface_reuses\": {},\n  \"surface_uploads\": {},\n  \"geometry_recreations\": {},\n  \"set_window_rgn_calls\": {},\n  \"set_window_pos_calls\": {},\n  \"animation_creations\": {},\n  \"animation_starts\": {},\n  \"property_updates\": {},\n  \"layer_sync_calls\": {},\n  \"rebuilds\": {},\n  \"brush_cache_hits\": {},\n  \"brush_cache_creations\": {},\n  \"surface_cache_hits\": {},\n  \"surface_cache_misses\": {},\n  \"layer_pool_reuses\": {},\n  \"layer_creations\": {},\n  \"deferred_region_shrinks\": {},\n  \"region_clip_prevented\": {},\n  \"reversal_retargets\": {},\n  \"stage_scene_build_us\": {},\n  \"stage_shell_us\": {},\n  \"stage_region_us\": {},\n  \"stage_content_sync_us\": {},\n  \"stage_d2d_draw_us\": {},\n  \"stage_anim_submit_us\": {}\n}}\n",
             cs.app_render_calls,
             cs.d2d_begin_draw_calls,
             cs.d2d_end_draw_calls,
@@ -1320,7 +1320,7 @@ pub(super) fn run_motion_benchmark(
             cs.geometry_recreations,
             cs.set_window_rgn_calls,
             cs.set_window_pos_calls,
-            cs.animation_creations,
+            cs.animation_creations,cs.animation_starts,
             cs.property_updates,
             cs.layer_sync_calls,
             cs.rebuilds,
@@ -1893,13 +1893,13 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
     let s7 = app.overlay.compositor_stats().unwrap();
     let d_rm = s7.delta_since(s6);
     fmt_stats("reduced_motion_snap", d_rm);
-    if d_rm.animation_creations != 0 || d_rm.shell_raster_ops != 0 {
+    if d_rm.animation_starts != 0 || d_rm.animation_creations != 0 || d_rm.shell_raster_ops != 0 {
         return Err("Reduced motion created animations or rasterized shell".into());
     }
 
     // Phase 5: Device rebuild recovery + balanced BeginDraw/EndDraw invariant.
     let s8 = app.overlay.compositor_stats().unwrap();
-    app.overlay.compositor_force_device_rebuild()?;
+    app.overlay.compositor_inject_update_failure()?;
     let s9 = app.overlay.compositor_stats().unwrap();
     let d_rec = s9.delta_since(s8);
     fmt_stats("device_rebuild_recovery", d_rec);
@@ -1919,6 +1919,31 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
         s9.stage_anim_submit_us,
     );
 
+    // Sample the analytical shell track separately from any capture evidence.
+    for delay in [24, 60, 120, 180, 216] {
+        app.sm = fixture(4, now());
+        app.sm.handle_event(&SetReducedMotion(true), now());
+        snap_immediate(app);
+        app.sm.handle_event(&SetReducedMotion(false), now());
+        app.sm.handle_event(&PointerHoverChanged(true), now());
+        snap_immediate(app);
+        pump(delay);
+        let before = app
+            .overlay
+            .compositor_live_bounds_dip()
+            .ok_or("missing predicted bounds")?;
+        app.sm = fixture(4, now());
+        snap_immediate(app);
+        let after = app
+            .overlay
+            .compositor_live_bounds_dip()
+            .ok_or("missing predicted reversal")?;
+        println!("predicted_reversal delay_ms={delay} before={before:?} after={after:?}");
+        if (before.2 - after.2).abs() > 16. || (before.3 - after.3).abs() > 16. {
+            return Err("predicted reversal discontinuity".into());
+        }
+        app.overlay.compositor_inject_update_failure()?;
+    }
     println!("compositor_proof=PASS");
     Ok(())
 }

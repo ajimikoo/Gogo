@@ -154,11 +154,12 @@ impl Host {
         children.InsertAtTop(&content_container)?;
         target.SetRoot(&root)?;
 
+        let content = ContentScene::new(&c, &counters)?;
         Ok(Self {
             counters,
             shell,
             content_container,
-            content: ContentScene::new(),
+            content,
             region: RegionController::new(),
             device,
             _target: target,
@@ -248,14 +249,26 @@ impl Host {
             .map(|at| at.saturating_duration_since(Instant::now()).as_millis() as u64)
     }
 
-    /// Explicitly triggers a full device + surface rebuild (used for device-loss recovery
-    /// validation in tests and audit harnesses).
-    pub fn force_device_rebuild(&mut self) -> std::result::Result<(), String> {
-        self.rebuild()
-            .map(|_| ())
-            .map_err(|e| format!("Compositor rebuild failed: {e}"))
+    /// Audit-only one-shot failure at the update boundary. Exercise normal recovery.
+    pub fn inject_update_failure(&mut self) -> std::result::Result<(), String> {
+        let previous = self.shell.current_target();
+        let before = self.stats().rebuilds;
+        self.dirty = true;
+        self.render_with_update(|_| {
+            Err(windows::core::Error::from_hresult(
+                windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+            ))
+        });
+        if self.dirty
+            || self.stats().rebuilds != before + 1
+            || !previous
+                .zip(self.shell.current_target())
+                .is_some_and(|(a, b)| a.approx_eq(b))
+        {
+            return Err("Device recovery did not restore the submitted target".into());
+        }
+        Ok(())
     }
-
     pub fn set_canvas(&mut self, w: f32, h: f32, dpi: f32) -> std::result::Result<(), String> {
         self.dpi = dpi;
         self.region.reset();
@@ -382,9 +395,7 @@ impl Host {
                 u.high_contrast,
                 &self.counters,
             )?;
-            let shell_changed =
-                self.shell
-                    .animate_to(&self.c, target, duration_ms, &self.counters)?;
+            let shell_changed = self.shell.animate_to(target, duration_ms, &self.counters)?;
 
             let reg_t0 = Instant::now();
             let _ = self
@@ -448,6 +459,12 @@ impl Host {
     }
 
     pub fn render_now_timed(&mut self) -> RenderStepTiming {
+        self.render_with_update(Self::update)
+    }
+    fn render_with_update(
+        &mut self,
+        update: impl FnOnce(&mut Self) -> Result<bool>,
+    ) -> RenderStepTiming {
         if !self.dirty {
             return Default::default();
         }
@@ -458,7 +475,7 @@ impl Host {
         CounterBank::inc(&self.counters.app_render_calls);
         crate::runtime::metrics::record_render_request();
         let t0 = Instant::now();
-        let mut res = self.update();
+        let mut res = update(self);
         if res.is_err() || unsafe { self.device.d3d.GetDeviceRemovedReason() }.is_err() {
             res = self.rebuild();
         }

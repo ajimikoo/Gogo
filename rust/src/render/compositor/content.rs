@@ -150,6 +150,10 @@ struct RetainedLayer {
 }
 
 pub(super) struct ContentScene {
+    easing: CubicBezierEasingFunction,
+    fade: ScalarKeyFrameAnimation,
+    offset: Vector3KeyFrameAnimation,
+    size: Vector2KeyFrameAnimation,
     layers: HashMap<ElementId, RetainedLayer>,
     active_count: usize,
     brush_cache: BrushCache,
@@ -159,15 +163,23 @@ pub(super) struct ContentScene {
 }
 
 impl ContentScene {
-    pub(super) fn new() -> Self {
-        Self {
+    pub(super) fn new(c: &Compositor, counters: &CounterBank) -> Result<Self> {
+        CounterBank::add(&counters.animation_creations, 3);
+        Ok(Self {
+            easing: c.CreateCubicBezierEasingFunction(
+                Vector2 { x: 0.22, y: 1. },
+                Vector2 { x: 0.36, y: 1. },
+            )?,
+            fade: c.CreateScalarKeyFrameAnimation()?,
+            offset: c.CreateVector3KeyFrameAnimation()?,
+            size: c.CreateVector2KeyFrameAnimation()?,
             layers: HashMap::with_capacity(48),
             active_count: 0,
             brush_cache: BrushCache::new(),
             surface_cache: SurfaceCache::new(MAX_SURFACE_CACHE),
             cover_lru: CoverLru::new(),
             text_formats: TextFormatCache::new(),
-        }
+        })
     }
 
     pub(super) fn clear(&mut self, container: &ContainerVisual) -> Result<()> {
@@ -221,14 +233,7 @@ impl ContentScene {
         );
 
         let now = Instant::now();
-        let easing = if animate_ms > 0 {
-            Some(c.CreateCubicBezierEasingFunction(
-                Vector2 { x: 0.22, y: 1.0 },
-                Vector2 { x: 0.36, y: 1.0 },
-            )?)
-        } else {
-            None
-        };
+        let easing = (animate_ms > 0).then(|| self.easing.clone());
         let span_ticks = (animate_ms.max(1) as i64) * TICKS_PER_MS;
 
         let children = container.Children()?;
@@ -283,15 +288,18 @@ impl ContentScene {
                 let live_sz = existing.size_track.sample(now);
                 let live_op = existing.opacity_track.sample(now);
 
-                let moved = (live_off.x - target_off.x).abs() > 0.25
-                    || (live_off.y - target_off.y).abs() > 0.25;
-                if moved || was_hidden {
+                let moved = (existing.offset_track.to.x - target_off.x).abs() > 0.25
+                    || (existing.offset_track.to.y - target_off.y).abs() > 0.25;
+                if moved
+                    || (animate_ms == 0 && existing.offset_track.is_in_flight(now))
+                    || was_hidden
+                {
                     if !was_hidden && item.id.is_shared() {
                         if let Some(ref ease) = easing {
                             if existing.offset_track.is_in_flight(now) {
                                 CounterBank::inc(&counters.reversal_retargets);
                             }
-                            let anim = c.CreateVector3KeyFrameAnimation()?;
+                            let anim = &self.offset;
                             anim.InsertKeyFrame(0.0, live_off)?;
                             anim.InsertKeyFrameWithEasingFunction(1.0, target_off, ease)?;
                             let mut dur = anim.Duration()?;
@@ -300,8 +308,8 @@ impl ContentScene {
                             existing.sprite.SetOffset(target_off)?;
                             existing
                                 .sprite
-                                .StartAnimation(&HSTRING::from("Offset"), &anim)?;
-                            CounterBank::inc(&counters.animation_creations);
+                                .StartAnimation(&HSTRING::from("Offset"), anim)?;
+                            CounterBank::inc(&counters.animation_starts);
                             existing.offset_track = Vec3Track {
                                 from: live_off,
                                 to: target_off,
@@ -321,15 +329,18 @@ impl ContentScene {
                     any_changed = true;
                 }
 
-                let resized = (live_sz.x - target_sz.x).abs() > 0.25
-                    || (live_sz.y - target_sz.y).abs() > 0.25;
-                if resized || was_hidden {
+                let resized = (existing.size_track.to.x - target_sz.x).abs() > 0.25
+                    || (existing.size_track.to.y - target_sz.y).abs() > 0.25;
+                if resized
+                    || (animate_ms == 0 && existing.size_track.is_in_flight(now))
+                    || was_hidden
+                {
                     if !was_hidden && item.id.animates_size() {
                         if let Some(ref ease) = easing {
                             if existing.size_track.is_in_flight(now) {
                                 CounterBank::inc(&counters.reversal_retargets);
                             }
-                            let anim = c.CreateVector2KeyFrameAnimation()?;
+                            let anim = &self.size;
                             anim.InsertKeyFrame(0.0, live_sz)?;
                             anim.InsertKeyFrameWithEasingFunction(1.0, target_sz, ease)?;
                             let mut dur = anim.Duration()?;
@@ -338,8 +349,8 @@ impl ContentScene {
                             existing.sprite.SetSize(target_sz)?;
                             existing
                                 .sprite
-                                .StartAnimation(&HSTRING::from("Size"), &anim)?;
-                            CounterBank::inc(&counters.animation_creations);
+                                .StartAnimation(&HSTRING::from("Size"), anim)?;
+                            CounterBank::inc(&counters.animation_starts);
                             existing.size_track = Vec2Track {
                                 from: live_sz,
                                 to: target_sz,
@@ -361,10 +372,13 @@ impl ContentScene {
 
                 // Coordinated reveal when coming back from hidden pool or opacity changes
                 let start_op = if was_hidden { 0.0 } else { live_op };
-                if was_hidden || (live_op - item.opacity).abs() > 0.01 {
+                if was_hidden
+                    || (animate_ms == 0 && live_op != item.opacity)
+                    || (existing.opacity_track.to - item.opacity).abs() > 0.01
+                {
                     if let Some(ref ease) = easing {
                         let fade_ms = animate_ms.clamp(1, 160);
-                        let anim = c.CreateScalarKeyFrameAnimation()?;
+                        let anim = &self.fade;
                         anim.InsertKeyFrame(0.0, start_op)?;
                         anim.InsertKeyFrameWithEasingFunction(1.0, item.opacity, ease)?;
                         let mut dur = anim.Duration()?;
@@ -375,7 +389,7 @@ impl ContentScene {
                         } else {
                             0
                         };
-                        if delay_ms > 0 {
+                        {
                             let mut d = anim.DelayTime()?;
                             d.duration = (delay_ms as i64) * TICKS_PER_MS;
                             anim.SetDelayTime(d)?;
@@ -383,13 +397,13 @@ impl ContentScene {
                         existing.sprite.SetOpacity(item.opacity)?;
                         existing
                             .sprite
-                            .StartAnimation(&HSTRING::from("Opacity"), &anim)?;
-                        CounterBank::inc(&counters.animation_creations);
+                            .StartAnimation(&HSTRING::from("Opacity"), anim)?;
+                        CounterBank::inc(&counters.animation_starts);
                         existing.opacity_track = ScalarTrack {
                             from: start_op,
                             to: item.opacity,
-                            start: now,
-                            duration_ms: fade_ms + delay_ms,
+                            start: now + std::time::Duration::from_millis(delay_ms),
+                            duration_ms: fade_ms,
                         };
                     } else {
                         let _ = existing.sprite.StopAnimation(&HSTRING::from("Opacity"));
@@ -428,25 +442,25 @@ impl ContentScene {
                 let opacity_track = if let Some(ref ease) = easing {
                     let fade_ms = animate_ms.clamp(1, 160);
                     let delay_ms = item.reveal.delay_ms().min(animate_ms / 4);
-                    let anim = c.CreateScalarKeyFrameAnimation()?;
+                    let anim = &self.fade;
                     anim.InsertKeyFrame(0.0, 0.0)?;
                     anim.InsertKeyFrameWithEasingFunction(1.0, item.opacity, ease)?;
                     let mut dur = anim.Duration()?;
                     dur.duration = (fade_ms as i64) * TICKS_PER_MS;
                     anim.SetDuration(dur)?;
-                    if delay_ms > 0 {
+                    {
                         let mut d = anim.DelayTime()?;
                         d.duration = (delay_ms as i64) * TICKS_PER_MS;
                         anim.SetDelayTime(d)?;
                     }
                     sprite.SetOpacity(item.opacity)?;
-                    sprite.StartAnimation(&HSTRING::from("Opacity"), &anim)?;
-                    CounterBank::inc(&counters.animation_creations);
+                    sprite.StartAnimation(&HSTRING::from("Opacity"), anim)?;
+                    CounterBank::inc(&counters.animation_starts);
                     ScalarTrack {
                         from: 0.0,
                         to: item.opacity,
-                        start: now,
-                        duration_ms: fade_ms + delay_ms,
+                        start: now + std::time::Duration::from_millis(delay_ms),
+                        duration_ms: fade_ms,
                     }
                 } else {
                     sprite.SetOpacity(item.opacity)?;
@@ -516,7 +530,7 @@ impl ContentScene {
             Ink::Cover {
                 image,
                 accent,
-                seed: _,
+                seed,
                 radius,
             } => {
                 if let Some(cov) = image.as_ref().filter(|cv| cv.is_valid()) {
@@ -544,28 +558,7 @@ impl ContentScene {
                     crate::runtime::metrics::record_artwork_conversion();
                     return Ok(());
                 }
-                // Gradient placeholder cover cached in SurfaceCache
-                let top = (
-                    accent.0.saturating_add(24),
-                    accent.1.saturating_add(24),
-                    accent.2.saturating_add(24),
-                    255,
-                );
-                let bottom = (
-                    (accent.0 as f32 * 0.45) as u8,
-                    (accent.1 as f32 * 0.45) as u8,
-                    (accent.2 as f32 * 0.45) as u8,
-                    255,
-                );
-                let placeholder_ink = Ink::GradientTile {
-                    top,
-                    bottom,
-                    radius: *radius,
-                    border: None,
-                };
-                let key = placeholder_ink
-                    .surface_cache_key(px_dim, dpi)
-                    .unwrap_or(0xC0AE_0001);
+                let key = ink.surface_cache_key(px_dim, dpi).expect("cover cache key");
                 let w = px_dim.0.max(1) as f32;
                 let h = px_dim.1.max(1) as f32;
                 let r = *radius * dpi;
@@ -580,7 +573,16 @@ impl ContentScene {
                             dc.SetDpi(96.0, 96.0);
                             dc.Clear(None);
                         }
-                        paint_gradient_tile_dc(dc, ox, oy, w, h, top, bottom, r, None, dpi)
+                        super::capture::paint_cover_bitmap_dc(
+                            dc,
+                            d2d_factory,
+                            ox,
+                            oy,
+                            w,
+                            h,
+                            &super::components::procedural_cover(*seed, *accent),
+                            r,
+                        )
                     },
                 )?;
                 sprite.SetBrush(&brush)?;

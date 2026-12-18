@@ -24,9 +24,9 @@ pub(super) const WHITE: Rgba = (255, 255, 255, 255);
 pub(super) const FG_SECONDARY: Rgba = (184, 182, 194, 255);
 pub(super) const FG_DIM: Rgba = (138, 137, 146, 255);
 pub(super) const CTRL_BG: Rgba = (255, 255, 255, 26);
-pub(super) const CTRL_BG_ACTIVE: Rgba = (255, 255, 255, 52);
+
 pub(super) const CTRL_BG_HC: Rgba = (24, 24, 24, 255);
-pub(super) const CARD_BG: Rgba = (255, 255, 255, 16);
+
 pub(super) const CARD_BG_HC: Rgba = (18, 18, 18, 255);
 pub(super) const TRACK_BG: Rgba = (255, 255, 255, 36);
 pub(super) const TRACK_BG_HC: Rgba = (64, 64, 64, 255);
@@ -36,7 +36,7 @@ pub(super) const FOCUS_AMBER: Rgba = (255, 172, 66, 255);
 pub(super) const BATTERY_GREEN: Rgba = (76, 217, 100, 255);
 pub(super) const BATTERY_LOW: Rgba = (255, 82, 82, 255);
 pub(super) const DARK_GLYPH: Rgba = (6, 18, 26, 255);
-pub(super) const BORDER_SUBTLE: Rgba = (255, 255, 255, 38);
+
 pub(super) const BORDER_HC: Rgba = (255, 255, 255, 220);
 
 /// Coordinated reveal choreography group for newly appearing elements.
@@ -79,12 +79,10 @@ pub(super) enum ElementId {
     SourceBadgeIcon,
     TrackTitle,
     TrackArtist,
-    SimulatedBadgeBg,
-    SimulatedBadgeText,
 
     // Expanded Header
     HeaderModePill,
-    HeaderModeDot,
+    HeaderModeDot(u8),
     HeaderModeText,
     HeaderModeChevron,
     HeaderClock,
@@ -124,12 +122,11 @@ pub(super) enum ElementId {
 
     // No Media
     NoMediaTile,
-    NoMediaIcon,
+
     NoMediaTitle,
-    NoMediaHint,
 
     // Time / Focus (Timer + Stopwatch)
-    TimeSubtabTrack,
+    TimeCard,
     TimeSubtabTimerBg,
     TimeSubtabTimerText,
     TimeSubtabStopwatchBg,
@@ -140,39 +137,26 @@ pub(super) enum ElementId {
     TimeBtnLabel(u8),
 
     // Device
-    DeviceOutputIcon,
-    DeviceOutputLabel,
+    DeviceCard,
     DeviceOutputName,
-    DeviceBatteryIcon,
-    DeviceBatteryLabel,
-    DeviceBatteryPct,
-    DeviceBatteryTrack,
-    DeviceBatteryFill,
-    DeviceBrightIcon,
-    DeviceBrightLabel,
-    DeviceBrightPct,
-    DeviceBrightTrack,
-    DeviceBrightFill,
-    DeviceVolMuteBg,
+    DeviceMeta,
     DeviceVolMuteIcon,
-    DeviceVolLabel,
+
     DeviceVolPct,
     DeviceVolTrack,
     DeviceVolFill,
-    DeviceVolThumb,
 
     // Mode Grid (supports up to 8 modes cleanly)
-    ModeGridTitle,
     ModeGridCardBg(u8),
     ModeGridTile(u8),
     ModeGridIcon(u8),
     ModeGridLabel(u8),
-    ModeGridCheckBg(u8),
+
     ModeGridCheckIcon(u8),
 
     // HUD (Volume / Mute / Brightness)
     HudIcon,
-    HudLabel,
+
     HudValue,
     HudTrack,
     HudFill,
@@ -190,7 +174,7 @@ impl ElementId {
                 | Self::TrackArtist
                 | Self::MascotEye(_)
                 | Self::HeaderModePill
-                | Self::HeaderModeDot
+                | Self::HeaderModeDot(_)
                 | Self::HeaderModeText
                 | Self::HeaderClock
                 | Self::HeaderPinBg
@@ -230,7 +214,7 @@ pub(super) enum GlyphKind {
     Speaker,
     SpeakerMuted,
     Sun,
-    Battery,
+
     MusicNote,
     Spotify,
     Video,
@@ -282,7 +266,18 @@ impl Ink {
         px_dim.hash(&mut h);
         ((dpi * 100.0).round() as u32).hash(&mut h);
         match self {
-            Self::Solid(_) | Self::Cover { .. } => return None,
+            Self::Solid(_) => return None,
+            Self::Cover {
+                accent,
+                seed,
+                radius,
+                ..
+            } => {
+                5u8.hash(&mut h);
+                accent.hash(&mut h);
+                seed.hash(&mut h);
+                radius.to_bits().hash(&mut h);
+            }
             Self::Pill {
                 fill,
                 radius,
@@ -700,45 +695,48 @@ pub(super) fn paint_glyph_dc(
                     );
                 }
             }
-            GlyphKind::Prev => {
-                let bw = (s * 0.10).max(1.6);
-                let bh = s * 0.44;
-                dc.FillRectangle(
-                    &D2D_RECT_F {
-                        left: cx - s * 0.26,
-                        top: cy - bh * 0.5,
-                        right: cx - s * 0.26 + bw,
-                        bottom: cy + bh * 0.5,
-                    },
-                    &brush,
-                );
-                fill_tri(
-                    (cx + s * 0.24, cy - bh * 0.5),
-                    (cx - s * 0.12, cy),
-                    (cx + s * 0.24, cy + bh * 0.5),
-                )?;
-            }
-            GlyphKind::Next => {
-                let bw = (s * 0.10).max(1.6);
-                let bh = s * 0.44;
-                dc.FillRectangle(
-                    &D2D_RECT_F {
-                        left: cx + s * 0.26 - bw,
-                        top: cy - bh * 0.5,
-                        right: cx + s * 0.26,
-                        bottom: cy + bh * 0.5,
-                    },
-                    &brush,
-                );
-                fill_tri(
-                    (cx - s * 0.24, cy - bh * 0.5),
-                    (cx + s * 0.12, cy),
-                    (cx - s * 0.24, cy + bh * 0.5),
-                )?;
+            GlyphKind::Prev | GlyphKind::Next => {
+                let dir = if kind == GlyphKind::Next { 1. } else { -1. };
+                for offset in [-0.15, 0.15] {
+                    let x = cx + offset * s;
+                    fill_tri(
+                        (x - dir * s * 0.16, cy - s * 0.21),
+                        (x + dir * s * 0.16, cy),
+                        (x - dir * s * 0.16, cy + s * 0.21),
+                    )?;
+                }
             }
             GlyphKind::Lyrics => {
-                for (i, frac) in [(0, 0.54f32), (1, 0.42f32), (2, 0.30f32)] {
-                    let y = cy + (i as f32 - 1.0) * s * 0.20;
+                dc.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: cx - s * 0.36,
+                            top: cy - s * 0.30,
+                            right: cx + s * 0.36,
+                            bottom: cy + s * 0.22,
+                        },
+                        radiusX: sw,
+                        radiusY: sw,
+                    },
+                    &brush,
+                    sw,
+                    None,
+                );
+                dc.DrawLine(
+                    Vector2 {
+                        x: cx - s * 0.04,
+                        y: cy + s * 0.22,
+                    },
+                    Vector2 {
+                        x: cx - s * 0.20,
+                        y: cy + s * 0.37,
+                    },
+                    &brush,
+                    sw,
+                    None,
+                );
+                for (i, frac) in [(0, 0.45f32), (1, 0.30)] {
+                    let y = cy + (i as f32 - 0.8) * s * 0.14;
                     dc.DrawLine(
                         Vector2 {
                             x: cx - s * 0.27,
@@ -998,34 +996,6 @@ pub(super) fn paint_glyph_dc(
                         None,
                     );
                 }
-            }
-            GlyphKind::Battery => {
-                let bw = s * 0.62;
-                let bh = s * 0.36;
-                dc.DrawRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx - bw * 0.54,
-                            top: cy - bh * 0.5,
-                            right: cx + bw * 0.46,
-                            bottom: cy + bh * 0.5,
-                        },
-                        radiusX: 2.0 * dpi,
-                        radiusY: 2.0 * dpi,
-                    },
-                    &brush,
-                    sw * 0.85,
-                    None,
-                );
-                dc.FillRectangle(
-                    &D2D_RECT_F {
-                        left: cx + bw * 0.48,
-                        top: cy - bh * 0.22,
-                        right: cx + bw * 0.58,
-                        bottom: cy + bh * 0.22,
-                    },
-                    &brush,
-                );
             }
             GlyphKind::MusicNote => {
                 let r = s * 0.12;
@@ -1327,6 +1297,47 @@ pub(super) fn upload_rgba_cover_surface(
     })
 }
 
+/// Render the Slint cover.slint sunset at a fixed source resolution on cache misses.
+pub(super) fn procedural_cover(seed: u32, accent: (u8, u8, u8)) -> CoverImage {
+    const N: u32 = 108;
+    let (sky, horizon) = if seed % 2 == 1 {
+        ([46., 20., 61.], [173., 66., 71.])
+    } else {
+        ([13., 36., 77.], [28., 107., 158.])
+    };
+    let base = [accent.0 as f32, accent.1 as f32, accent.2 as f32];
+    let mut bytes = Vec::with_capacity((N * N * 4) as usize);
+    for row in 0..N {
+        let y = (row as f32 + 0.5) / N as f32;
+        let (a, b, t) = if y < 0.52 {
+            (sky, horizon, y / 0.52)
+        } else {
+            (horizon, base, (y - 0.52) / 0.48)
+        };
+        for col in 0..N {
+            let x = (col as f32 + 0.5) / N as f32;
+            let moon = (x - 0.60).hypot(y - 0.48) < 0.24;
+            let hill = (x - x.clamp(-0.09, 0.79)).hypot(y - 0.95) < 0.38;
+            for i in 0..3 {
+                let mut v = a[i] + (b[i] - a[i]) * t;
+                if moon {
+                    v += ([255., 245., 214.][i] - v) * (224. / 255.);
+                }
+                if hill {
+                    v += ([20., 15., 36.][i] - v) * (173. / 255.);
+                }
+                bytes.push(v.round() as u8);
+            }
+            bytes.push(255)
+        }
+    }
+    CoverImage {
+        w: N,
+        h: N,
+        hash: 0,
+        rgba8: bytes.into(),
+    }
+}
 pub(super) fn canvas_rect(u: &crate::ui::UiState, rect: UiRect, dpi: f32) -> (f32, f32, f32, f32) {
     (
         (u.body_x + rect.x) * dpi,

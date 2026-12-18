@@ -356,7 +356,7 @@ fn paint_offscreen_island(
     let bg_color = if u.high_contrast {
         (0u8, 0, 0, 255)
     } else {
-        (10u8, 10, 12, 255)
+        (3u8, 3, 5, 255)
     };
 
     // 1. Paint island shell matching `RetainedShell` (rounded body + concave shoulders).
@@ -517,20 +517,31 @@ fn paint_offscreen_island(
             Ink::Cover {
                 image,
                 accent,
-                seed: _,
+                seed,
                 radius,
             } => {
                 if let Some(cov) = image.as_ref().filter(|c| c.is_valid()) {
-                    paint_cover_bitmap_dc(dc, &device.d2d_factory, ox, oy, w, h, cov, *radius)?;
+                    paint_cover_bitmap_dc(
+                        dc,
+                        &device.d2d_factory,
+                        ox,
+                        oy,
+                        w,
+                        h,
+                        cov,
+                        *radius * dpi,
+                    )?;
                 } else {
-                    let top = (accent.0, accent.1, accent.2, 255);
-                    let bottom = (
-                        (accent.0 as u16 * 55 / 100) as u8,
-                        (accent.1 as u16 * 55 / 100) as u8,
-                        (accent.2 as u16 * 65 / 100) as u8,
-                        255,
-                    );
-                    paint_gradient_tile_dc(dc, ox, oy, w, h, top, bottom, *radius, None, dpi)?;
+                    paint_cover_bitmap_dc(
+                        dc,
+                        &device.d2d_factory,
+                        ox,
+                        oy,
+                        w,
+                        h,
+                        &super::components::procedural_cover(*seed, *accent),
+                        *radius * dpi,
+                    )?;
                 }
             }
         }
@@ -541,7 +552,7 @@ fn paint_offscreen_island(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_cover_bitmap_dc(
+pub(super) fn paint_cover_bitmap_dc(
     dc: &ID2D1DeviceContext,
     factory: &ID2D1Factory1,
     ox: f32,
@@ -591,7 +602,7 @@ fn paint_cover_bitmap_dc(
             radiusY: radius.min(w * 0.5).min(h * 0.5),
         };
         let geom = factory.CreateRoundedRectangleGeometry(&rr)?;
-        let layer_params = D2D1_LAYER_PARAMETERS1 {
+        let mut layer_params = D2D1_LAYER_PARAMETERS1 {
             contentBounds: rr.rect,
             geometricMask: std::mem::ManuallyDrop::new(Some(geom.cast()?)),
             maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -610,6 +621,7 @@ fn paint_cover_bitmap_dc(
             None,
         );
         dc.PopLayer();
+        std::mem::ManuallyDrop::drop(&mut layer_params.geometricMask);
     }
     Ok(())
 }
