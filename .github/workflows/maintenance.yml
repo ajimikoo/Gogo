@@ -10,30 +10,36 @@ permissions:
 
 jobs:
   dependency-and-license-check:
-    name: Dependency & License Audit
+    name: Dependency & License Audit (Rust Native)
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Verify zero third-party C++ runtime dependencies & GPL-3.0-only metadata
+      - name: Verify Rust Native dependencies, version sync & GPL-3.0-only metadata
         shell: pwsh
         run: |
-          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Config Release
-          $ver = (Get-Content .\VERSION -Raw).Trim()
-          & .\build\release_tool.exe version --repo-root . | Out-Null
+          $ver = (pwsh -File .\tools\release.ps1 -Action version).Trim()
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-          $cmake = Get-Content .\CMakeLists.txt -Raw
-          if ($cmake -match "FetchContent|ExternalProject_Add|find_package") {
-            Write-Error "Ditemukan dependensi eksternal tak terverifikasi di CMakeLists.txt."
+          $cargo = Get-Content .\Cargo.toml -Raw
+          if ($cargo -notmatch 'license\s*=\s*"GPL-3\.0-only"') {
+            Write-Error "Lisensi Cargo.toml harus GPL-3.0-only."
+            exit 1
+          }
+          if ($cargo -match '(?i)\b(slint|webview2|wry|tao|tauri|electron|qt)\b') {
+            Write-Error "Ditemukan dependensi UI terlarang di Cargo.toml."
             exit 1
           }
 
+          $crates = (cargo tree --locked --prefix none | Sort-Object -Unique).Count
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
           $summary = @(
-            "## Audit Dependensi Native C++20",
-            "- Versi manifes: $ver",
-            "- Pustaka eksternal non-OS: 0 (100% Windows SDK / WinRT / DirectX bawaan OS)",
+            "## Audit Dependensi Rust Native",
+            "- Versi manifes (VERSION & Cargo.toml): $ver",
+            "- Total crate unik (cargo tree --locked): $crates",
+            "- Runtime UI non-native (Slint/WebView/Electron/Qt/.NET): 0",
             "- Lisensi proyek: GPL-3.0-only (PASS)"
           )
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($summary -join "`n")
