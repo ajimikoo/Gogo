@@ -666,6 +666,30 @@ pub(super) fn paint_glyph_dc(
             Ok(())
         };
 
+        // Coordinates are centered on the source glyph's Slint view box.
+        let point = |x: f32, y: f32| Vector2 {
+            x: cx + x * s,
+            y: cy + y * s,
+        };
+        let stroke = |points: &[(f32, f32)], width: f32| -> Result<()> {
+            let path = factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(point(points[0].0, points[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+            for &(x, y) in &points[1..] {
+                sink.AddLine(point(x, y));
+            }
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            dc.DrawGeometry(&path, &brush, width, None);
+            Ok(())
+        };
+        let arc = |origin: (f32, f32), r: f32, from: f32, to: f32, width: f32| -> Result<()> {
+            let points: [(f32, f32); 21] = std::array::from_fn(|i| {
+                let a = (from + (to - from) * i as f32 / 20.).to_radians();
+                (origin.0 + r * a.cos(), origin.1 + r * a.sin())
+            });
+            stroke(&points, width)
+        };
         match kind {
             GlyphKind::Play => {
                 fill_tri(
@@ -676,8 +700,8 @@ pub(super) fn paint_glyph_dc(
             }
             GlyphKind::Pause => {
                 let bw = (s * 0.16).max(2.0);
-                let bh = s * 0.54;
-                let gap = s * 0.14;
+                let bh = s * 0.58;
+                let gap = s * 0.075;
                 for dx in [-gap - bw, gap] {
                     dc.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
@@ -752,32 +776,19 @@ pub(super) fn paint_glyph_dc(
                 }
             }
             GlyphKind::Pin => {
-                dc.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 {
-                            x: cx,
-                            y: cy - s * 0.10,
-                        },
-                        radiusX: s * 0.18,
-                        radiusY: s * 0.18,
-                    },
-                    &brush,
+                stroke(&[(-0.125, -0.23), (0.125, -0.23)], sw)?;
+                stroke(
+                    &[
+                        (-0.075, -0.23),
+                        (-0.108, -0.008),
+                        (-0.19, 0.075),
+                        (0.19, 0.075),
+                        (0.108, -0.008),
+                        (0.075, -0.23),
+                    ],
                     sw,
-                    None,
-                );
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx,
-                        y: cy + s * 0.08,
-                    },
-                    Vector2 {
-                        x: cx,
-                        y: cy + s * 0.30,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
+                )?;
+                stroke(&[(0., 0.075), (0., 0.267)], sw)?;
             }
             GlyphKind::Settings => {
                 dc.DrawEllipse(
@@ -896,48 +907,24 @@ pub(super) fn paint_glyph_dc(
                 );
             }
             GlyphKind::Speaker | GlyphKind::SpeakerMuted => {
-                // Speaker cone + body
-                dc.FillRectangle(
-                    &D2D_RECT_F {
-                        left: cx - s * 0.28,
-                        top: cy - s * 0.12,
-                        right: cx - s * 0.12,
-                        bottom: cy + s * 0.12,
-                    },
-                    &brush,
-                );
-                fill_tri(
-                    (cx - s * 0.14, cy),
-                    (cx + s * 0.06, cy - s * 0.24),
-                    (cx + s * 0.06, cy + s * 0.24),
-                )?;
+                let path = factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.BeginFigure(point(-0.36, -0.125), D2D1_FIGURE_BEGIN_FILLED);
+                for (x, y) in [
+                    (-0.21, -0.125),
+                    (0.01, -0.295),
+                    (0.01, 0.295),
+                    (-0.21, 0.125),
+                    (-0.36, 0.125),
+                ] {
+                    sink.AddLine(point(x, y));
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                dc.FillGeometry(&path, &brush, None);
                 if kind == GlyphKind::Speaker {
-                    dc.DrawLine(
-                        Vector2 {
-                            x: cx + s * 0.16,
-                            y: cy - s * 0.12,
-                        },
-                        Vector2 {
-                            x: cx + s * 0.20,
-                            y: cy + s * 0.12,
-                        },
-                        &brush,
-                        sw * 0.9,
-                        None,
-                    );
-                    dc.DrawLine(
-                        Vector2 {
-                            x: cx + s * 0.26,
-                            y: cy - s * 0.20,
-                        },
-                        Vector2 {
-                            x: cx + s * 0.26,
-                            y: cy + s * 0.20,
-                        },
-                        &brush,
-                        sw * 0.9,
-                        None,
-                    );
+                    arc((-0.04, 0.), 0.20, -36., 36., sw * 0.86)?;
+                    arc((-0.10, 0.), 0.39, -31., 31., sw * 0.86)?;
                 } else {
                     dc.DrawLine(
                         Vector2 {
@@ -1118,36 +1105,22 @@ pub(super) fn paint_glyph_dc(
                 );
             }
             GlyphKind::Device => {
-                let rw = s * 0.54;
-                let rh = s * 0.38;
-                dc.DrawRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx - rw * 0.5,
-                            top: cy - rh * 0.5 - s * 0.05,
-                            right: cx + rw * 0.5,
-                            bottom: cy + rh * 0.5 - s * 0.05,
+                arc((0., 0.08), 0.2, 180., 360., 1.9 * dpi)?;
+                for dx in [-0.2, 0.2] {
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: cx + s * (dx - 0.067),
+                                right: cx + s * (dx + 0.067),
+                                top: cy - s * 0.017,
+                                bottom: cy + s * 0.22,
+                            },
+                            radiusX: 0.067 * s,
+                            radiusY: 0.067 * s,
                         },
-                        radiusX: 2.0 * dpi,
-                        radiusY: 2.0 * dpi,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx - s * 0.18,
-                        y: cy + rh * 0.5 + s * 0.08,
-                    },
-                    Vector2 {
-                        x: cx + s * 0.18,
-                        y: cy + rh * 0.5 + s * 0.08,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
+                        &brush,
+                    );
+                }
             }
             GlyphKind::Check => {
                 dc.DrawLine(
@@ -1221,21 +1194,8 @@ pub(super) fn paint_glyph_dc(
                 );
             }
             GlyphKind::Reset => {
-                dc.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 { x: cx, y: cy },
-                        radiusX: s * 0.24,
-                        radiusY: s * 0.24,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
-                fill_tri(
-                    (cx + s * 0.14, cy - s * 0.28),
-                    (cx + s * 0.30, cy - s * 0.12),
-                    (cx + s * 0.08, cy - s * 0.10),
-                )?;
+                arc((0., 0.), 0.25, 224., 393., sw)?;
+                stroke(&[(-0.29, -0.16), (-0.17, -0.18), (-0.16, -0.30)], sw)?;
             }
         }
     }

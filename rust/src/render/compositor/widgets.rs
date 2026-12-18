@@ -224,7 +224,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         2 => (GlyphKind::Sun, &u.labels.hud_brightness, FOCUS_AMBER),
         _ => (GlyphKind::Speaker, &u.labels.hud_volume, HUD_CYAN),
     };
-    let icon_sz = 18.0 * f;
+    let icon_sz = 22.0 * f;
     let cy = u.body_h * 0.5;
     b.glyph(
         ElementId::HudIcon,
@@ -441,7 +441,7 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
     );
     b.glyph(
         ElementId::HeaderPinIcon,
-        centered(pin_r, 18. * f),
+        centered(pin_r, 24. * f),
         GlyphKind::Pin,
         if u.pinned { DARK_GLYPH } else { FG_SECONDARY },
         RevealGroup::Chrome,
@@ -501,7 +501,7 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
             RevealGroup::Primary,
         );
 
-        let tile_sz = (r.h * 0.44).clamp(24.0, 36.0 * f);
+        let tile_sz = 32. * f;
         let tile_r = UiRect {
             x: r.x + (r.w - tile_sz) * 0.5,
             y: r.y + 10.0 * f,
@@ -515,9 +515,9 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
             255,
         );
         let bottom = (
-            (accent.0 as f32 * 0.65) as u8,
-            (accent.1 as f32 * 0.65) as u8,
-            (accent.2 as f32 * 0.65) as u8,
+            (accent.0 as f32 * 0.76) as u8,
+            (accent.1 as f32 * 0.76) as u8,
+            (accent.2 as f32 * 0.76) as u8,
             255,
         );
         b.gradient_tile(
@@ -559,7 +559,7 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
         );
 
         if item.selected {
-            let ck = 16.0 * f;
+            let ck = 13.0 * f;
             let ck_r = UiRect {
                 x: r.x + r.w - ck - 7.0 * f,
                 y: r.y + 7.0 * f,
