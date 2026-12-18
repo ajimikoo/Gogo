@@ -1137,11 +1137,16 @@ mod recovery_tests {
         assert!(host.next_recovery_delay_ms().is_none());
     }
 
-    /// Exercises device-loss recovery through a real Win32 `SetTimer`/`WM_TIMER`
-    /// message loop without mutating `next_retry_at` directly.
+    /// Exercises device-loss recovery through the production
+    /// `DeadlineScheduler<TaskKey>` + `ShellTaskId::Recovery` + `NativeTimerState`
+    /// + real Win32 `SetTimer`/`WM_TIMER` path without mutating `next_retry_at` directly.
     #[test]
     #[ignore = "requires interactive Windows composition and D3D hardware"]
     fn recover_via_production_event_loop() {
+        use crate::runtime::scheduler::{
+            DeadlineScheduler, NativeTimerAction, NativeTimerState, TaskPriority,
+        };
+        use crate::widgets::{ShellTaskId, TaskKey};
         use std::cell::RefCell;
         use windows::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, KillTimer, PeekMessageW, SetTimer, TranslateMessage, MSG, PM_REMOVE,
@@ -1175,7 +1180,7 @@ mod recovery_tests {
         // Inject a double fault on a new visual update: draw fails with
         // DXGI_ERROR_DEVICE_REMOVED and the immediate rebuild fails at "init",
         // leaving the new state pending until the scheduled backoff retry fires.
-        ui.title = "Recovered via WM_TIMER".into();
+        ui.title = "Recovered via Production Scheduler".into();
         FAILURE.set(Some("init"));
         {
             let mut h = host.borrow_mut();
@@ -1191,36 +1196,73 @@ mod recovery_tests {
             );
         }
 
-        // Arm a real Win32 timer on the host's production HWND using the reported delay.
-        const RECOVERY_TIMER_ID: usize = 9001;
+        const SCHEDULER_TIMER_ID: usize = 9001;
         let hwnd = host.borrow().hwnd();
-        let delay = host.borrow().next_recovery_delay_ms().unwrap().max(16) as u32;
-        let timer_armed = unsafe { SetTimer(Some(hwnd), RECOVERY_TIMER_ID, delay, None) };
-        assert_ne!(timer_armed, 0, "SetTimer must succeed on production HWND");
+        let start = Instant::now();
+        let now_ms = || start.elapsed().as_millis() as u64;
+        let mut scheduler: DeadlineScheduler<TaskKey> = DeadlineScheduler::default();
+        let mut native_timer = NativeTimerState::new();
+        let mut arm_calls = 0usize;
+
+        let sync_timer = |scheduler: &DeadlineScheduler<TaskKey>,
+                          native_timer: &mut NativeTimerState,
+                          fired_now: bool,
+                          arm_calls: &mut usize| {
+            let next = scheduler.next_deadline_ms();
+            match native_timer.plan_sync(next, fired_now) {
+                NativeTimerAction::Arm(deadline) => {
+                    let delay = deadline.saturating_sub(now_ms()).max(16) as u32;
+                    let ok = unsafe { SetTimer(Some(hwnd), SCHEDULER_TIMER_ID, delay, None) };
+                    assert_ne!(ok, 0, "SetTimer must succeed on production HWND");
+                    native_timer.on_arm_succeeded(deadline);
+                    *arm_calls += 1;
+                }
+                NativeTimerAction::Disarm => {
+                    let _ = unsafe { KillTimer(Some(hwnd), SCHEDULER_TIMER_ID) };
+                    native_timer.on_disarm_succeeded();
+                }
+                NativeTimerAction::Noop => {}
+            }
+        };
+
+        // Schedule recovery via the exact production TaskKey::Shell(ShellTaskId::Recovery).
+        let first_delay = host.borrow().next_recovery_delay_ms().unwrap();
+        scheduler.schedule(
+            TaskKey::Shell(ShellTaskId::Recovery),
+            now_ms() + first_delay,
+            TaskPriority::Background,
+        );
+        sync_timer(&scheduler, &mut native_timer, false, &mut arm_calls);
+        assert!(native_timer.is_armed());
+        assert_eq!(arm_calls, 1, "must arm exactly one recovery timer");
 
         // Pump the real Win32 message queue until WM_TIMER fires and drives recovery.
         let deadline = Instant::now() + Duration::from_secs(3);
-        let mut timer_fired = false;
+        let mut recovery_tasks_executed = 0usize;
         let mut recovered = false;
         while Instant::now() < deadline && !recovered {
             unsafe {
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_TIMER && msg.wParam.0 == RECOVERY_TIMER_ID {
-                        timer_fired = true;
-                        let _ = KillTimer(Some(hwnd), RECOVERY_TIMER_ID);
-                        let mut h = host.borrow_mut();
-                        let step = h.render_now_timed();
-                        if h.next_recovery_delay_ms().is_none() && step.presented {
-                            recovered = true;
-                        } else if let Some(next_ms) = h.next_recovery_delay_ms() {
-                            let _ = SetTimer(
-                                Some(hwnd),
-                                RECOVERY_TIMER_ID,
-                                next_ms.max(16) as u32,
-                                None,
-                            );
+                    if msg.message == WM_TIMER && msg.wParam.0 == SCHEDULER_TIMER_ID {
+                        let due = scheduler.take_due(now_ms());
+                        for task in due {
+                            if task.key == TaskKey::Shell(ShellTaskId::Recovery) {
+                                recovery_tasks_executed += 1;
+                                let mut h = host.borrow_mut();
+                                let step = h.render_now_timed();
+                                if let Some(next_ms) = h.next_recovery_delay_ms() {
+                                    scheduler.schedule(
+                                        TaskKey::Shell(ShellTaskId::Recovery),
+                                        now_ms() + next_ms,
+                                        TaskPriority::Background,
+                                    );
+                                } else if step.presented {
+                                    recovered = true;
+                                }
+                            }
                         }
+                        sync_timer(&scheduler, &mut native_timer, true, &mut arm_calls);
                     } else {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
@@ -1230,16 +1272,81 @@ mod recovery_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         unsafe {
-            let _ = KillTimer(Some(hwnd), RECOVERY_TIMER_ID);
+            let _ = KillTimer(Some(hwnd), SCHEDULER_TIMER_ID);
         }
 
         let h = host.borrow();
-        assert!(timer_fired, "WM_TIMER must fire in production event loop");
+        assert!(
+            recovery_tasks_executed >= 1,
+            "ShellTaskId::Recovery must execute via WM_TIMER without pointer input"
+        );
+        assert!(
+            recovery_tasks_executed <= 4,
+            "recovery must not spin in an infinite retry loop"
+        );
         assert!(recovered, "host must recover automatically via WM_TIMER");
         assert!(h.next_recovery_delay_ms().is_none());
+        assert!(
+            scheduler.next_deadline_ms().is_none(),
+            "recovery task must be cleared after success"
+        );
+        assert!(
+            !native_timer.is_armed(),
+            "Win32 timer must disarm once recovery succeeds"
+        );
         assert_eq!(h.stats().d2d_begin_draw_calls, h.stats().d2d_end_draw_calls);
         assert!(h.resource_counts().active_layers > 0);
         assert_eq!(h.submitted_shell_bounds_dip().unwrap().2, 192.0);
+    }
+
+    #[test]
+    fn production_recovery_scheduler_arms_single_timer_and_disarms_on_success() {
+        use crate::runtime::scheduler::{
+            DeadlineScheduler, NativeTimerAction, NativeTimerState, TaskPriority,
+        };
+        use crate::widgets::{ShellTaskId, TaskKey};
+
+        let mut scheduler: DeadlineScheduler<TaskKey> = DeadlineScheduler::default();
+        let mut timer = NativeTimerState::new();
+        let key = TaskKey::Shell(ShellTaskId::Recovery);
+
+        // Initial fault schedules a single recovery task at t = 1_250ms.
+        scheduler.schedule(key, 1_250, TaskPriority::Background);
+        assert_eq!(
+            timer.plan_sync(scheduler.next_deadline_ms(), false),
+            NativeTimerAction::Arm(1_250)
+        );
+        timer.on_arm_succeeded(1_250);
+
+        // Duplicate schedule for the same deadline must not re-arm (Noop).
+        scheduler.schedule(key, 1_250, TaskPriority::Background);
+        assert_eq!(
+            timer.plan_sync(scheduler.next_deadline_ms(), false),
+            NativeTimerAction::Noop
+        );
+
+        // Due wakeup delivers ShellTaskId::Recovery; a second failure backs off to 2_000ms.
+        let due = scheduler.take_due(1_250);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].key, key);
+        scheduler.schedule(key, 2_000, TaskPriority::Background);
+        assert_eq!(
+            timer.plan_sync(scheduler.next_deadline_ms(), true),
+            NativeTimerAction::Arm(2_000)
+        );
+        timer.on_arm_succeeded(2_000);
+
+        // Recovery succeeds at t = 2_000ms -> no further task scheduled -> Disarm.
+        let due2 = scheduler.take_due(2_000);
+        assert_eq!(due2.len(), 1);
+        assert_eq!(due2[0].key, key);
+        assert!(scheduler.next_deadline_ms().is_none());
+        assert_eq!(
+            timer.plan_sync(scheduler.next_deadline_ms(), true),
+            NativeTimerAction::Disarm
+        );
+        timer.on_disarm_succeeded();
+        assert!(!timer.is_armed());
     }
 
     #[test]
