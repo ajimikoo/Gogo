@@ -2,6 +2,12 @@
 
 Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
+<!-- release-pr:27 -->
+## [v0.3.1] (Pre-release · Prototipe)
+
+- fix(ui): align Laguna layout, motion and notifications for v0.3.1 (#27)
+<!-- /release-pr -->
+
 ## [Unreleased]
 
 ## [v0.3.0] - 2026-12-18

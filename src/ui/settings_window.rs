@@ -61,8 +61,9 @@ const ID_TAB_ABOUT: i32 = 3103;
 // Tab 0: Tampilan
 const ID_SKIN_OLED: i32 = 3201;
 const ID_SKIN_GLASS: i32 = 3202;
+const ID_SKIN_LIGHT: i32 = 3204;
 const ID_SKIN_PAPER: i32 = 3203;
-const ID_CARD_NOTCH: i32 = 3204;
+const ID_CARD_NOTCH: i32 = 3212;
 const ID_CARD_CAPSULE: i32 = 3205;
 const ID_SCALE_90: i32 = 3206;
 const ID_SCALE_100: i32 = 3207;
@@ -76,8 +77,6 @@ const ID_WROW_0_UP: i32 = 3301;
 const ID_WROW_0_DN: i32 = 3302;
 const ID_WROW_1_UP: i32 = 3303;
 const ID_WROW_1_DN: i32 = 3304;
-const ID_WROW_2_UP: i32 = 3305;
-const ID_WROW_2_DN: i32 = 3306;
 const ID_CHK_LYRICS: i32 = 3310;
 const ID_CHK_LYRICS_ONLINE: i32 = 3311;
 
@@ -217,7 +216,7 @@ impl SettingsLabels {
                 tab_about: "About".into(),
                 sec_skin: "Island Surface".into(),
                 skin_oled: "Apple OLED".into(),
-                skin_glass: "Frosted Glass".into(),
+                skin_glass: "Frost Dark".into(),
                 skin_paper: "Warm Paper".into(),
                 sec_shape: "Island Shape".into(),
                 shape_notch: "Notch".into(),
@@ -266,7 +265,7 @@ impl SettingsLabels {
                 tab_about: "Tentang".into(),
                 sec_skin: "Permukaan Island".into(),
                 skin_oled: "Apple OLED".into(),
-                skin_glass: "Frosted Glass".into(),
+                skin_glass: "Frost Dark".into(),
                 skin_paper: "Warm Paper".into(),
                 sec_shape: "Bentuk Island".into(),
                 shape_notch: "Notch".into(),
@@ -279,7 +278,7 @@ impl SettingsLabels {
                 lang_id: "Indonesia".into(),
                 lang_en: "English".into(),
                 row_reduced_motion: "Kurangi animasi gerakan".into(),
-                sec_widget_order: "Urutan 3 Widget Aktif".into(),
+                sec_widget_order: "Urutan Widget".into(),
                 widget_order_hint: "Tersinkron 2 arah dengan Widget Picker di panel Expanded.".into(),
                 sec_lyrics: "Lirik Music".into(),
                 row_lyrics_default: "Lirik Music Default Terbuka".into(),
@@ -358,12 +357,12 @@ impl Default for SettingsState {
 
 /// Swap a widget at `idx` with `idx - 1` (`up == true`) or `idx + 1` (`up == false`).
 pub fn swap_widget_order(mut order: [PanelTab; 3], idx: usize, up: bool) -> Option<[PanelTab; 3]> {
-    if idx >= 3 {
+    if idx >= 2 {
         return None;
     }
     let target = if up {
         idx.checked_sub(1)?
-    } else if idx + 1 < 3 {
+    } else if idx + 1 < 2 {
         idx + 1
     } else {
         return None;
@@ -437,7 +436,7 @@ struct WindowHost {
 
     // Tab 0: Tampilan
     lbl_sec_skin: HWND,
-    btn_skin: [HWND; 3],
+    btn_skin: [HWND; 4],
     lbl_sec_shape: HWND,
     btn_notch: HWND,
     btn_capsule: HWND,
@@ -450,9 +449,9 @@ struct WindowHost {
     // Tab 1: Widget
     lbl_sec_widget: HWND,
     lbl_widget_hint: HWND,
-    lbl_wrow: [HWND; 3],
-    btn_wup: [HWND; 3],
-    btn_wdn: [HWND; 3],
+    lbl_wrow: [HWND; 2],
+    btn_wup: [HWND; 2],
+    btn_wdn: [HWND; 2],
     lbl_sec_lyrics: HWND,
     chk_lyrics: HWND,
     chk_lyrics_online: HWND,
@@ -497,6 +496,7 @@ impl WindowHost {
                 self.btn_skin[0],
                 self.btn_skin[1],
                 self.btn_skin[2],
+                self.btn_skin[3],
                 self.lbl_sec_shape,
                 self.btn_notch,
                 self.btn_capsule,
@@ -514,13 +514,10 @@ impl WindowHost {
                 self.lbl_widget_hint,
                 self.lbl_wrow[0],
                 self.lbl_wrow[1],
-                self.lbl_wrow[2],
                 self.btn_wup[0],
                 self.btn_wup[1],
-                self.btn_wup[2],
                 self.btn_wdn[0],
                 self.btn_wdn[1],
-                self.btn_wdn[2],
                 self.lbl_sec_lyrics,
                 self.chk_lyrics,
                 self.chk_lyrics_online,
@@ -582,12 +579,12 @@ impl WindowHost {
 
     fn sync_widget_rows(&self, state: &SettingsState) {
         let english = state.language == 1;
-        for i in 0..3 {
+        for i in 0..2 {
             let name = widget_display_name(state.widget_order[i], english);
             set_text(self.lbl_wrow[i], &format!("{}.  {name}", i + 1));
             unsafe {
                 let _ = EnableWindow(self.btn_wup[i], i > 0);
-                let _ = EnableWindow(self.btn_wdn[i], i < 2);
+                let _ = EnableWindow(self.btn_wdn[i], i < 1);
             }
         }
     }
@@ -656,6 +653,7 @@ impl WindowHost {
             self.btn_skin[0],
             self.btn_skin[1],
             self.btn_skin[2],
+            self.btn_skin[3],
             self.btn_notch,
             self.btn_capsule,
             self.btn_scale[0],
@@ -773,7 +771,7 @@ impl SettingsHost {
             state: std::cell::RefCell::new(SettingsState::default()),
             btn_tabs: [HWND::default(); 4],
             lbl_sec_skin: HWND::default(),
-            btn_skin: [HWND::default(); 3],
+            btn_skin: [HWND::default(); 4],
             lbl_sec_shape: HWND::default(),
             btn_notch: HWND::default(),
             btn_capsule: HWND::default(),
@@ -784,9 +782,9 @@ impl SettingsHost {
             chk_reduced: HWND::default(),
             lbl_sec_widget: HWND::default(),
             lbl_widget_hint: HWND::default(),
-            lbl_wrow: [HWND::default(); 3],
-            btn_wup: [HWND::default(); 3],
-            btn_wdn: [HWND::default(); 3],
+            lbl_wrow: [HWND::default(); 2],
+            btn_wup: [HWND::default(); 2],
+            btn_wdn: [HWND::default(); 2],
             lbl_sec_lyrics: HWND::default(),
             chk_lyrics: HWND::default(),
             chk_lyrics_online: HWND::default(),
@@ -870,8 +868,8 @@ impl SettingsHost {
             h.lbl_sec_skin =
                 create_static(hwnd, hinst, cx, 20.0, cw, 20.0, dpi_scale, h.font_section);
             let skin_gap = 10.0;
-            let skin_w = (cw - skin_gap * 2.0) / 3.0;
-            let skin_ids = [ID_SKIN_OLED, ID_SKIN_GLASS, ID_SKIN_PAPER];
+            let skin_w = (cw - skin_gap * 3.0) / 4.0;
+            let skin_ids = [ID_SKIN_OLED, ID_SKIN_GLASS, ID_SKIN_PAPER, ID_SKIN_LIGHT];
             for (i, &id) in skin_ids.iter().enumerate() {
                 h.btn_skin[i] = create_owner_btn(
                     hwnd,
@@ -963,9 +961,9 @@ impl SettingsHost {
                 create_static(hwnd, hinst, cx, 20.0, cw, 20.0, dpi_scale, h.font_section);
             h.lbl_widget_hint =
                 create_static(hwnd, hinst, cx, 42.0, cw, 20.0, dpi_scale, h.font_small);
-            let up_ids = [ID_WROW_0_UP, ID_WROW_1_UP, ID_WROW_2_UP];
-            let dn_ids = [ID_WROW_0_DN, ID_WROW_1_DN, ID_WROW_2_DN];
-            for i in 0..3 {
+            let up_ids = [ID_WROW_0_UP, ID_WROW_1_UP];
+            let dn_ids = [ID_WROW_0_DN, ID_WROW_1_DN];
+            for i in 0..2 {
                 let y = 74.0 + i as f32 * 44.0;
                 h.lbl_wrow[i] = create_static(
                     hwnd,
@@ -1635,8 +1633,8 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
             );
         }
-        ID_SKIN_OLED | ID_SKIN_GLASS | ID_SKIN_PAPER => {
-            let idx = (id - ID_SKIN_OLED).clamp(0, 2);
+        ID_SKIN_OLED | ID_SKIN_GLASS | ID_SKIN_PAPER | ID_SKIN_LIGHT => {
+            let idx = (id - ID_SKIN_OLED).clamp(0, 3);
             let selected = state.skin == idx;
             let fill = if pressed {
                 COLOR_CARD_HOVER
@@ -1678,7 +1676,8 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
             let label = match idx {
                 0 => &state.labels.skin_oled,
                 1 => &state.labels.skin_glass,
-                _ => &state.labels.skin_paper,
+                2 => &state.labels.skin_paper,
+                _ => "Frost Light",
             };
             let text_rc = RECT {
                 left: rc.left + s(6.0),
@@ -2069,6 +2068,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     ID_TAB_ABOUT => host.set_active_tab(hwnd, SettingsTab::About),
                     ID_SKIN_OLED => host.emit(SettingsAction::SetSkin(0)),
                     ID_SKIN_GLASS => host.emit(SettingsAction::SetSkin(1)),
+                    ID_SKIN_LIGHT => host.emit(SettingsAction::SetSkin(3)),
                     ID_SKIN_PAPER => host.emit(SettingsAction::SetSkin(2)),
                     ID_CARD_NOTCH => host.emit(SettingsAction::SetShape(0)),
                     ID_CARD_CAPSULE => host.emit(SettingsAction::SetShape(1)),
@@ -2080,14 +2080,14 @@ unsafe extern "system" fn settings_wnd_proc(
                     ID_CHK_REDUCED => host.emit(SettingsAction::SetReducedMotion(is_checked(
                         host.chk_reduced,
                     ))),
-                    ID_WROW_0_UP | ID_WROW_1_UP | ID_WROW_2_UP => {
+                    ID_WROW_0_UP | ID_WROW_1_UP => {
                         let idx = ((id - ID_WROW_0_UP) / 2) as usize;
                         let cur = host.state.borrow().widget_order;
                         if let Some(next) = swap_widget_order(cur, idx, true) {
                             host.emit(SettingsAction::SetWidgetOrder(next));
                         }
                     }
-                    ID_WROW_0_DN | ID_WROW_1_DN | ID_WROW_2_DN => {
+                    ID_WROW_0_DN | ID_WROW_1_DN => {
                         let idx = ((id - ID_WROW_0_DN) / 2) as usize;
                         let cur = host.state.borrow().widget_order;
                         if let Some(next) = swap_widget_order(cur, idx, false) {
@@ -2195,10 +2195,7 @@ mod tests {
             swap_widget_order(base, 1, true),
             Some([PanelTab::Time, PanelTab::Music, PanelTab::Device])
         );
-        assert_eq!(
-            swap_widget_order(base, 1, false),
-            Some([PanelTab::Music, PanelTab::Device, PanelTab::Time])
-        );
+        assert_eq!(swap_widget_order(base, 1, false), None);
     }
 
     #[test]

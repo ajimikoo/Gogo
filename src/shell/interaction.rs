@@ -82,7 +82,18 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
         HitZone::SessionPrev => Some(AppEvent::SessionPrevClicked),
         HitZone::SessionNext | HitZone::SessionCycle => Some(AppEvent::SessionNextClicked),
         HitZone::MusicLyric => Some(AppEvent::ToggleLyricsClicked),
-        HitZone::MusicVolume => Some(AppEvent::ToggleMusicVolumeClicked),
+        HitZone::Call(accept) => Some(AppEvent::ResolveCall(accept)),
+        HitZone::Footer(i) => state.grid_modes.get(i).copied().map(AppEvent::SelectMode),
+        HitZone::LyricLine(offset) => {
+            let m = state.media.as_ref()?;
+            let line = state
+                .lyrics
+                .lines
+                .get((state.active_lyric_idx + offset) as usize)?;
+            (state.has_synced_lyrics() && m.can_seek && m.duration_sec > 0)
+                .then(|| AppEvent::SeekRatio(line.time_ms as f32 / (1000. * m.duration_sec as f32)))
+        }
+        HitZone::MusicVolume => Some(AppEvent::DeviceMuteToggleClicked),
         HitZone::PlayPause => Some(AppEvent::PlayPauseClicked),
         HitZone::Prev => Some(AppEvent::PrevTrackClicked),
         HitZone::Next => Some(AppEvent::NextTrackClicked),
@@ -98,6 +109,8 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
         HitZone::BreakMode => Some(AppEvent::SelectPomodoroMode(
             crate::core::model::PomodoroMode::Break,
         )),
+        HitZone::TimerReset => Some(AppEvent::TimerReset),
+        HitZone::TogglePresets => Some(AppEvent::TogglePresets),
         HitZone::TimerToggle => Some(AppEvent::TimerToggle),
         HitZone::PomodoroDismiss => Some(AppEvent::PomodoroDismiss),
         HitZone::PomodoroContinue => Some(AppEvent::PomodoroContinue),

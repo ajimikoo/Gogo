@@ -22,7 +22,6 @@ use windows_numerics::Vector2;
 pub(super) const WHITE: Rgba = (255, 255, 255, 255);
 pub(super) const FG_SECONDARY: Rgba = (184, 182, 194, 255);
 pub(super) const FG_DIM: Rgba = (138, 137, 146, 255);
-pub(super) const CTRL_BG: Rgba = (255, 255, 255, 26);
 
 pub(super) const CARD_BG_HC: Rgba = (18, 18, 18, 255);
 pub(super) const TRACK_BG: Rgba = (255, 255, 255, 36);
@@ -74,10 +73,9 @@ pub(super) enum ElementId {
     TrackArtist,
 
     // Expanded Header
-    HeaderModePill,
     HeaderModeIcon,
-    HeaderModeLabel,
     HeaderModeDot(u8),
+    HeaderDate,
     HeaderClock,
     HeaderPinIcon,
     HeaderSettingsIcon,
@@ -106,6 +104,11 @@ pub(super) enum ElementId {
     // No Media
     NoMediaNote,
 
+    PickerHint,
+    PickerMark,
+    NoMediaHint,
+    PendingDot,
+    CallIcon,
     NoMediaTitle,
 
     TimeMainDisplay,
@@ -115,37 +118,16 @@ pub(super) enum ElementId {
     TimeStatusText,
     TimePreset(u8),
     TimePresetText(u8),
-    SessionDot(u8),
+    ResetIcon,
     TimeModePill(u8),
     TimeToggleBg,
     TimeBtnLabel(u8),
     DoneAction(u8),
     DoneLabel(u8),
 
-    // Device
-    DeviceStripBg,
     BatteryRing(u8),
-    BatteryIcon(u8),
-    BatteryName(u8),
-    BatteryValue(u8),
-    ChargingBolt,
-    QuickBg(u8),
-    QuickIcon(u8),
-    QuickLabel(u8),
-    ConnectButton,
-    ConnectLabel,
-    BrightIcon,
-    BrightTrack,
-    BrightPct,
     HudDetail,
-    HudBadge,
     HudStatus,
-    DeviceMeta,
-    DeviceVolMuteIcon,
-
-    DeviceVolPct,
-    DeviceVolTrack,
-
     // Mode Grid (supports up to 8 modes cleanly)
     ModeGridTile(u8),
     ModeGridIcon(u8),
@@ -173,10 +155,9 @@ impl ElementId {
                 | Self::ModeGridIcon(_)
                 | Self::ModeGridLabel(_)
                 | Self::ModeGridTile(_)
-                | Self::HeaderModePill
                 | Self::HeaderModeIcon
-                | Self::HeaderModeLabel
                 | Self::HeaderModeDot(_)
+                | Self::HeaderDate
                 | Self::HeaderClock
                 | Self::HeaderPinIcon
                 | Self::HeaderSettingsIcon
@@ -206,10 +187,10 @@ impl ElementId {
                 | Self::TimeDuration
                 | Self::ClockDigits(_)
                 | Self::CompactClock
+                | Self::HeaderDate
                 | Self::HeaderClock
                 | Self::HudValue
                 | Self::MusicVolPct
-                | Self::DeviceVolPct
         )
     }
 }
@@ -230,16 +211,16 @@ pub(super) enum GlyphKind {
     Sun,
 
     MusicNote,
+    Close,
+    Handset,
+    Grid,
+    Reset,
     Clock,
     Bolt,
-    Laptop,
     Mouse,
     Battery,
     Mic(bool),
     Caps,
-    Wifi,
-    Bluetooth,
-    Moon,
     Device,
     Check,
     Break,
@@ -253,12 +234,6 @@ pub(super) enum Ink {
         radius: f32,
         border: Option<Rgba>,
         border_width: f32,
-    },
-    SliderPill {
-        track: Rgba,
-        fill: Rgba,
-        frac: f32,
-        radius: f32,
     },
     GradientTile {
         top: Rgba,
@@ -314,18 +289,6 @@ impl Ink {
                 (radius * 10.0).round().to_bits().hash(&mut h);
                 border.hash(&mut h);
                 (border_width * 10.0).round().to_bits().hash(&mut h);
-            }
-            Self::SliderPill {
-                track,
-                fill,
-                frac,
-                radius,
-            } => {
-                6u8.hash(&mut h);
-                track.hash(&mut h);
-                fill.hash(&mut h);
-                (frac * 1000.0).round().to_bits().hash(&mut h);
-                (radius * 10.0).round().to_bits().hash(&mut h);
             }
             Self::GradientTile {
                 top,
@@ -430,31 +393,6 @@ impl SceneBuilder {
                 radius,
                 border,
                 border_width: 1.5,
-            },
-            1.0,
-            reveal,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn slider_pill(
-        &mut self,
-        id: ElementId,
-        rect: UiRect,
-        track: Rgba,
-        fill: Rgba,
-        frac: f32,
-        radius: f32,
-        reveal: RevealGroup,
-    ) {
-        self.push(
-            id,
-            rect,
-            Ink::SliderPill {
-                track,
-                fill,
-                frac: frac.clamp(0.0, 1.0),
-                radius,
             },
             1.0,
             reveal,
@@ -594,67 +532,6 @@ pub(super) fn paint_pill_dc(
         if let Some(bc) = border {
             let brush = dc.CreateSolidColorBrush(&d2d_color(bc), None)?;
             dc.DrawRoundedRectangle(&rr, &brush, bw, None);
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_slider_pill_dc(
-    dc: &ID2D1DeviceContext,
-    factory: &ID2D1Factory1,
-    ox: f32,
-    oy: f32,
-    w: f32,
-    h: f32,
-    track: Rgba,
-    fill: Rgba,
-    frac: f32,
-    radius: f32,
-) -> Result<()> {
-    // SAFETY: valid D2D DeviceContext + Factory inside BeginDraw/EndDraw transaction.
-    unsafe {
-        dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        let r = radius.min(w * 0.5).min(h * 0.5);
-        let rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: ox,
-                top: oy,
-                right: ox + w,
-                bottom: oy + h,
-            },
-            radiusX: r,
-            radiusY: r,
-        };
-        let track_brush = dc.CreateSolidColorBrush(&d2d_color(track), None)?;
-        dc.FillRoundedRectangle(&rr, &track_brush);
-        let clamped = frac.clamp(0.0, 1.0);
-        if clamped > 0.001 && fill.3 > 0 {
-            let fill_w = (w * clamped).max(h).min(w);
-            let track_geom = factory.CreateRoundedRectangleGeometry(&rr)?;
-            let fill_rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: ox,
-                    top: oy,
-                    right: ox + fill_w,
-                    bottom: oy + h,
-                },
-                radiusX: r,
-                radiusY: r,
-            };
-            let fill_geom = factory.CreateRoundedRectangleGeometry(&fill_rr)?;
-            let clipped = factory.CreatePathGeometry()?;
-            let sink = clipped.Open()?;
-            track_geom.CombineWithGeometry(
-                &fill_geom,
-                D2D1_COMBINE_MODE_INTERSECT,
-                None,
-                0.25,
-                &sink,
-            )?;
-            sink.Close()?;
-            let fill_brush = dc.CreateSolidColorBrush(&d2d_color(fill), None)?;
-            dc.FillGeometry(&clipped, &fill_brush, None);
         }
     }
     Ok(())
@@ -853,10 +730,6 @@ pub(super) fn paint_glyph_dc(
             );
         };
         match kind {
-            GlyphKind::Laptop => {
-                block(-0.37, -0.32, 0.74, 0.54, 0.07);
-                block(-0.46, 0.27, 0.92, 0.1, 0.05);
-            }
             GlyphKind::Mouse => {
                 block(-0.29, -0.42, 0.25, 0.29, 0.12);
                 block(0.04, -0.42, 0.25, 0.29, 0.12);
@@ -895,42 +768,6 @@ pub(super) fn paint_glyph_dc(
                 )?;
                 block(-0.23, -0.03, 0.46, 0.24, 0.02);
                 block(-0.23, 0.28, 0.46, 0.11, 0.02);
-            }
-            GlyphKind::Wifi => {
-                for r in [0.18, 0.4, 0.62] {
-                    arc((0., 0.34), r, 226., 314., s * 0.14)?;
-                }
-            }
-            GlyphKind::Bluetooth => stroke(
-                &[
-                    (-0.28, -0.24),
-                    (0.26, 0.2),
-                    (0., 0.41),
-                    (0., -0.41),
-                    (0.26, -0.2),
-                    (-0.28, 0.24),
-                ],
-                s * 0.095,
-            )?,
-            GlyphKind::Moon => {
-                let outer = factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
-                    point: Vector2 { x: cx, y: cy },
-                    radiusX: 0.40 * s,
-                    radiusY: 0.40 * s,
-                })?;
-                let cut = factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
-                    point: Vector2 {
-                        x: cx + 0.19 * s,
-                        y: cy - 0.12 * s,
-                    },
-                    radiusX: 0.35 * s,
-                    radiusY: 0.35 * s,
-                })?;
-                let path = factory.CreatePathGeometry()?;
-                let sink = path.Open()?;
-                outer.CombineWithGeometry(&cut, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
-                sink.Close()?;
-                dc.FillGeometry(&path, &brush, None);
             }
             GlyphKind::Play => {
                 fill_tri(
@@ -971,50 +808,13 @@ pub(super) fn paint_glyph_dc(
                 }
             }
             GlyphKind::Lyrics => {
-                dc.DrawRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx - s * 0.36,
-                            top: cy - s * 0.30,
-                            right: cx + s * 0.36,
-                            bottom: cy + s * 0.22,
-                        },
-                        radiusX: sw,
-                        radiusY: sw,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
-                dc.DrawLine(
-                    Vector2 {
-                        x: cx - s * 0.04,
-                        y: cy + s * 0.22,
-                    },
-                    Vector2 {
-                        x: cx - s * 0.20,
-                        y: cy + s * 0.37,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
-                for (i, frac) in [(0, 0.45f32), (1, 0.30)] {
-                    let y = cy + (i as f32 - 0.8) * s * 0.14;
-                    dc.DrawLine(
-                        Vector2 {
-                            x: cx - s * 0.27,
-                            y,
-                        },
-                        Vector2 {
-                            x: cx - s * 0.27 + s * frac,
-                            y,
-                        },
-                        &brush,
-                        sw,
-                        None,
-                    );
+                for (y, x) in [(-0.21, 0.34), (0., 0.2), (0.21, -0.05)] {
+                    stroke(&[(-0.34, y), (x, y)], 0.08 * s)?;
                 }
+            }
+            GlyphKind::Close => {
+                stroke(&[(-0.28, -0.28), (0.28, 0.28)], s * 0.08)?;
+                stroke(&[(-0.28, 0.28), (0.28, -0.28)], s * 0.08)?;
             }
             GlyphKind::Ring(pct) => {
                 let large = s >= 60. * dpi;
@@ -1322,6 +1122,57 @@ pub(super) fn paint_glyph_dc(
                     sw * 1.3,
                     None,
                 );
+            }
+            GlyphKind::Grid => {
+                for x in [-0.42, 0.07] {
+                    for y in [-0.42, 0.07] {
+                        dc.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: cx + x * s,
+                                    top: cy + y * s,
+                                    right: cx + (x + 0.35) * s,
+                                    bottom: cy + (y + 0.35) * s,
+                                },
+                                radiusX: s * 0.08,
+                                radiusY: s * 0.08,
+                            },
+                            &brush,
+                            s * 0.075,
+                            None,
+                        );
+                    }
+                }
+            }
+            GlyphKind::Handset => {
+                arc((0., 0.53), 0.65, 228., 312., 0.15 * s)?;
+                for x in [-0.46, 0.2] {
+                    block(x, 0., 0.26, 0.22, 0.08);
+                }
+            }
+            GlyphKind::Reset => {
+                let pt = |a: f32| Vector2 {
+                    x: cx + 0.36 * s * a.cos(),
+                    y: cy + 0.36 * s * a.sin(),
+                };
+                let sw = (s * 0.095).max(dpi);
+                for i in 0..30 {
+                    let a = -2.85 + i as f32 * 0.18;
+                    dc.DrawLine(pt(a), pt(a + 0.19), &brush, sw, None);
+                }
+                let p = pt(-2.85);
+                for (x, y) in [(0., -0.22), (0.21, 0.)] {
+                    dc.DrawLine(
+                        p,
+                        Vector2 {
+                            x: p.x + s * x,
+                            y: p.y + s * y,
+                        },
+                        &brush,
+                        sw,
+                        None,
+                    );
+                }
             }
             GlyphKind::Clock => {
                 let r_sw = (s * 0.095).max(1.4 * dpi);

@@ -147,6 +147,7 @@ impl Host {
         let children = root.Children()?;
         children.InsertAtTop(&shell.left_shoulder)?;
         children.InsertAtTop(&shell.right_shoulder)?;
+        children.InsertAtTop(&shell.notch_body)?;
         children.InsertAtTop(&shell.body_visual)?;
         children.InsertAtTop(&content_container)?;
         target.SetRoot(&root)?;
@@ -378,7 +379,7 @@ impl Host {
             0.0
         };
         let target = ShellTarget {
-            x: (u.body_x * dpi).round(),
+            x: (u.body_x + u.body_w / 2.) * dpi - w_px / 2.,
             y: (u.body_y * dpi).round(),
             w: w_px,
             h: h_px,
@@ -432,9 +433,26 @@ impl Host {
             let critical = self.prev_visual_state == Some(visual_state::EXPANDED)
                 && u.visual_state == visual_state::EXPANDED;
             let origin = self.shell.current_live().unwrap_or(target);
-            let shell_changed =
-                self.shell
-                    .animate_to(target, critical, duration_ms, &self.counters)?;
+            let shell_changed = self.shell.animate_to(
+                target,
+                if u.visual_state == visual_state::HUD {
+                    u.hud
+                        .as_ref()
+                        .map(|h| crate::core::motion::notice_rate(h.kind))
+                } else if self.prev_visual_state == Some(visual_state::HUD) {
+                    Some(30.)
+                } else if critical {
+                    Some(if (origin.w - target.w) / dpi > 120. {
+                        23.
+                    } else {
+                        29.
+                    })
+                } else {
+                    None
+                },
+                duration_ms,
+                &self.counters,
+            )?;
             let reg_t0 = Instant::now();
             if shell_changed || duration_ms == 0 || self.region.needs_initial_region() {
                 // Leave room for the elastic peak until the one-shot settle deadline.
@@ -891,6 +909,9 @@ pub fn run_memory_checkpoint_profile(
         .InsertAtTop(&shell.right_shoulder)
         .map_err(|e| e.to_string())?;
     children
+        .InsertAtTop(&shell.notch_body)
+        .map_err(|e| e.to_string())?;
+    children
         .InsertAtTop(&shell.body_visual)
         .map_err(|e| e.to_string())?;
     children
@@ -1022,9 +1043,9 @@ pub fn run_memory_checkpoint_profile(
     snap_host("12_first_lyrics", &host);
     sm.handle_event(&ToggleLyricsClicked, t + 10);
 
-    // 13. First device view
+    // 13. First inline volume change
     t += 100;
-    sm.handle_event(&SelectMode(PanelMode::Device), t);
+    sm.handle_event(&ToggleMusicVolumeClicked, t);
     sm.handle_event(
         &RealDeviceUpdated {
             device: DeviceStatus {
@@ -1045,7 +1066,7 @@ pub fn run_memory_checkpoint_profile(
     );
     render_step(&mut host, &sm, t);
     pump_msgs(40);
-    snap_host("13_first_device", &host);
+    snap_host("13_inline_volume", &host);
 
     // 14. First focus view
     t += 100;

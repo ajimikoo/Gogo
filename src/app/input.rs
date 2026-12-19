@@ -7,7 +7,17 @@ impl App {
         let Some(event) = zone_activation_event(z, self.sm.state()) else {
             return;
         };
+        let resume = matches!(z, LyricLine(_))
+            && self
+                .sm
+                .state()
+                .media
+                .as_ref()
+                .is_some_and(|m| !m.playing && m.can_play_pause);
         self.dispatch(event);
+        if resume {
+            self.dispatch(PlayPauseClicked);
+        }
     }
 
     pub(super) fn focus_rect(&self) -> RectDip {
@@ -66,7 +76,7 @@ impl App {
                 },
                 hwndTrack: self.hwnd,
                 dwHoverTime: if use_hover_delay || arm_expand_hover {
-                    s.config.hover_open_delay_ms.max(170)
+                    s.config.hover_open_delay_ms
                 } else {
                     0
                 },
@@ -87,7 +97,7 @@ impl App {
             local_y,
             s.active_tab,
             s.has_multi_sessions(),
-            s.music_volume_open,
+            s.inline_volume(),
             Some(&live),
             clickable,
             s.mode_grid_open,
@@ -106,7 +116,10 @@ impl App {
                     self.dispatch(DeviceVolumeDelta(
                         2 * delta.signum() * (delta.abs() / 120).max(1),
                     ));
-                } else if !matches!(zone, Outside | SeekBar) && t - self.last_wheel >= 320 {
+                } else if !matches!(zone, Outside | SeekBar)
+                    && delta.abs() >= 12
+                    && t - self.last_wheel >= 240
+                {
                     self.last_wheel = t;
                     self.dispatch(if s.mode_grid_open {
                         GridNavigate(-delta.signum())
@@ -136,15 +149,25 @@ impl App {
                     SetCapture(self.hwnd);
                 }
             }
+            WM_LBUTTONDOWN
+                if inside
+                    && matches!(
+                        s.visual_state,
+                        VisualState::Idle | VisualState::CompactMusic
+                    ) =>
+            {
+                self.dispatch(PointerHoverChanged(true));
+                return;
+            }
             WM_LBUTTONDOWN => return,
             _ => {}
         }
         if let Some(mut drag) = self.picker_drag.take().filter(|_| s.mode_grid_open) {
-            if id == WM_MOUSEMOVE && t - drag.start >= 180 {
+            if id == WM_MOUSEMOVE {
                 let dx = local_x - drag.x;
-                drag.dragging |= dx.abs() > 3. || (local_y - drag.y).abs() > 3.;
+                drag.dragging |= t - drag.start >= 135 || dx.hypot(local_y - drag.y) > 6.;
                 if drag.dragging {
-                    drag.to = (0..3)
+                    drag.to = (0..2)
                         .min_by(|&a, &b| {
                             (local_x - g.grid_cells[a].center_x())
                                 .abs()
@@ -211,6 +234,9 @@ impl App {
         let s = self.sm.state();
         match key {
             VK_ESCAPE => self.dispatch(EscapePressed),
+            VK_HOME | VK_END if self.focus == SeekBar => {
+                self.dispatch(SeekRatio(if key == VK_HOME { 0. } else { 1. }))
+            }
             VK_TAB => {
                 let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 self.focus = step_focus(&g, s, self.focus, reverse);
@@ -244,9 +270,8 @@ impl App {
                     _ => self.dispatch(CycleModeStep(dir)),
                 }
             }
-            VK_1 => self.dispatch(SelectTab(s.config.widget_order[0])),
-            VK_2 => self.dispatch(SelectTab(s.config.widget_order[1])),
-            VK_3 => self.dispatch(SelectTab(s.config.widget_order[2])),
+            VK_1 => self.dispatch(SelectTab(PanelTab::Music)),
+            VK_2 => self.dispatch(SelectTab(PanelTab::Time)),
             VK_M => self.dispatch(CycleModeStep(1)),
             _ => {}
         }
@@ -679,7 +704,7 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     check(|s| s.mode_grid_open, "mode_grid_open")?;
     let g = geom();
     // Exercise the production capture, preview and drop path, then restore the order.
-    for (from, to) in [(0, 2), (2, 0)] {
+    for (from, to) in [(0, 1), (1, 0)] {
         let cell = g.grid_cells[from];
         let dest = g.grid_cells[to];
         send(
@@ -715,6 +740,8 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     )?;
 
     let g = geom();
+    click_rect(g.timer_display_rect, g.dpi_scale);
+    let g = geom();
     click_rect(g.presets[2], g.dpi_scale);
     click_rect(g.timer_toggle, g.dpi_scale);
     check(
@@ -730,24 +757,10 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         "break",
     )?;
 
-    // Switch to Device via Mode Grid.
-    let g = geom();
-    click_rect(g.header_mode_hit, g.dpi_scale);
-    let g = geom();
-    let dev_idx = APP.with(|a| {
-        a.borrow()
-            .as_ref()
-            .unwrap()
-            .sm
-            .state()
-            .grid_modes
-            .iter()
-            .position(|m| *m == PanelMode::Device)
-            .expect("Device mode registered in grid_modes")
-    });
-    click_rect(g.grid_cells[dev_idx], g.dpi_scale);
-    check(|s| s.active_tab == PanelTab::Device, "device")?;
-
+    check(
+        |s| s.grid_modes.len() == 2 && !s.grid_modes.contains(&PanelMode::Device),
+        "two widgets",
+    )?;
     // Verify right-click directly on the island surface is ignored (no island context menu).
     let g = geom();
     send(
@@ -757,7 +770,7 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         g.dpi_scale,
     );
     check(
-        |s| s.active_tab == PanelTab::Device && s.panel_open,
+        |s| s.active_tab == PanelTab::Time && s.panel_open,
         "no_island_rclick_menu",
     )?;
 

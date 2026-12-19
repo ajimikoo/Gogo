@@ -493,25 +493,6 @@ fn paint_offscreen_island(
                     dpi,
                 )?;
             }
-            Ink::SliderPill {
-                track,
-                fill,
-                frac,
-                radius,
-            } => {
-                super::components::paint_slider_pill_dc(
-                    dc,
-                    &device.d2d_factory,
-                    ox,
-                    oy,
-                    w,
-                    h,
-                    *track,
-                    *fill,
-                    *frac,
-                    *radius,
-                )?;
-            }
             Ink::GradientTile {
                 top,
                 bottom,

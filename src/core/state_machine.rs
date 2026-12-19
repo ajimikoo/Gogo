@@ -14,9 +14,9 @@ use super::model::{
 };
 use super::model::{PomodoroMode, DEFAULT_WIDGET_ORDER, WIDGET_ORDERS};
 
-pub const HOVER_CLOSE_MS: u64 = 80;
-pub const PEEK_RETRACT_MS: u64 = 500;
-pub const HUD_HOLD_MS: u64 = 2600;
+pub const HOVER_CLOSE_MS: u64 = 300;
+pub const PEEK_RETRACT_MS: u64 = 520;
+pub const HUD_HOLD_MS: u64 = 1500;
 pub const TIMER_MIN_MINUTES: u32 = 1;
 pub const TIMER_MAX_MINUTES: u32 = 1439; // 23h 59m
 
@@ -56,11 +56,15 @@ impl StateMachine {
         if !WIDGET_ORDERS.contains(&initial.config.widget_order) {
             initial.config.widget_order = DEFAULT_WIDGET_ORDER;
         }
-        initial.grid_modes = initial
-            .config
-            .widget_order
+        initial.config.widget_order = super::model::visible_order(initial.config.widget_order);
+        if initial.active_mode == PanelMode::Device {
+            initial.active_mode = PanelMode::Music
+        }
+        initial.grid_modes = initial.config.widget_order[..2]
+            .iter()
+            .copied()
             .map(PanelMode::from_tab)
-            .to_vec();
+            .collect();
         initial.active_tab = initial.active_mode.tab();
         initial.grid_focus_idx = grid_index_for_mode(&initial.grid_modes, initial.active_mode);
         if let Some(media) = initial.media.as_mut() {
@@ -109,6 +113,18 @@ impl StateMachine {
         if self.state.tray_paused || self.state.session_locked || self.state.screen_off {
             return VisualState::Hidden;
         }
+        if self.state.hud.as_ref().is_some_and(|h| {
+            !matches!(
+                h.kind,
+                HudKind::MicMute
+                    | HudKind::CapsLock
+                    | HudKind::Volume
+                    | HudKind::Mute
+                    | HudKind::Brightness
+            )
+        }) {
+            return VisualState::Hud;
+        }
         if self.is_fullscreen_hiding() {
             if self.state.panel_open {
                 return VisualState::Expanded;
@@ -140,7 +156,7 @@ impl StateMachine {
         if self.state.hud.is_some() {
             return VisualState::Hud;
         }
-        if self.state.config.lyrics_enabled && self.state.media.is_some() {
+        if self.state.timer.running || self.state.power_visible() || self.state.media.is_some() {
             return VisualState::CompactMusic;
         }
         // PRD idle rule: paused media with no active HUD/panel yields Idle/Hidden.
@@ -277,47 +293,59 @@ impl StateMachine {
     }
 
     fn sync_visual_and_effects(&mut self, prev: VisualState, effects: &mut AppEffects) {
-        // The completion survives suppression, hover, and transient device events.
-        if self.state.timer.finished {
-            self.state.panel_open = false;
-            self.state.panel_pinned = false;
-            self.hover_leave_deadline_ms = None;
-            self.state.hud = Some(HudState {
-                kind: HudKind::PomodoroDone,
-                value_pct: 0,
-                flag: self.state.timer.mode == PomodoroMode::Break,
-                expires_ms: u64::MAX,
-            });
-        } else if self
-            .state
-            .hud
-            .as_ref()
-            .is_some_and(|h| h.kind == HudKind::PomodoroDone)
-        {
-            self.state.hud = None;
-            effects.hud_changed = true;
-        }
-        if !self.state.timer.finished && !self.state.panel_open && self.state.low_pending {
-            let low = HudState {
-                kind: HudKind::LowBattery,
-                value_pct: self.state.device.battery_pct,
-                flag: false,
+        // Independent pending decisions survive preemption, preserving the underlying view.
+        let confirming = self.state.hud.as_ref().is_some_and(|h| {
+            matches!(
+                h.kind,
+                HudKind::ConnectedCall | HudKind::CallEnded | HudKind::PowerSaver
+            )
+        });
+        let decision = if self.state.incoming.is_some() {
+            Some((HudKind::IncomingCall, 0, false))
+        } else if confirming {
+            None
+        } else if self.state.low_pending {
+            Some((
+                HudKind::LowBattery,
+                self.state
+                    .pending_level
+                    .unwrap_or(self.state.device.battery_pct),
+                false,
+            ))
+        } else if self.state.timer.finished {
+            Some((
+                HudKind::PomodoroDone,
+                0,
+                self.state.timer.mode == PomodoroMode::Break,
+            ))
+        } else {
+            None
+        };
+        if let Some((kind, value_pct, flag)) = decision {
+            let next = HudState {
+                kind,
+                value_pct,
+                flag,
                 expires_ms: u64::MAX,
             };
-            effects.hud_changed |= self.state.hud.as_ref() != Some(&low);
-            self.state.hud = Some(low);
-        } else if self
-            .state
-            .hud
-            .as_ref()
-            .is_some_and(|h| h.kind == HudKind::LowBattery)
-        {
+            effects.hud_changed |= self.state.hud.as_ref() != Some(&next);
+            self.state.hud = Some(next);
+            self.hover_leave_deadline_ms = None;
+        } else if self.state.hud.as_ref().is_some_and(|h| {
+            matches!(
+                h.kind,
+                HudKind::IncomingCall
+                    | HudKind::LowBattery
+                    | HudKind::PomodoroDone
+                    | HudKind::Charging
+            ) && (h.kind != HudKind::Charging || self.state.timer.running && !self.state.panel_open)
+        }) {
             self.state.hud = None;
             effects.hud_changed = true;
         }
         let next = self.resolve_visual_state();
         self.state.visual_state = next;
-        if next != VisualState::Expanded {
+        if !self.state.panel_open {
             self.state.music_volume_open = false;
             self.state.mode_grid_open = false;
         }
@@ -363,7 +391,32 @@ impl StateMachine {
         }
         let mut fx = AppEffects::default();
         let prev = self.state.visual_state;
+        let was_open = self.state.panel_open;
         self.apply_event(ev, now_ms, &mut fx);
+        if !was_open
+            && self.state.panel_open
+            && self.state.timer.running
+            && matches!(
+                ev,
+                AppEvent::PointerHoverChanged(true) | AppEvent::SummonFromKeyboard
+            )
+        {
+            self.apply_mode_selection(PanelMode::Focus, &mut fx, now_ms, false);
+        }
+        if !self.state.panel_open
+            || self.state.mode_grid_open
+            || self.state.active_tab != PanelTab::Time
+            || matches!(
+                ev,
+                AppEvent::TimerToggle
+                    | AppEvent::TimerSetMinutes(_)
+                    | AppEvent::TimerReset
+                    | AppEvent::SelectPomodoroMode(_)
+            )
+        {
+            self.state.presets_open = false;
+        }
+
         self.sync_visual_and_effects(prev, &mut fx);
         fx
     }
@@ -472,7 +525,7 @@ impl StateMachine {
             }
             AppEvent::ResetDefaults { language } => {
                 self.state.config = AppConfig::default();
-                self.state.grid_modes = DEFAULT_WIDGET_ORDER.map(PanelMode::from_tab).to_vec();
+                self.state.grid_modes = vec![PanelMode::Music, PanelMode::Focus];
                 self.state.grid_focus_idx =
                     grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                 self.state.config.language = *language;
@@ -628,7 +681,11 @@ impl StateMachine {
                 }
             }
             AppEvent::PointerHoverChanged(flag) => {
-                if self.state.timer.finished || (self.state.low_pending && !self.state.panel_open) {
+                if self.state.visual_state == VisualState::Hud
+                    && (self.state.timer.finished
+                        || self.state.low_pending
+                        || self.state.incoming.is_some())
+                {
                     self.state.hover_inside = *flag;
                     return;
                 }
@@ -709,6 +766,23 @@ impl StateMachine {
                 }
             }
             AppEvent::EscapePressed => {
+                if let Some(h) = self.state.hud.take() {
+                    if h.kind == HudKind::IncomingCall {
+                        self.state.incoming = None;
+                    } else if h.kind == HudKind::LowBattery {
+                        self.state.low_pending = false;
+                    } else if h.kind == HudKind::PomodoroDone {
+                        self.state.timer.reset_to_configured(now_ms);
+                    }
+                    fx.hud_changed = true;
+                    return;
+                }
+                if self.state.presets_open {
+                    self.state.presets_open = false;
+                    fx.visual_changed = true;
+                    return;
+                }
+
                 if !self.state.panel_open && !self.state.timer.finished {
                     self.state.low_pending = false;
                 }
@@ -752,8 +826,13 @@ impl StateMachine {
             }
             AppEvent::SetWidgetOrder(order) => {
                 if WIDGET_ORDERS.contains(order) {
-                    self.state.config.widget_order = *order;
-                    self.state.grid_modes = order.map(PanelMode::from_tab).to_vec();
+                    let order = super::model::visible_order(*order);
+                    self.state.config.widget_order = order;
+                    self.state.grid_modes = order[..2]
+                        .iter()
+                        .copied()
+                        .map(PanelMode::from_tab)
+                        .collect();
                     self.state.grid_focus_idx =
                         grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                     fx.header_changed = true;
@@ -761,11 +840,14 @@ impl StateMachine {
                 }
             }
             AppEvent::MoveWidget(from, to) => {
-                if self.state.mode_grid_open && *from < 3 && *to < 3 && from != to {
+                if self.state.mode_grid_open && *from < 2 && *to < 2 && from != to {
                     let mode = self.state.grid_modes.remove(*from);
                     self.state.grid_modes.insert(*to, mode);
-                    self.state.config.widget_order =
-                        std::array::from_fn(|i| self.state.grid_modes[i].tab());
+                    self.state.config.widget_order = [
+                        self.state.grid_modes[0].tab(),
+                        self.state.grid_modes[1].tab(),
+                        PanelTab::Device,
+                    ];
                     fx.header_changed = true;
                     self.state.grid_focus_idx = *to as i32;
                     fx.save_config = true;
@@ -1117,13 +1199,21 @@ impl StateMachine {
                         kind: HudKind::CapsLock,
                         value_pct: 0,
                         flag: *on,
-                        expires_ms: now_ms.saturating_add(2200),
+                        expires_ms: now_ms.saturating_add(1350),
                     });
                     fx.hud_changed = true;
                 }
             }
             AppEvent::DeviceAction(action) => {
                 if matches!(action, DeviceAction::SavePower | DeviceAction::Dismiss) {
+                    if !self
+                        .state
+                        .hud
+                        .as_ref()
+                        .is_some_and(|h| h.kind == HudKind::LowBattery)
+                    {
+                        return;
+                    }
                     self.state.low_pending = false;
                 }
                 if *action != DeviceAction::Dismiss {
@@ -1314,9 +1404,18 @@ impl StateMachine {
                 }
             }
             AppEvent::PomodoroDismiss | AppEvent::PomodoroContinue => {
-                if self.state.timer.finished {
+                if self
+                    .state
+                    .hud
+                    .as_ref()
+                    .is_some_and(|h| h.kind == HudKind::PomodoroDone)
+                    && self.state.timer.finished
+                    && !self.state.low_pending
+                {
                     let start = matches!(ev, AppEvent::PomodoroContinue);
-                    let mode = if start && self.state.timer.mode == PomodoroMode::Focus {
+                    let mode = if !start {
+                        self.state.timer.mode
+                    } else if self.state.timer.mode == PomodoroMode::Focus {
                         PomodoroMode::Break
                     } else {
                         PomodoroMode::Focus
@@ -1327,6 +1426,53 @@ impl StateMachine {
                     }
                     fx.clock_changed = true;
                     fx.hud_changed = true;
+                }
+            }
+            AppEvent::IncomingCall(name) => {
+                if !name.trim().is_empty() {
+                    self.state.call_source = None;
+                    self.state.incoming = Some(name.clone());
+                    fx.hud_changed = true;
+                }
+            }
+            AppEvent::ResolveCall(accept) => {
+                if let Some(name) = self.state.incoming.take() {
+                    if *accept {
+                        self.state.caller = Some(name);
+                        self.state.hud = Some(HudState {
+                            kind: HudKind::ConnectedCall,
+                            expires_ms: now_ms + 1650,
+                            value_pct: 0,
+                            flag: true,
+                        });
+                    }
+                    fx.hud_changed = true;
+                }
+            }
+            AppEvent::EndCall => {
+                if self.state.caller.take().is_some() {
+                    self.state.hud = Some(HudState {
+                        kind: HudKind::CallEnded,
+                        expires_ms: now_ms + 1500,
+                        value_pct: 0,
+                        flag: false,
+                    });
+                    fx.hud_changed = true;
+                }
+            }
+            AppEvent::PowerSaverConfirmed => {
+                self.state.hud = Some(HudState {
+                    kind: HudKind::PowerSaver,
+                    expires_ms: now_ms + 1350,
+                    value_pct: 0,
+                    flag: true,
+                });
+                fx.hud_changed = true;
+            }
+            AppEvent::TogglePresets => {
+                if !self.state.timer.running && self.state.timer.mode == PomodoroMode::Focus {
+                    self.state.presets_open = !self.state.presets_open;
+                    fx.visual_changed = true;
                 }
             }
             AppEvent::TimerToggle => {
@@ -1394,8 +1540,18 @@ impl StateMachine {
     }
 
     fn can_show_device_hud_kind(&self, kind: HudKind) -> bool {
-        if self.state.timer.finished
-            || self.state.panel_open
+        if self.state.incoming.is_some()
+            || self.state.hud.as_ref().is_some_and(|h| {
+                matches!(h.kind, HudKind::ConnectedCall | HudKind::PowerSaver)
+                    && !matches!(kind, HudKind::BatteryWarning | HudKind::Charging)
+            })
+            || self.state.timer.finished
+            || self.state.low_pending
+            || (self.state.panel_open && kind == HudKind::Brightness)
+            || (matches!(kind, HudKind::Volume | HudKind::Mute | HudKind::CapsLock)
+                && self.state.hud.as_ref().is_some_and(|h| {
+                    matches!(h.kind, HudKind::Charging | HudKind::BluetoothConnected)
+                }))
             || self.state.tray_paused
             || self.state.session_locked
             || self.state.screen_off
@@ -1447,9 +1603,28 @@ impl StateMachine {
         fx.clock_changed |= bat_changed;
         let low =
             |d: &DeviceStatus| d.has_battery && !d.charging && (0..=15).contains(&d.battery_pct);
-        if !low(device) || !low(&prev_dev) {
-            self.state.low_pending = low(device);
+        if !device.has_battery || device.charging {
+            self.state.low_pending = false;
+            self.state.pending_level = None;
+        } else if low(device) && (!low(&prev_dev) || self.state.low_pending) {
+            self.state.low_pending = true;
+            self.state.pending_level = Some(
+                self.state
+                    .pending_level
+                    .map_or(device.battery_pct, |p| p.min(device.battery_pct)),
+            );
         }
+        if device.charging
+            && self
+                .state
+                .hud
+                .as_ref()
+                .is_some_and(|h| h.kind == HudKind::BatteryWarning)
+        {
+            self.state.hud = None;
+            fx.hud_changed = true;
+        }
+
         if self.state.panel_open
             && self.state.active_tab == PanelTab::Device
             && prev_dev.output_name != device.output_name
@@ -1457,22 +1632,49 @@ impl StateMachine {
         {
             self.state.flash_until = Some(now_ms.saturating_add(1800));
         }
+        if !device.charging || !device.has_battery {
+            self.state.charge_until = None;
+            if self
+                .state
+                .hud
+                .as_ref()
+                .is_some_and(|h| h.kind == HudKind::Charging)
+            {
+                self.state.hud = None;
+                fx.hud_changed = true;
+            }
+        }
         if !suppress_hud {
+            if device.has_battery
+                && device.charging
+                && !prev_dev.charging
+                && (!self.state.timer.running || self.state.panel_open)
+            {
+                self.state.charge_until = Some(now_ms.saturating_add(4900));
+            }
+
             let new_bt = device
                 .peripherals
                 .iter()
                 .find(|p| !prev_dev.peripherals.iter().any(|old| old.id == p.id));
-            let transient = if let Some(p) = new_bt {
+            let transient = if device.has_battery
+                && !device.charging
+                && (16..=20).contains(&device.battery_pct)
+                && prev_dev.battery_pct > 20
+                && self.can_show_device_hud_kind(HudKind::BatteryWarning)
+            {
+                Some((HudKind::BatteryWarning, 2500, device.battery_pct, false))
+            } else if let Some(p) = new_bt {
                 if self.can_show_device_hud_kind(HudKind::BluetoothConnected) {
                     self.state.connected = Some(p.clone());
                     Some((HudKind::BluetoothConnected, 3000, 0, false))
                 } else {
                     None
                 }
-            } else if device.has_battery && device.charging && !prev_dev.charging {
+            } else if self.state.charge_until.is_some() && !prev_dev.charging {
                 self.can_show_device_hud_kind(HudKind::Charging).then_some((
                     HudKind::Charging,
-                    2600,
+                    2300,
                     device.battery_pct,
                     true,
                 ))
@@ -1482,7 +1684,7 @@ impl StateMachine {
             {
                 self.can_show_device_hud_kind(HudKind::MicMute).then_some((
                     HudKind::MicMute,
-                    2400,
+                    1650,
                     0,
                     device.mic_muted == Some(true),
                 ))
@@ -1535,6 +1737,10 @@ impl StateMachine {
         let mut fx = AppEffects::default();
         let prev = self.state.visual_state;
 
+        if self.state.charge_until.is_some_and(|d| now_ms >= d) {
+            self.state.charge_until = None;
+            fx.visual_changed = true;
+        }
         if self.state.flash_until.is_some_and(|d| now_ms >= d) {
             self.state.flash_until = None;
             fx.device_changed = true;
@@ -1611,6 +1817,9 @@ impl StateMachine {
                 None => t,
             });
         };
+        if let Some(d) = self.state.charge_until {
+            consider(d);
+        }
         if let Some(d) = self.state.flash_until {
             consider(d);
         }

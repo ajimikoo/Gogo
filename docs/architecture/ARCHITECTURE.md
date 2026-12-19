@@ -16,7 +16,7 @@ Legacy C++20, Slint, and experimental raster-per-frame Native R04 renderers have
 | `src/render/compositor/` | Retained `Windows.UI.Composition` visual tree (`mod.rs`), D3D11/D2D/DirectWrite device & caches (`d2d.rs`), pooled content layers (`content.rs`, `components.rs`), widget scene builders (`widgets.rs`), WGC/offscreen capture (`capture.rs`) |
 | `src/ui/` | View-model projection (`view_model.rs`) and pure Win32 dark-mode Settings dialog (`settings_window.rs`) |
 | `src/platform/` | Windows GSMTC media session bridge (`gsmtc.rs`), WASAPI + DXVA2 device monitor (`device.rs`), tray icon (`tray.rs`), JSON settings store (`settings_store.rs`), local `.lrc` + opt-in online lyrics (`lyrics_bridge.rs`) |
-| `src/widgets/` | Modular widget registry (`music`, `time`, `device`) designed to scale cleanly to 20–30 future student productivity widgets |
+| `src/widgets/` | Music and Pomodoro (`time`) are the two registered pages. Device events supply HUD and Compact status. See [Laguna verification](LAGUNA.md). |
 | `src/app.rs` & `src/app/` | Win32 message loop, input routing (`input.rs`), and diagnostic/benchmark harnesses (`audit.rs`) |
 
 ## Hard Architectural Guarantees

@@ -24,11 +24,10 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
             if u.mode_grid_open {
                 build_mode_grid(&mut b, u);
             } else {
-                match u.active_tab {
-                    0 => build_expanded_music(&mut b, u),
-                    1 => build_expanded_time(&mut b, u),
-                    2 => build_expanded_device(&mut b, u),
-                    _ => build_expanded_music(&mut b, u),
+                if u.active_tab == 1 {
+                    build_expanded_time(&mut b, u)
+                } else {
+                    build_expanded_music(&mut b, u)
                 }
             }
         }
@@ -37,11 +36,14 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
 
     build_focus_ring(&mut b, u);
     let mut items = b.finish();
-    if u.skin == crate::core::model::SurfaceSkin::WarmPaper {
+    if matches!(
+        u.skin,
+        crate::core::model::SurfaceSkin::WarmPaper | crate::core::model::SurfaceSkin::FrostLight
+    ) {
         for item in &mut items {
             if matches!(
                 item.id,
-                ElementId::ModeGridIcon(_) | ElementId::TimeBtnLabel(2) | ElementId::ConnectLabel
+                ElementId::ModeGridIcon(_) | ElementId::TimeBtnLabel(2)
             ) {
                 continue;
             }
@@ -52,26 +54,10 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
                 | Ink::Pill { fill: color, .. } => color,
                 _ => continue,
             };
-            if matches!(item.id, ElementId::QuickIcon(_) | ElementId::QuickLabel(_))
-                && *color == WHITE
-            {
-                continue;
-            }
-            if matches!(
-                item.id,
-                ElementId::DeviceVolMuteIcon
-                    | ElementId::BrightIcon
-                    | ElementId::DeviceVolPct
-                    | ElementId::BrightPct
-            ) && *color == (17, 17, 17, 255)
-            {
-                *color = WHITE;
-                continue;
-            }
             if *color == FG_SECONDARY || *color == FG_DIM {
-                *color = (82, 81, 86, 255)
+                *color = (88, 88, 94, 255)
             } else if color.0 == 255 && color.1 == 255 && color.2 == 255 {
-                *color = (28, 28, 30, color.3);
+                *color = (29, 29, 31, color.3);
             }
         }
     }
@@ -91,7 +77,7 @@ pub(super) fn mood(u: &UiState) -> Mood {
     if u.device
         .peripherals
         .iter()
-        .any(|p| p.battery.is_some_and(|v| v <= 15))
+        .any(|p| p.battery.is_some_and(|v| v <= 20))
         || u.has_battery && !u.charging && u.battery_pct <= 15
     {
         Mood::Sleepy
@@ -112,7 +98,10 @@ pub(super) fn mood(u: &UiState) -> Mood {
 
 fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
     let f = u.layout.ui_scale;
-    let light = u.skin == crate::core::model::SurfaceSkin::WarmPaper;
+    let light = matches!(
+        u.skin,
+        crate::core::model::SurfaceSkin::WarmPaper | crate::core::model::SurfaceSkin::FrostLight
+    );
     let (width, height, tint) = match mood(u) {
         Mood::Sleepy => (5.95, 3.45, (255, 255, 255, 153)),
         Mood::Focus => (5.95, 7.6, FOCUS_AMBER),
@@ -120,13 +109,37 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         Mood::Hover => (5.8, 12.6, WHITE),
         Mood::Music | Mood::Idle => (5.5, 11.5, WHITE),
     };
-    let lyric = u.lyrics_enabled
+    use crate::core::model::Signal;
+    let signal = Signal::resolve(
+        u.timer_running,
+        u.show_battery,
+        u.has_media || u.playing,
+        u.playing,
+    );
+    let reverse = u.caller.is_none() && matches!(signal, Signal::Timer | Signal::Power);
+    let eye_center = if reverse { u.body_w - 24. * f } else { 24. * f };
+    let lyric = u.caller.is_none()
+        && signal.lyrics(u.playing)
+        && u.lyrics_enabled
         && matches!(
             u.lyrics_status,
             lyric_status::SYNCED | lyric_status::SIMULATED
         )
         && !u.lyrics_line.trim().is_empty();
-    if u.show_mascot {
+    if u.caller.is_some() {
+        b.glyph(
+            ElementId::CallIcon,
+            UiRect {
+                x: 14. * f,
+                y: 8. * f,
+                w: 20. * f,
+                h: 20. * f,
+            },
+            GlyphKind::Handset,
+            BATTERY_LOW,
+            RevealGroup::Shared,
+        );
+    } else if u.show_mascot {
         let eye_w = width * f;
         let eye_h = height * f;
         let eye_pitch = 12.0 * f; // 5.5 DIP base width + 6.5 DIP gap
@@ -134,7 +147,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
             b.glyph(
                 ElementId::MascotEye(i),
                 UiRect {
-                    x: (if lyric { 8. } else { 14. }) * f + i as f32 * eye_pitch,
+                    x: eye_center - eye_w * 0.5 + (i as f32 - 0.5) * eye_pitch,
                     y: (u.body_h - eye_h) * 0.5,
                     w: eye_w,
                     h: eye_h,
@@ -145,24 +158,23 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
             );
         }
     }
-    if !lyric {
-        let cx = u.body_w * 0.5;
+    if !lyric && !u.timer_running {
         let (hh, mm) = u.clock_text.split_once(':').unwrap_or(("00", "00"));
-        for (id, x, w, text) in [
-            (ElementId::ClockDigits(true), -21., 20., hh),
-            (ElementId::CompactClock, -3., 6., ":"),
-            (ElementId::ClockDigits(false), 1., 20., mm),
+        for (id, dx, w, text) in [
+            (ElementId::ClockDigits(true), -18., 16., hh),
+            (ElementId::CompactClock, -2., 4., ":"),
+            (ElementId::ClockDigits(false), 2., 16., mm),
         ] {
             b.text(
                 id,
                 UiRect {
-                    x: cx + x * f,
+                    x: u.body_w / 2. + dx * f,
                     y: 0.,
                     w: w * f,
                     h: u.body_h,
                 },
                 text,
-                14. * f,
+                12. * f,
                 600,
                 WHITE,
                 TextAlign::Center,
@@ -171,16 +183,24 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
             );
         }
     } else {
+        let text = if lyric {
+            u.lyrics_line.trim()
+        } else if u.timer_running {
+            &u.timer_text
+        } else {
+            &u.clock_text
+        };
+        let inset = 44. * f;
         b.text(
             ElementId::CompactClock,
             UiRect {
-                x: 32. * f,
+                x: inset,
                 y: 0.,
-                w: u.body_w - 64. * f,
+                w: u.body_w - 2. * inset,
                 h: u.body_h,
             },
-            u.lyrics_line.trim(),
-            12. * f,
+            text,
+            if u.timer_running { 14. } else { 12. } * f,
             600,
             WHITE,
             TextAlign::Center,
@@ -188,40 +208,64 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
             RevealGroup::Shared,
         );
     }
-    if u.timer_running {
-        b.glyph(
-            ElementId::MiniRing,
-            UiRect {
-                x: u.body_w - 28. * f,
-                y: (u.body_h - 16. * f) / 2.,
-                w: 16. * f,
-                h: 16. * f,
-            },
+    let (glyph, size, col) = match signal {
+        Signal::Timer => (
             GlyphKind::Ring(u.timer_progress),
+            16.,
             if u.break_mode {
                 BATTERY_GREEN
             } else {
                 FOCUS_AMBER
             },
-            RevealGroup::Chrome,
-        );
-        return;
-    }
-    if lyric || !u.playing {
-        return;
-    }
+        ),
+        Signal::Power => (
+            GlyphKind::Battery,
+            20.,
+            if u.charging {
+                BATTERY_GREEN
+            } else if u.battery_pct <= 10 {
+                BATTERY_LOW
+            } else {
+                FOCUS_AMBER
+            },
+        ),
+        Signal::Pause => (GlyphKind::Pause, 14., FG_SECONDARY),
+        Signal::Idle => return,
+        Signal::Wave => {
+            waveform(b, u, u.body_w - 24. * f, u.body_h / 2., f);
+            return;
+        }
+    };
+    b.glyph(
+        if signal == Signal::Timer {
+            ElementId::MiniRing
+        } else {
+            ElementId::HudIcon
+        },
+        UiRect {
+            x: (if reverse { 24. * f } else { u.body_w - 24. * f }) - size * f / 2.,
+            y: (u.body_h - size * f) / 2.,
+            w: size * f,
+            h: size * f,
+        },
+        glyph,
+        col,
+        RevealGroup::Chrome,
+    );
+}
+fn waveform(b: &mut SceneBuilder, u: &UiState, cx: f32, cy: f32, f: f32) {
     let bar_w = 2. * f;
     let bar_gap = 2. * f;
-    let base_x = u.body_w - 28. * f;
-    let heights = [0.5f32, 0.8, 1., 0.7, 0.4];
+    let base_x = cx - 7. * f;
+    let heights = [0.5f32, 0.8, 1., 0.65];
     let bar_col = (u.accent.0, u.accent.1, u.accent.2, 255);
     for (i, h_frac) in heights.iter().enumerate() {
-        let bh = (u.body_h * 0.46 * h_frac).max(3.0);
+        let bh = (16. * f * h_frac).max(3.0);
         b.solid(
             ElementId::VisualizerBar(i as u8),
             UiRect {
                 x: base_x + i as f32 * (bar_w + bar_gap),
-                y: (u.body_h - bh) * 0.5,
+                y: cy - bh / 2.,
                 w: bar_w,
                 h: bh,
             },
@@ -234,70 +278,6 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
 fn build_hud(b: &mut SceneBuilder, u: &UiState) {
     let Some(ref hud) = u.hud else { return };
     let f = u.layout.ui_scale;
-    if hud.kind == crate::core::model::HudKind::PomodoroDone {
-        let (title, secondary, primary) = match (u.indonesian, u.break_mode) {
-            (true, false) => ("Sesi Fokus Selesai", "Lewati", "Istirahat"),
-            (true, true) => ("Istirahat Selesai", "Nanti", "Mulai Fokus"),
-            (false, false) => ("Focus Complete", "Skip", "Break"),
-            (false, true) => ("Break Complete", "Later", "Start Focus"),
-        };
-        let (symbol, color) = if u.break_mode {
-            (GlyphKind::Clock, FOCUS_AMBER)
-        } else {
-            (GlyphKind::Check, BATTERY_GREEN)
-        };
-        b.glyph(
-            ElementId::HudIcon,
-            UiRect {
-                x: 12. * f,
-                y: 12. * f,
-                w: 28. * f,
-                h: 28. * f,
-            },
-            symbol,
-            color,
-            RevealGroup::Chrome,
-        );
-        b.text(
-            ElementId::HudValue,
-            UiRect {
-                x: 44. * f,
-                y: 0.,
-                w: 161. * f,
-                h: u.body_h,
-            },
-            title,
-            14. * f,
-            600,
-            WHITE,
-            TextAlign::Left,
-            false,
-            RevealGroup::Primary,
-        );
-        for (i, text) in [secondary, primary].into_iter().enumerate() {
-            let rect = u.layout.done_actions[i];
-            b.pill(
-                ElementId::DoneAction(i as u8),
-                rect,
-                if i == 0 { CTRL_BG } else { FOCUS_BLUE },
-                17. * f,
-                None,
-                RevealGroup::Controls,
-            );
-            b.text(
-                ElementId::DoneLabel(i as u8),
-                rect,
-                text,
-                12. * f,
-                600,
-                WHITE,
-                TextAlign::Center,
-                false,
-                RevealGroup::Controls,
-            );
-        }
-        return;
-    }
     use crate::core::model::HudKind;
     use ElementId::*;
     use RevealGroup::{Chrome, Controls, Primary};
@@ -308,181 +288,360 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         h: h * f,
     };
     let id = u.indonesian;
+    let w = u.body_w / f;
+    let h = u.body_h / f;
     let on = hud.flag;
-    let low = hud.kind == HudKind::LowBattery;
-    let bt = hud.kind == HudKind::BluetoothConnected;
-    let mic = hud.kind == HudKind::MicMute;
-    if low || bt || mic || hud.kind == HudKind::CapsLock {
-        let (icon, color, title, detail, status) = if low {
-            (
+    if u.waiting > 0 {
+        b.pill(
+            PendingDot,
+            rect(w - 19., 12., 5., 5.),
+            FOCUS_AMBER,
+            2.5 * f,
+            None,
+            Chrome,
+        );
+    }
+    if matches!(
+        hud.kind,
+        HudKind::PowerSaver
+            | HudKind::BatteryWarning
+            | HudKind::CallEnded
+            | HudKind::IncomingCall
+            | HudKind::ConnectedCall
+    ) {
+        let (label, glyph, tint) = match hud.kind {
+            HudKind::BatteryWarning => (
+                crate::shell::geometry::battery_warning(hud.value_pct, id),
                 GlyphKind::Battery,
+                FOCUS_AMBER,
+            ),
+            HudKind::IncomingCall | HudKind::ConnectedCall => (
+                u.caller.clone().unwrap_or_default(),
+                GlyphKind::Handset,
+                BATTERY_GREEN,
+            ),
+            HudKind::CallEnded => (
+                crate::shell::geometry::status_label(hud.kind, on, id).into(),
+                GlyphKind::Handset,
                 BATTERY_LOW,
-                format!(
-                    "{} · {}%",
-                    if id { "Baterai Lemah" } else { "Low Battery" },
-                    hud.value_pct
-                ),
-                if id {
-                    "Sambungkan pengisi daya"
-                } else {
-                    "Connect a charger"
-                },
-                if id { "Hemat Daya" } else { "Save Power" },
-            )
-        } else if bt {
-            let Some(p) = u.connected.as_ref() else {
-                return;
-            };
-            (
-                if p.mouse {
-                    GlyphKind::Mouse
-                } else {
-                    GlyphKind::Device
-                },
-                WHITE,
-                p.name.clone(),
-                if id {
-                    "Terhubung · Bluetooth"
-                } else {
-                    "Connected · Bluetooth"
-                },
-                "",
-            )
-        } else if mic {
-            (
-                GlyphKind::Mic(on),
-                if on { BATTERY_LOW } else { BATTERY_GREEN },
-                match (id, on) {
-                    (true, true) => "Mikrofon Bisu",
-                    (true, false) => "Mikrofon Aktif",
-                    (false, true) => "Microphone Muted",
-                    _ => "Microphone Active",
-                }
-                .into(),
-                if id { "Semua aplikasi" } else { "All apps" },
-                if on {
-                    "Muted"
-                } else if id {
-                    "Aktif"
-                } else {
-                    "Active"
-                },
-            )
-        } else {
-            (
-                GlyphKind::Caps,
-                if on { FOCUS_BLUE } else { FG_DIM },
-                "Caps Lock".into(),
-                match (id, on) {
-                    (true, true) => "Huruf kapital aktif",
-                    (true, false) => "Huruf normal",
-                    (false, true) => "Uppercase enabled",
-                    _ => "Normal typing",
-                },
-                if on { "ON" } else { "OFF" },
-            )
+            ),
+            _ => (
+                crate::shell::geometry::status_label(hud.kind, on, id).into(),
+                GlyphKind::Battery,
+                FOCUS_AMBER,
+            ),
         };
-        let cy = u.body_h / (2. * f);
-        b.glyph(HudIcon, rect(12., cy - 13., 26., 26.), icon, color, Chrome);
-        let w = if low {
-            158.
-        } else if bt {
-            174.
-        } else {
-            140.
-        };
-        b.text(
-            HudValue,
-            rect(44., cy - 18., w, 19.),
-            title,
-            14. * f,
-            700,
-            WHITE,
-            TextAlign::Left,
-            false,
-            Primary,
+        b.glyph(
+            HudIcon,
+            rect(23., (h - 26.) / 2., 26., 26.),
+            glyph,
+            tint,
+            Chrome,
         );
-        b.text(
-            HudDetail,
-            rect(44., cy + 1., w, 16.),
-            detail,
-            11. * f,
-            500,
-            FG_SECONDARY,
-            TextAlign::Left,
-            false,
-            Primary,
-        );
-        if bt {
-            let level = u.connected.as_ref().and_then(|p| p.battery);
-            b.glyph(
-                BatteryRing(0),
-                rect(223., 13., 24., 24.),
-                GlyphKind::Ring(level.unwrap_or(0)),
-                battery_color(level),
-                Primary,
-            );
+        let mut end = w - 22.;
+        if hud.kind == HudKind::IncomingCall {
+            end = w - 110.;
+            for (i, r) in u.layout.done_actions.iter().copied().enumerate() {
+                b.pill(
+                    DoneAction(i as u8),
+                    r,
+                    if i == 0 { BATTERY_LOW } else { BATTERY_GREEN },
+                    19. * f,
+                    None,
+                    Controls,
+                );
+                b.glyph(
+                    DoneLabel(i as u8),
+                    centered(r, 20. * f),
+                    GlyphKind::Handset,
+                    WHITE,
+                    Controls,
+                );
+            }
+        } else if hud.kind == HudKind::ConnectedCall {
+            end -= 53.;
             b.text(
                 HudStatus,
-                rect(250., 0., 42., 50.),
-                battery_label(level),
-                12. * f,
+                rect(end + 8., 0., 45., h),
+                "00:00",
+                13. * f,
                 600,
-                WHITE,
+                BATTERY_GREEN,
                 TextAlign::Right,
                 false,
                 Primary,
             );
-        } else {
-            let badge = if low {
-                u.layout.done_actions[1]
-            } else {
-                rect(190., 9., 62., 26.)
-            };
-            b.pill(HudBadge, badge, color, badge.h / 2., None, Controls);
-            b.text(
-                HudStatus,
-                badge,
-                status,
-                12. * f,
-                700,
-                (16, 16, 18, 255),
-                TextAlign::Center,
-                false,
-                Controls,
-            );
-            if low {
-                b.text(
-                    DoneLabel(0),
-                    u.layout.done_actions[0],
-                    "×",
-                    17. * f,
-                    600,
-                    FG_SECONDARY,
-                    TextAlign::Center,
-                    false,
-                    Controls,
-                );
-            }
         }
-        return;
-    }
-    let charging = hud.kind == HudKind::Charging;
-    if charging {
+        let title_rect = if let Some(detail) = &u.hud_detail {
+            b.text(
+                HudDetail,
+                rect(59., h / 2. + 1., end - 59., 17.),
+                detail,
+                12. * f,
+                400,
+                FG_DIM,
+                TextAlign::Left,
+                false,
+                Primary,
+            );
+            rect(59., h / 2. - 19., end - 59., 20.)
+        } else {
+            rect(59., 0., end - 59., h)
+        };
         b.text(
-            HudDetail,
-            rect(40., 0., 94., 44.),
-            if id { "Mengisi Daya" } else { "Charging" },
-            12. * f,
+            HudValue,
+            title_rect,
+            label,
+            14. * f,
             600,
             WHITE,
             TextAlign::Left,
             false,
             Primary,
         );
+        return;
+    }
+    let low = hud.kind == HudKind::LowBattery;
+    if low || hud.kind == HudKind::PomodoroDone {
+        let pct = hud.value_pct;
+        let (title, detail, secondary, primary) = if low {
+            if id {
+                (
+                    format!("{pct}% baterai tersisa"),
+                    if pct <= 5 {
+                        "Segera sambungkan pengisi daya"
+                    } else {
+                        "Sambungkan pengisi daya"
+                    }
+                    .to_string(),
+                    "Nanti",
+                    "Hemat Daya",
+                )
+            } else {
+                (
+                    format!("{pct}% battery remaining"),
+                    "Connect a charger".into(),
+                    "Later",
+                    "Save Power",
+                )
+            }
+        } else {
+            match (id, u.break_mode) {
+                (true, false) => (
+                    "Fokus selesai".into(),
+                    format!(
+                        "Sesi {} dari 4 · {} menit",
+                        u.sessions_done, u.timer_minutes
+                    ),
+                    "Nanti",
+                    "Istirahat 5 menit",
+                ),
+                (true, true) => (
+                    "Istirahat selesai".into(),
+                    "Siap untuk sesi berikutnya?".into(),
+                    "Nanti",
+                    "Mulai fokus",
+                ),
+                (false, false) => (
+                    "Focus complete".into(),
+                    format!("Session {} of 4 · {} min", u.sessions_done, u.timer_minutes),
+                    "Later",
+                    "5 min break",
+                ),
+                (false, true) => (
+                    "Break complete".into(),
+                    "Ready for the next session?".into(),
+                    "Later",
+                    "Start focus",
+                ),
+            }
+        };
+        let color = if low && pct <= 10 {
+            BATTERY_LOW
+        } else if low {
+            FOCUS_AMBER
+        } else {
+            BATTERY_GREEN
+        };
+        b.glyph(
+            HudIcon,
+            rect(18., 13.625, 32., 32.),
+            if low {
+                GlyphKind::Battery
+            } else {
+                GlyphKind::Check
+            },
+            color,
+            Chrome,
+        );
+        b.text(
+            HudValue,
+            rect(62., 10., w - 76., 21.),
+            title,
+            16. * f,
+            600,
+            WHITE,
+            TextAlign::Left,
+            false,
+            Primary,
+        );
+        b.text(
+            HudDetail,
+            rect(62., 32., w - 76., 18.),
+            detail,
+            13. * f,
+            400,
+            FG_SECONDARY,
+            TextAlign::Left,
+            false,
+            Primary,
+        );
+        for (i, text) in [secondary, primary].into_iter().enumerate() {
+            let r = u.layout.done_actions[i];
+            b.pill(
+                DoneAction(i as u8),
+                r,
+                if i == 0 { (0, 0, 0, 0) } else { color },
+                16. * f,
+                None,
+                Controls,
+            );
+            b.text(
+                DoneLabel(i as u8),
+                r,
+                text,
+                13. * f,
+                600,
+                if i == 0 {
+                    FG_SECONDARY
+                } else {
+                    (16, 16, 18, 255)
+                },
+                TextAlign::Center,
+                false,
+                Controls,
+            );
+        }
+        return;
+    }
+    if matches!(hud.kind, HudKind::MicMute | HudKind::CapsLock) {
+        let mic = hud.kind == HudKind::MicMute;
+        b.glyph(
+            HudIcon,
+            rect(25.5, (h - 21.) / 2., 21., 21.),
+            if mic {
+                GlyphKind::Mic(on)
+            } else {
+                GlyphKind::Caps
+            },
+            if mic && !on { FOCUS_AMBER } else { WHITE },
+            Chrome,
+        );
+        b.text(
+            HudStatus,
+            rect(59., 0., w - 81., h),
+            crate::shell::geometry::status_label(hud.kind, on, id),
+            14. * f,
+            600,
+            WHITE,
+            TextAlign::Left,
+            false,
+            Primary,
+        );
+        return;
+    }
+    if hud.kind == HudKind::BluetoothConnected {
+        let Some(p) = &u.connected else { return };
+        b.glyph(
+            HudIcon,
+            rect(23., 14., 26., 26.),
+            if p.mouse {
+                GlyphKind::Mouse
+            } else {
+                GlyphKind::Device
+            },
+            WHITE,
+            Chrome,
+        );
+        b.text(
+            HudValue,
+            rect(59., 8., w - 155., 20.),
+            &p.name,
+            14. * f,
+            600,
+            WHITE,
+            TextAlign::Left,
+            false,
+            Primary,
+        );
+        b.text(
+            HudDetail,
+            rect(59., 28., w - 155., 18.),
+            if id { "Terhubung" } else { "Connected" },
+            12. * f,
+            400,
+            FG_SECONDARY,
+            TextAlign::Left,
+            false,
+            Primary,
+        );
+        b.glyph(
+            BatteryRing(0),
+            rect(w - 50., 13., 28., 28.),
+            GlyphKind::Ring(p.battery.unwrap_or(0)),
+            if p.battery.is_some_and(|v| v <= 25) {
+                FOCUS_AMBER
+            } else {
+                BATTERY_GREEN
+            },
+            Primary,
+        );
+        b.text(
+            HudStatus,
+            rect(w - 96., 0., 40., h),
+            battery_label(p.battery),
+            14. * f,
+            600,
+            WHITE,
+            TextAlign::Right,
+            false,
+            Primary,
+        );
+        return;
+    }
+    if hud.kind == HudKind::Charging {
+        b.glyph(
+            HudIcon,
+            rect(23., 9., 26., 26.),
+            GlyphKind::Bolt,
+            BATTERY_GREEN,
+            Chrome,
+        );
+        b.text(
+            HudDetail,
+            rect(58., 0., w - 120., 44.),
+            crate::shell::geometry::status_label(hud.kind, on, id),
+            14. * f,
+            600,
+            WHITE,
+            TextAlign::Left,
+            false,
+            Primary,
+        );
+        b.text(
+            HudStatus,
+            rect(w - 66., 0., 44., 44.),
+            format!("{}%", hud.value_pct),
+            16. * f,
+            600,
+            BATTERY_GREEN,
+            TextAlign::Right,
+            false,
+            Primary,
+        );
+        return;
     }
     let (kind_glyph, accent) = match hud.kind {
-        HudKind::Charging => (GlyphKind::Bolt, BATTERY_GREEN),
         HudKind::Mute => (GlyphKind::SpeakerMuted, BATTERY_LOW),
         HudKind::Brightness => (GlyphKind::Sun, FOCUS_AMBER),
         _ => (GlyphKind::Speaker, HUD_CYAN),
@@ -498,7 +657,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             h: icon_sz,
         },
         kind_glyph,
-        if charging { accent } else { WHITE },
+        WHITE,
         RevealGroup::Chrome,
     );
     let pct_str = format!("{}%", hud.value_pct.clamp(0, 100));
@@ -519,7 +678,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         false,
         RevealGroup::Primary,
     );
-    let track_x = if charging { 136. } else { 42. } * f;
+    let track_x = 42. * f;
     let track_w = (u.body_w - track_x - pct_w - 18.0 * f).max(32.0);
     let track_h = 5.0 * f;
     let track_y = cy - track_h * 0.5;
@@ -561,17 +720,10 @@ fn widget_icon(kind: i32) -> GlyphKind {
         _ => GlyphKind::Device,
     }
 }
-fn widget_label(kind: i32) -> &'static str {
-    match kind {
-        0 => "Music",
-        1 => "Pomodoro",
-        _ => "Device",
-    }
-}
 fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
     let l = &u.layout;
     let f = l.ui_scale;
-    let muted_header = (255, 255, 255, 189);
+    let muted_header = (255, 255, 255, 145);
     b.glyph(
         ElementId::HeaderSettingsIcon,
         centered(l.header_settings, 16.5 * f),
@@ -586,66 +738,63 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
         if u.pinned { WHITE } else { muted_header },
         RevealGroup::Shared,
     );
-    let pill_h = 24. * f;
-    let (pill_w, text_w) = match u.active_tab {
-        0 => (78.0 * f, 36.0 * f),
-        1 => (104.0 * f, 62.0 * f),
-        _ => (82.0 * f, 40.0 * f),
+    let glyph = match u.hud.as_ref().map(|h| (h.kind, h.flag)) {
+        Some((crate::core::model::HudKind::MicMute, on)) => GlyphKind::Mic(on),
+        Some((crate::core::model::HudKind::CapsLock, _)) => GlyphKind::Caps,
+        Some((crate::core::model::HudKind::Volume | crate::core::model::HudKind::Mute, _))
+            if !u.music_volume_open =>
+        {
+            GlyphKind::Speaker
+        }
+        _ if u.mode_grid_open => GlyphKind::Close,
+        _ => GlyphKind::Grid,
     };
-    let mode_pill = UiRect {
-        x: l.header_mode.x + l.header_mode.w - pill_w,
-        y: l.header_mode.y + (l.header_mode.h - pill_h) * 0.5,
-        w: pill_w,
-        h: pill_h,
-    };
-    b.pill(
-        ElementId::HeaderModePill,
-        mode_pill,
-        (255, 255, 255, 23),
-        12. * f,
-        None,
-        RevealGroup::Shared,
-    );
-    let icon_sz = 13.5 * f;
-    let gap = 5.0 * f;
-    let group_w = icon_sz + gap + text_w;
-    let start_x = mode_pill.x + (mode_pill.w - group_w) * 0.5;
     b.glyph(
         ElementId::HeaderModeIcon,
-        UiRect {
-            x: start_x,
-            y: mode_pill.y + (mode_pill.h - icon_sz) * 0.5,
-            w: icon_sz,
-            h: icon_sz,
-        },
-        widget_icon(u.active_tab),
+        centered(l.header_mode, 16. * f),
+        glyph,
         WHITE,
         RevealGroup::Shared,
     );
-    b.text(
-        ElementId::HeaderModeLabel,
-        UiRect {
-            x: start_x + icon_sz + gap,
-            y: mode_pill.y,
-            w: (mode_pill.x + mode_pill.w - (start_x + icon_sz + gap)).max(1.),
-            h: mode_pill.h,
-        },
-        widget_label(u.active_tab),
-        12. * f,
-        600,
-        WHITE,
-        TextAlign::Left,
-        false,
-        RevealGroup::Shared,
-    );
+    let mut clock = l.header_clock;
+    let time = if let Some((date, time)) = u.clock_text.split_once("  ") {
+        let width = |s, size| crate::shell::geometry::measure_line(s, size).unwrap_or(38.) * f;
+        let date_width = width(date, 12.);
+        let time_width = width(time, 13.);
+        let gap = 8. * f;
+        let split = clock.x + (clock.w + date_width - time_width - gap) / 2.;
+        b.text(
+            ElementId::HeaderDate,
+            UiRect {
+                w: split - clock.x,
+                ..clock
+            },
+            date,
+            12. * f,
+            600,
+            FG_DIM,
+            TextAlign::Right,
+            false,
+            RevealGroup::Shared,
+        );
+        clock.w -= split + gap - clock.x;
+        clock.x = split + gap;
+        time
+    } else {
+        &u.clock_text
+    };
     b.text(
         ElementId::HeaderClock,
-        l.header_clock,
-        &u.clock_text,
-        12. * f,
+        clock,
+        time,
+        13. * f,
         600,
         WHITE,
-        TextAlign::Center,
+        if clock.x == l.header_clock.x {
+            TextAlign::Center
+        } else {
+            TextAlign::Left
+        },
         false,
         RevealGroup::Shared,
     );
@@ -654,12 +803,17 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
             b.pill(
                 ElementId::HeaderModeDot(i as u8),
                 UiRect {
-                    x: u.body_w / 2. + (i as f32 - 1.) * 10. * f - 2. * f,
-                    y: u.body_h - 7. * f,
-                    w: 4. * f,
-                    h: 4. * f,
+                    x: u.body_w / 2. + (i as f32 - 0.5) * 24. * f
+                        - if item.selected { 6.5 } else { 2.5 } * f,
+                    y: u.body_h - 14.5 * f,
+                    w: if item.selected { 13. } else { 5. } * f,
+                    h: 5. * f,
                 },
-                if item.selected { FOCUS_BLUE } else { FG_DIM },
+                if item.selected {
+                    (255, 255, 255, 170)
+                } else {
+                    FG_DIM
+                },
                 2. * f,
                 None,
                 RevealGroup::Chrome,
@@ -673,8 +827,7 @@ fn picker_tile_gradient(kind: i32, fallback: (u8, u8, u8)) -> (super::d2d::Rgba,
         0 => ((250, 92, 124, 255), (217, 30, 72, 255)),
         // Pomodoro: amber (#FFB340 -> #F06D00)
         1 => ((255, 179, 64, 255), (240, 109, 0, 255)),
-        // Device: Apple blue (#4BA3FF -> #0A66E0)
-        6 => ((75, 163, 255, 255), (10, 102, 224, 255)),
+
         _ => {
             let c = (fallback.0, fallback.1, fallback.2, 255);
             (c, c)
@@ -699,12 +852,31 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
             top,
             bottom,
             11. * f,
-            item.focused.then_some(WHITE),
+            if item.selected {
+                Some(FOCUS_BLUE)
+            } else {
+                item.focused.then_some(WHITE)
+            },
             RevealGroup::Primary,
         );
+        if item.selected {
+            b.pill(
+                ElementId::PickerMark,
+                UiRect {
+                    x: tile.x + 36. * f,
+                    y: tile.y - 2. * f,
+                    w: 8. * f,
+                    h: 8. * f,
+                },
+                BATTERY_GREEN,
+                4. * f,
+                None,
+                RevealGroup::Primary,
+            );
+        }
         let icon_rect = match item.kind {
-            0 => centered(tile, 38.0 * f),
-            1 => centered(tile, 30.0 * f),
+            0 => centered(tile, 24. * f),
+            1 => centered(tile, 20. * f),
             _ => centered(tile, 34.0 * f),
         };
         b.glyph(
@@ -722,8 +894,8 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
                 w: r.w,
                 h: 18. * f,
             },
-            &item.name,
-            12. * f,
+            if item.kind == 0 { "Music" } else { "Pomodoro" },
+            11. * f,
             if item.selected { 600 } else { 400 },
             WHITE,
             TextAlign::Center,
@@ -731,87 +903,122 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
             RevealGroup::Primary,
         );
     }
+    b.text(
+        ElementId::PickerHint,
+        UiRect {
+            x: 8. * f,
+            y: 116.5 * f,
+            w: u.body_w - 16. * f,
+            h: 15. * f,
+        },
+        if u.indonesian {
+            "Tahan klik kiri & geser untuk ubah urutan"
+        } else {
+            "Hold and drag to reorder"
+        },
+        11. * f,
+        400,
+        FG_SECONDARY,
+        TextAlign::Center,
+        false,
+        RevealGroup::Primary,
+    );
 }
 fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
     let f = u.layout.ui_scale;
     if !u.has_media {
         b.glyph(
             ElementId::NoMediaNote,
-            UiRect {
-                x: u.body_w / 2. - 23. * f,
-                y: 46. * f,
-                w: 46. * f,
-                h: 46. * f,
-            },
+            centered(u.layout.cover, 36. * f),
             GlyphKind::MusicNote,
             FG_SECONDARY,
             RevealGroup::Primary,
         );
         b.text(
             ElementId::NoMediaTitle,
-            UiRect {
-                x: 24. * f,
-                y: 92. * f,
-                w: u.body_w - 48. * f,
-                h: 26. * f,
-            },
+            u.layout.title,
             &u.labels.no_media_prompt,
-            14. * f,
+            17. * f,
             600,
-            FG_SECONDARY,
-            TextAlign::Center,
+            WHITE,
+            TextAlign::Left,
             false,
             RevealGroup::Primary,
         );
-        transport(b, u);
-        return;
+        b.text(
+            ElementId::NoMediaHint,
+            UiRect {
+                y: u.layout.subtitle_y,
+                ..u.layout.title
+            },
+            if u.indonesian {
+                "Putar musik di Spotify atau browser"
+            } else {
+                "Play music in Spotify or your browser"
+            },
+            14. * f,
+            400,
+            FG_SECONDARY,
+            TextAlign::Left,
+            false,
+            RevealGroup::Primary,
+        );
     }
+    if u.layout.title.x + u.layout.title.w < u.body_w - 45. * f && !u.lyrics_panel_open && u.playing
+    {
+        waveform(
+            b,
+            u,
+            u.body_w - 34.5 * f,
+            u.layout.cover.y + 32. * f,
+            1.5 * f,
+        )
+    }
+    if u.has_media {
+        // Shared album cover
+        b.cover(
+            ElementId::Cover,
+            u.layout.cover,
+            u.cover.clone(),
+            u.accent,
+            u.cover_seed,
+            12.0 * f,
+        );
 
-    // Shared album cover
-    b.cover(
-        ElementId::Cover,
-        u.layout.cover,
-        u.cover.clone(),
-        u.accent,
-        u.cover_seed,
-        12.0 * f,
-    );
-
-    // Track title & artist (extra 2.5 DIP left clip padding prevents glyph overhang clipping)
-    let title_pad = 2.5 * f;
-    b.text(
-        ElementId::TrackTitle,
-        UiRect {
-            x: u.layout.title.x - title_pad,
-            w: u.layout.title.w + title_pad,
-            ..u.layout.title
-        },
-        &u.title,
-        17. * f,
-        700,
-        WHITE,
-        TextAlign::Left,
-        false,
-        RevealGroup::Shared,
-    );
-    b.text(
-        ElementId::TrackArtist,
-        UiRect {
-            x: u.layout.title.x,
-            y: u.layout.subtitle_y,
-            w: u.layout.title.w,
-            h: 18.0 * f,
-        },
-        &u.artist,
-        12. * f,
-        500,
-        FG_SECONDARY,
-        TextAlign::Left,
-        false,
-        RevealGroup::Primary,
-    );
-
-    // Expanded Lyrics panel
+        // Track title & artist (extra 2.5 DIP left clip padding prevents glyph overhang clipping)
+        let title_pad = 2.5 * f;
+        b.text(
+            ElementId::TrackTitle,
+            UiRect {
+                x: u.layout.title.x - title_pad,
+                w: u.layout.title.w + title_pad,
+                ..u.layout.title
+            },
+            &u.title,
+            if u.body_w < 390. * f { 17. } else { 18. } * f,
+            600,
+            WHITE,
+            TextAlign::Left,
+            false,
+            RevealGroup::Shared,
+        );
+        b.text(
+            ElementId::TrackArtist,
+            UiRect {
+                x: u.layout.title.x,
+                y: u.layout.subtitle_y,
+                w: u.layout.title.w,
+                h: 18.0 * f,
+            },
+            &u.artist,
+            14. * f,
+            400,
+            FG_SECONDARY,
+            TextAlign::Left,
+            false,
+            RevealGroup::Primary,
+        );
+    } // Expanded Lyrics panel
     if u.is_music_lyrics_open() && u.layout.lyric_box.h > 10.0 {
         let lb = u.layout.lyric_box;
         b.pill(
@@ -837,7 +1044,14 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 || !u.lyrics_prev_line.is_empty()
                 || !u.lyrics_next_line.is_empty())
         {
-            let line_h = lb.h / 3.;
+            let wide = lb.y < 100. * f;
+            let align = if wide {
+                TextAlign::Left
+            } else {
+                TextAlign::Center
+            };
+            let line_h = if wide { 23. * f } else { lb.h / 3. };
+            let active_h = lb.h - 2. * line_h;
             let pad_x = 10.0 * f;
             let lw = (lb.w - 2.0 * pad_x).max(20.0);
             b.text(
@@ -849,10 +1063,10 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     h: line_h,
                 },
                 &u.lyrics_prev_line,
-                11. * f,
+                12. * f,
                 400,
                 FG_DIM,
-                TextAlign::Center,
+                align,
                 false,
                 RevealGroup::Primary,
             );
@@ -862,29 +1076,29 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     x: lb.x + pad_x,
                     y: lb.y + line_h,
                     w: lw,
-                    h: line_h,
+                    h: active_h,
                 },
                 &u.lyrics_line,
-                14. * f,
-                700,
+                if wide { 15. } else { 14. } * f,
+                600,
                 WHITE,
-                TextAlign::Center,
-                false,
+                align,
+                wide,
                 RevealGroup::Primary,
             );
             b.text(
                 ElementId::LyricsNext,
                 UiRect {
                     x: lb.x + pad_x,
-                    y: lb.y + 2.0 * line_h,
+                    y: lb.y + line_h + active_h,
                     w: lw,
                     h: line_h,
                 },
                 &u.lyrics_next_line,
-                11. * f,
+                12. * f,
                 400,
                 FG_DIM,
-                TextAlign::Center,
+                align,
                 false,
                 RevealGroup::Primary,
             );
@@ -997,7 +1211,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
     } else {
         // Seek bar + elapsed/remaining times
         let st = u.layout.seek_track;
-        let track_h = 3.0 * f;
+        let track_h = 4. * f;
         let ty = st.y + (st.h - track_h) * 0.5;
         b.solid(
             ElementId::SeekTrack,
@@ -1033,7 +1247,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 RevealGroup::Controls,
             );
         }
-        if u.can_seek {
+        if u.can_seek && u.has_media {
             let thumb_sz = 9.5 * f;
             b.pill(
                 ElementId::SeekThumb,
@@ -1073,7 +1287,10 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 w: u.layout.time_w,
                 h: 14.0 * f,
             },
-            format_media_time(u.duration_sec),
+            format!(
+                "−{}",
+                format_media_time(u.duration_sec.saturating_sub(u.position_sec))
+            ),
             11. * f,
             500,
             FG_DIM,
@@ -1135,7 +1352,16 @@ fn transport(b: &mut SceneBuilder, u: &UiState) {
         };
         b.push(
             ElementId::PlaybackBtnIcon(idx),
-            centered(rect, if idx == 2 { 28. * f } else { 22. * f }),
+            centered(
+                rect,
+                if idx == 2 {
+                    33. * f
+                } else if idx == 0 || idx == 4 {
+                    18. * f
+                } else {
+                    24. * f
+                },
+            ),
             Ink::Glyph(glyph, fg),
             if u.has_media { op } else { 0.28 },
             RevealGroup::Controls,
@@ -1160,10 +1386,15 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
         FOCUS_AMBER
     };
     let ring = UiRect {
-        x: 20. * f,
-        y: 52. * f,
-        w: 100. * f,
-        h: 100. * f,
+        ..centered(
+            UiRect {
+                x: if u.body_w < 360. * f { 2. } else { 25. } * f,
+                y: 53.5 * f,
+                w: 100. * f,
+                h: 100. * f,
+            },
+            if u.body_w < 360. * f { 80. } else { 100. } * f,
+        )
     };
     b.glyph(
         ElementId::TimeRing,
@@ -1188,7 +1419,7 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
         color,
         RevealGroup::Primary,
     );
-    let session_num = (u.sessions_done + 1).min(4);
+    let session_num = u.sessions_done % 4 + 1;
     let session_tag = if u.indonesian {
         format!("Sesi {session_num}/4")
     } else {
@@ -1214,89 +1445,86 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
         ElementId::TimeMainDisplay,
         u.layout.timer_display,
         &u.timer_text,
-        30. * f,
+        if u.layout.timer_display.w < 112. * f {
+            32.
+        } else if u.body_w < 412. * f {
+            36.
+        } else {
+            42.
+        } * f,
         600,
         WHITE,
-        TextAlign::Left,
+        TextAlign::Center,
         false,
         RevealGroup::Primary,
     );
-    for (i, minutes) in crate::core::model::FOCUS_PRESETS.into_iter().enumerate() {
-        let hit = u.layout.presets[i];
-        let pill_h = 24. * f;
-        let rect = UiRect {
-            x: hit.x,
-            y: hit.y + (hit.h - pill_h) * 0.5,
-            w: hit.w,
-            h: pill_h,
+    b.glyph(
+        ElementId::ResetIcon,
+        centered(u.layout.timer_reset, 16. * f),
+        GlyphKind::Reset,
+        FG_SECONDARY,
+        RevealGroup::Controls,
+    );
+    if u.layout.presets[0].w > 0. {
+        for (i, minutes) in crate::core::model::FOCUS_PRESETS.into_iter().enumerate() {
+            let hit = u.layout.presets[i];
+            let pill_h = 24. * f;
+            let rect = UiRect {
+                x: hit.x,
+                y: hit.y + (hit.h - pill_h) * 0.5,
+                w: hit.w,
+                h: pill_h,
+            };
+            let active = !u.break_mode && minutes as i32 == u.timer_minutes;
+            b.pill(
+                ElementId::TimePreset(i as u8),
+                rect,
+                if active {
+                    (255, 255, 255, 41)
+                } else {
+                    (0, 0, 0, 0)
+                },
+                pill_h * 0.5,
+                None,
+                RevealGroup::Controls,
+            );
+            b.text(
+                ElementId::TimePresetText(i as u8),
+                rect,
+                format!("{minutes}m"),
+                11.5 * f,
+                if active { 600 } else { 500 },
+                if active { WHITE } else { FG_SECONDARY },
+                TextAlign::Center,
+                false,
+                RevealGroup::Controls,
+            );
+        }
+    } else {
+        let status_text = match (u.indonesian, u.break_mode, u.timer_running) {
+            (true, true, true) => "Istirahat berjalan",
+            (true, true, false) => "Waktunya istirahat",
+            (true, false, true) => "Sedang fokus",
+            (true, false, false) => "Waktu fokus",
+            (false, true, true) => "Break in progress",
+            (false, true, false) => "Time for a break",
+            (false, false, true) => "Focus in progress",
+            (false, false, false) => "Ready for deep focus",
         };
-        let active = !u.break_mode && minutes as i32 == u.timer_minutes;
-        b.pill(
-            ElementId::TimePreset(i as u8),
-            rect,
-            if active {
-                (255, 255, 255, 41)
-            } else {
-                (0, 0, 0, 0)
-            },
-            pill_h * 0.5,
-            None,
-            RevealGroup::Controls,
-        );
         b.text(
-            ElementId::TimePresetText(i as u8),
-            rect,
-            format!("{minutes}m"),
-            11.5 * f,
-            if active { 600 } else { 500 },
-            if active { WHITE } else { FG_SECONDARY },
+            ElementId::TimeStatusText,
+            UiRect {
+                x: u.layout.timer_display.x,
+                y: 90. * f,
+                w: u.layout.timer_display.w,
+                h: 22. * f,
+            },
+            status_text,
+            12. * f,
+            400,
+            FG_SECONDARY,
             TextAlign::Center,
             false,
-            RevealGroup::Controls,
-        );
-    }
-    let status_text = match (u.indonesian, u.break_mode, u.timer_running) {
-        (true, true, true) => "Istirahat berjalan",
-        (true, true, false) => "Waktunya istirahat",
-        (true, false, true) => "Fokus berjalan",
-        (true, false, false) => "Siap fokus mendalam",
-        (false, true, true) => "Break in progress",
-        (false, true, false) => "Time for a break",
-        (false, false, true) => "Focus in progress",
-        (false, false, false) => "Ready for deep focus",
-    };
-    b.text(
-        ElementId::TimeStatusText,
-        UiRect {
-            x: 136. * f,
-            y: 92. * f,
-            w: 206. * f,
-            h: 20. * f,
-        },
-        status_text,
-        12. * f,
-        400,
-        FG_SECONDARY,
-        TextAlign::Left,
-        false,
-        RevealGroup::Primary,
-    );
-    for i in 0..4 {
-        b.pill(
-            ElementId::SessionDot(i),
-            UiRect {
-                x: (353. + i as f32 * 11.) * f,
-                y: 99. * f,
-                w: 6. * f,
-                h: 6. * f,
-            },
-            if i < u.sessions_done {
-                FOCUS_AMBER
-            } else {
-                TRACK_BG
-            },
-            3. * f,
-            None,
             RevealGroup::Primary,
         );
     }
@@ -1368,318 +1596,6 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
 fn battery_label(level: Option<u8>) -> String {
     level.map_or_else(|| "—".into(), |p| format!("{p}%"))
 }
-fn battery_color(level: Option<u8>) -> (u8, u8, u8, u8) {
-    match level {
-        None => FG_DIM,
-        Some(0..=15) => BATTERY_LOW,
-        Some(16..=25) => FOCUS_AMBER,
-        _ => BATTERY_GREEN,
-    }
-}
-fn build_expanded_device(b: &mut SceneBuilder, u: &UiState) {
-    use ElementId::*;
-    use RevealGroup::{Controls, Primary};
-    let f = u.layout.ui_scale;
-    let rect = |x: f32, y: f32, w: f32, h: f32| UiRect {
-        x: x * f,
-        y: y * f,
-        w: w * f,
-        h: h * f,
-    };
-    let d = &u.device;
-    b.pill(
-        DeviceStripBg,
-        rect(16., 38., 424., 48.),
-        (255, 255, 255, 20),
-        16. * f,
-        None,
-        Primary,
-    );
-    let laptop = u.has_battery.then_some(u.battery_pct.clamp(0, 100) as u8);
-    let slots = std::iter::once(("Laptop", laptop, GlyphKind::Laptop)).chain(
-        d.peripherals.iter().take(2).map(|p| {
-            (
-                p.name.as_str(),
-                p.battery,
-                if p.mouse {
-                    GlyphKind::Mouse
-                } else {
-                    GlyphKind::Device
-                },
-            )
-        }),
-    );
-    for (index, (name, level, icon)) in slots.enumerate() {
-        let i = index as u8;
-        let x = 24. + index as f32 * 138.;
-        let charging = i == 0 && u.charging;
-        b.glyph(
-            BatteryRing(i),
-            rect(x, 45., 34., 34.),
-            GlyphKind::Ring(level.unwrap_or(0)),
-            if charging {
-                BATTERY_GREEN
-            } else {
-                battery_color(level)
-            },
-            Primary,
-        );
-        b.glyph(
-            BatteryIcon(i),
-            rect(x + 8., 53., 18., 18.),
-            icon,
-            WHITE,
-            Primary,
-        );
-        b.text(
-            BatteryValue(i),
-            rect(x + 40., 45., 76., 18.),
-            battery_label(level),
-            14. * f,
-            700,
-            WHITE,
-            TextAlign::Left,
-            false,
-            Primary,
-        );
-        if charging {
-            b.glyph(
-                ChargingBolt,
-                rect(x + 82., 48., 12., 12.),
-                GlyphKind::Bolt,
-                BATTERY_GREEN,
-                Primary,
-            );
-        }
-        b.text(
-            BatteryName(i),
-            rect(x + 40., 63., 92., 16.),
-            name,
-            11. * f,
-            500,
-            FG_SECONDARY,
-            TextAlign::Left,
-            false,
-            Primary,
-        );
-    }
-    if d.peripherals.is_empty() {
-        b.text(
-            DeviceMeta,
-            rect(164., 46., 160., 32.),
-            if u.indonesian {
-                "BT kosong / nonaktif"
-            } else {
-                "BT empty / disabled"
-            },
-            12. * f,
-            500,
-            FG_SECONDARY,
-            TextAlign::Center,
-            false,
-            Primary,
-        );
-        b.pill(
-            ConnectButton,
-            u.layout.connect,
-            FOCUS_BLUE,
-            16. * f,
-            None,
-            Controls,
-        );
-        b.text(
-            ConnectLabel,
-            u.layout.connect,
-            if u.indonesian {
-                "Sambungkan"
-            } else {
-                "Connect"
-            },
-            12. * f,
-            600,
-            WHITE,
-            TextAlign::Center,
-            false,
-            Controls,
-        );
-    }
-    let dark_on_white = (17, 17, 17, 255);
-    for (volume, track, pct, available, icon, ids) in [
-        (
-            true,
-            u.layout.device_vol_track,
-            u.volume_pct,
-            u.audio_available,
-            if u.muted {
-                GlyphKind::SpeakerMuted
-            } else {
-                GlyphKind::Speaker
-            },
-            [DeviceVolMuteIcon, DeviceVolTrack, DeviceVolPct],
-        ),
-        (
-            false,
-            u.layout.brightness,
-            u.brightness_pct,
-            u.brightness_supported,
-            GlyphKind::Sun,
-            [BrightIcon, BrightTrack, BrightPct],
-        ),
-    ] {
-        let cy = track.y + track.h * 0.5;
-        let radius = track.h * 0.5;
-        let frac = if available && pct > 0 {
-            (pct.min(100) as f32) / 100.
-        } else {
-            0.
-        };
-        let fill_w = track.w * frac;
-        let white_fill = available && pct > 0 && !(volume && u.muted);
-        let fill_color = if volume && u.muted {
-            (255, 255, 255, 76)
-        } else {
-            WHITE
-        };
-        b.slider_pill(
-            ids[1],
-            track,
-            (255, 255, 255, 31),
-            fill_color,
-            frac,
-            radius,
-            Controls,
-        );
-        let icon_fg = if !available {
-            FG_DIM
-        } else if white_fill {
-            dark_on_white
-        } else {
-            WHITE
-        };
-        b.glyph(
-            ids[0],
-            UiRect {
-                x: track.x + 10. * f,
-                y: cy - 9. * f,
-                w: 18. * f,
-                h: 18. * f,
-            },
-            icon,
-            icon_fg,
-            Controls,
-        );
-        let flash = volume && u.flash;
-        let pct_fg = if !available {
-            FG_DIM
-        } else if white_fill && fill_w >= track.w - 36. * f {
-            dark_on_white
-        } else {
-            WHITE
-        };
-        b.text(
-            ids[2],
-            UiRect {
-                x: track.x + 34. * f,
-                y: cy - 10. * f,
-                w: (track.w - 44. * f).max(1.),
-                h: 20. * f,
-            },
-            if flash {
-                u.output_name.clone()
-            } else if available {
-                format!("{pct}%")
-            } else {
-                "—".into()
-            },
-            12. * f,
-            600,
-            pct_fg,
-            TextAlign::Right,
-            false,
-            Controls,
-        );
-    }
-    let muted = d.mic_muted == Some(true);
-    for (i, (label, icon, state)) in [
-        ("Wi-Fi", GlyphKind::Wifi, d.wifi),
-        ("BT", GlyphKind::Bluetooth, d.bluetooth),
-        ("DND", GlyphKind::Moon, d.dnd),
-        (
-            if muted { "Muted" } else { "Mic" },
-            GlyphKind::Mic(muted),
-            d.mic_muted.map(|m| !m),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let r = u.layout.quick[i];
-        let active_red = i == 3 && muted;
-        let active_blue = !active_red && state == Some(true);
-        let bg = if active_red {
-            BATTERY_LOW
-        } else if active_blue {
-            FOCUS_BLUE
-        } else {
-            (255, 255, 255, 20)
-        };
-        let fg = if active_red || active_blue {
-            WHITE
-        } else if state.is_some() {
-            FG_SECONDARY
-        } else {
-            FG_DIM
-        };
-        b.pill(QuickBg(i as u8), r, bg, r.h * 0.5, None, Controls);
-        let icon_sz = 16. * f;
-        let gap = 5. * f;
-        let base_w = match label {
-            "Wi-Fi" => 31.0,
-            "BT" => 17.0,
-            "DND" => 26.0,
-            "Muted" => 37.0,
-            _ => 22.0,
-        };
-        let est_text_w = (if state.is_none() {
-            base_w + 15.0
-        } else {
-            base_w
-        }) * f;
-        let group_w = icon_sz + gap + est_text_w;
-        let start_x = r.x + (r.w - group_w).max(0.0) * 0.5;
-        b.glyph(
-            QuickIcon(i as u8),
-            UiRect {
-                x: start_x,
-                y: r.y + (r.h - icon_sz) * 0.5,
-                w: icon_sz,
-                h: icon_sz,
-            },
-            icon,
-            fg,
-            Controls,
-        );
-        b.text(
-            QuickLabel(i as u8),
-            UiRect {
-                x: start_x + icon_sz + gap,
-                w: (r.x + r.w - (start_x + icon_sz + gap)).max(1.),
-                ..r
-            },
-            if state.is_none() {
-                format!("{label} —")
-            } else {
-                label.into()
-            },
-            12. * f,
-            600,
-            fg,
-            TextAlign::Left,
-            false,
-            Controls,
-        );
-    }
-}
 fn build_focus_ring(b: &mut SceneBuilder, u: &UiState) {
     if u.focus.width > 1.0 && u.focus.height > 1.0 {
         let f = u.layout.ui_scale;
@@ -1750,8 +1666,15 @@ mod tests {
         u.lyrics_enabled = true;
         u.lyrics_status = lyric_status::SYNCED;
         u.lyrics_line = "Laguna".into();
-        assert!(!has(&u, ElementId::VisualizerBar(0)));
-        assert!(!has(&u, ElementId::ClockDigits(true)));
+        assert!(has(&u, ElementId::VisualizerBar(0)));
+        assert!(!has(&u, ElementId::VisualizerBar(4)));
+        assert_eq!(
+            build_full_scene(&u)
+                .iter()
+                .filter(|i| i.id == ElementId::CompactClock)
+                .count(),
+            1
+        );
         u.timer_running = true;
         let scene = build_full_scene(&u);
         let ring = scene.iter().find(|i| i.id == ElementId::MiniRing).unwrap();
@@ -1783,7 +1706,7 @@ mod tests {
             (g, build_full_scene(&ui))
         };
         let (g, items) = scene(&state);
-        assert_eq!((g.metrics.width, g.metrics.height), (412., 190.));
+        assert_eq!((g.metrics.width, g.metrics.height), (412., 208.));
         assert!(items
             .iter()
             .any(|i| matches!(&i.ink,Ink::Text{text,..}if text=="Tidak Ada Media")));
@@ -1810,11 +1733,11 @@ mod tests {
         state.config.lyrics_enabled = true;
         state.lyrics.status = LyricsStatus::NotFound;
         let (g, items) = scene(&state);
-        assert_eq!((g.metrics.height, g.cover_size), (232., 50.));
+        assert_eq!((g.metrics.height, g.cover_size), (214., 64.));
         assert!(
             g.music_vol_hit.x < g.prev_hit.x
                 && g.lyric_hit.x > g.next_hit.x
-                && g.lyric_rect.y >= g.play_hit.bottom()
+                && g.lyric_rect.x >= g.next_hit.right()
         );
         assert!(items.iter().any(
             |i| matches!(&i.ink,Ink::Text{text,..}if text=="Lirik tidak tersedia untuk lagu ini")
@@ -1851,12 +1774,13 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            let g = compute_geometry_for_state(&s, WorkAreaDip::default(), 1.);
+            let g =
+                crate::shell::geometry::compute_geometry_for_state(&s, WorkAreaDip::default(), 1.);
             let scene = build_full_scene(&crate::app::widgets::snapshot(&s, &g, 0));
             assert!(scene.iter().any(|i| i.id == ElementId::HudIcon
                 && matches!(i.ink,Ink::Glyph(k,(_,_,_,255)) if k==icon)));
-            let status = if kind == HudKind::Charging {
-                ElementId::HudFill
+            let status = if kind == HudKind::LowBattery {
+                ElementId::DoneLabel(1)
             } else {
                 ElementId::HudStatus
             };
@@ -1920,24 +1844,26 @@ mod tests {
             .iter()
             .any(|i| i.id == ElementId::TimeMainDisplay));
 
-        // Expanded Device
-        let mut u = base_ui(visual_state::EXPANDED);
-        u.active_tab = 2;
-        u.audio_available = true;
-        u.volume_pct = 72;
-        u.has_battery = true;
-        u.battery_pct = 84;
-        u.brightness_supported = true;
-        u.brightness_pct = 65;
-        u.layout.device_vol_track = UiRect {
-            x: 56.0,
-            y: 132.0,
-            w: 260.0,
-            h: 6.0,
+        // Legacy page ids cannot expose a third page or device actions.
+        let state = crate::core::model::AppState {
+            visual_state: crate::core::model::VisualState::Expanded,
+            panel_open: true,
+            ..Default::default()
         };
-        let dev_scene = build_full_scene(&u);
-        assert!(dev_scene.iter().any(|i| i.id == ElementId::DeviceVolTrack));
-        assert!(dev_scene.iter().any(|i| i.id == ElementId::DeviceMeta));
+        let geometry =
+            crate::shell::geometry::compute_geometry_for_state(&state, Default::default(), 1.);
+        let mut legacy = crate::app::widgets::snapshot(&state, &geometry, 0);
+        legacy.active_tab = 2;
+        legacy.has_media = false;
+        let scene = build_full_scene(&legacy);
+        assert!(scene.iter().any(|i| i.id == ElementId::NoMediaTitle));
+        assert_eq!(
+            scene
+                .iter()
+                .filter(|i| matches!(i.id, ElementId::PlaybackBtnIcon(_)))
+                .count(),
+            5
+        );
 
         // Mode Grid
         let mut u = base_ui(visual_state::EXPANDED);

@@ -896,7 +896,6 @@ fn worker_body(shared: &Arc<Shared>) {
 
         let mut candidate = local.clone();
 
-        let mut saving = false;
         let mut brightness = None;
         for action in pending.actions {
             match action {
@@ -921,14 +920,7 @@ fn worker_body(shared: &Arc<Shared>) {
                     }
                 }
                 DeviceAction::Brightness(p) => brightness = Some(p),
-                DeviceAction::SavePower => {
-                    if local.brightness_supported {
-                        saving = true;
-                        brightness = Some((local.brightness_pct * 2 / 3).min(25))
-                    } else {
-                        settings("batterysaver")
-                    }
-                }
+                DeviceAction::SavePower => settings("batterysaver"),
             }
         }
         if pending.do_rebind {
@@ -973,9 +965,7 @@ fn worker_body(shared: &Arc<Shared>) {
                     None
                 }
                 .map_or_else(|| query_brightness(brightness), |v| (true, v));
-                if saving && (!brightness_supported || brightness_pct >= local.brightness_pct) {
-                    settings("batterysaver");
-                }
+
                 candidate.brightness_supported = brightness_supported;
                 candidate.brightness_pct = brightness_pct;
                 brightness_probed = true;

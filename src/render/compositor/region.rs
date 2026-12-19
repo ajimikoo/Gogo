@@ -132,12 +132,15 @@ pub(super) fn fill_input_region_points(points: &mut Vec<POINT>, key: RegionKey) 
             let rf = rad as f32;
             rf - (rf * rf - d * d).max(0.0).sqrt()
         };
-        let inset = if t > (h - r) as f32 {
+        let extent = (1.35 * r as f32).min(w as f32 / 2.).min((h - s) as f32);
+        let inset = if s >= 0 && t > h as f32 - extent {
+            extent * crate::core::layout::corner_y(1. - (h as f32 - t) / extent)
+        } else if t > (h - r) as f32 {
             arc(r, t - (h - r) as f32)
         } else if s < 0 && t < r as f32 {
             arc(r, r as f32 - t)
         } else if s > 0 && t < s as f32 {
-            -arc(s, s as f32 - t)
+            -(s as f32) * crate::core::layout::corner_y(1. - t / s as f32)
         } else {
             0.0
         };

@@ -27,11 +27,11 @@ fn snap_at(app: &mut App, t: u64) {
 pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("create_dir_all failed: {e}"))?;
 
-    // Match C++ Selat-05 snapshot fixture parameters deterministically.
+    // Use Laguna fixture values without affecting production state.
     let t0 = now();
     app.sm.handle_event(&SetReducedMotion(true), t0);
     app.sm.handle_event(&SetScale(PanelScale::Standard), t0);
-    app.sm.handle_event(&SetLanguage(Language::En), t0);
+    app.sm.handle_event(&SetLanguage(Language::Id), t0);
     app.sm.handle_event(
         &ClockUpdated {
             hour: 21,
@@ -51,6 +51,16 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
             }
         }
         let g = app.geometry();
+        eprintln!(
+            "{name} body={}x{} shoulder={} dpi={} center={} play=({}, {})",
+            g.metrics.width,
+            g.metrics.height,
+            g.metrics.shoulder,
+            g.dpi_scale,
+            g.local_body.center_x(),
+            g.play_hit.center_x() - g.local_body.x,
+            g.play_hit.center_y() - g.local_body.y
+        );
         save_overlay_png(&app.overlay, &g, &out_dir.join(format!("{name}.png")))?;
         eprintln!(
             "{name} source={:?}",
@@ -77,7 +87,17 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     if app.sm.state().media.is_none() {
         app.sm.handle_event(&ToggleSimulatedMedia, t0);
     }
+    if let Some(m) = app.sm.state_mut().media.as_mut() {
+        m.title = "Midnight Espresso".into();
+        m.artist = "Kazuo & The Tapes".into();
+        m.duration_sec = 212;
+        m.position_sec = 74;
+        m.anchor_position_sec = 74;
+    }
     capture(app, "03_compact_music")?;
+    app.sm.handle_event(&PlayPauseClicked, t0);
+    capture(app, "paused")?;
+    app.sm.handle_event(&PlayPauseClicked, t0);
 
     // 04. Expanded music (single session, lyrics off)
     app.sm.handle_event(&PointerHoverChanged(true), t0);
@@ -87,6 +107,10 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     if let Some(track) = app.sm.state().playlist.first().cloned() {
         let mut spotify_track = track.clone();
         spotify_track.playing = true;
+        spotify_track.title = "Midnight Espresso".into();
+        spotify_track.artist = "Kazuo & The Tapes".into();
+        spotify_track.duration_sec = 212;
+        spotify_track.position_sec = 74;
         spotify_track.session_id = "spotify.exe".into();
         spotify_track.source_app = "Spotify".into();
         let sessions = vec![
@@ -132,36 +156,30 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     }
     app.sm.handle_event(&EscapePressed, t0);
     app.sm.handle_event(&PointerHoverChanged(false), t0);
-    app.sm.tick(t0 + 200);
+    app.sm.tick(t0 + crate::core::state_machine::HOVER_CLOSE_MS);
     capture(app, "06_compact_lyrics")?;
     if app.sm.state().config.lyrics_enabled {
         app.sm.handle_event(&ToggleLyricsClicked, t0 + 200);
     }
 
-    // 07. Device (Audio 72% + battery + brightness)
-    app.sm.handle_event(&PointerHoverChanged(true), t0 + 210);
-    app.sm
-        .handle_event(&SelectMode(PanelMode::Device), t0 + 210);
-    app.sm.handle_event(
-        &RealDeviceUpdated {
-            device: DeviceStatus {
-                audio_available: true,
-                volume_pct: 72,
-                muted: false,
-                output_name: "Speakers (Realtek Audio)".into(),
-                has_battery: true,
-                battery_pct: 84,
-                charging: true,
-                brightness_supported: true,
-                brightness_pct: 65,
-                ..Default::default()
-            },
-            suppress_hud: true,
-        },
-        t0 + 210,
-    );
-    capture(app, "07_device")?;
-
+    for (name, flag) in [
+        ("mic_live", false),
+        ("mic_muted", true),
+        ("mic_live_again", false),
+    ] {
+        let s = app.sm.state_mut();
+        s.config.language = crate::core::model::Language::Id;
+        s.hud = Some(crate::core::model::HudState {
+            kind: crate::core::model::HudKind::MicMute,
+            value_pct: 0,
+            flag,
+            expires_ms: t0 + 1650,
+        });
+        app.sm.tick(t0 + 310);
+        capture(app, name)?;
+    }
+    app.sm.tick(t0 + 1700);
+    app.sm.handle_event(&PointerHoverChanged(true), t0 + 1710);
     // Mode Grid check shot (auxiliary)
     app.sm.handle_event(&ToggleModeGrid, t0 + 220);
     capture(app, "extra_mode_grid")?;
@@ -170,14 +188,14 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     // 09. Timer (Focus mode)
     app.sm.handle_event(&SelectMode(PanelMode::Focus), t0 + 230);
     app.sm.handle_event(&TimeSelectStopwatch(false), t0 + 230);
+    app.sm.state_mut().timer.sessions_done = 1;
     capture(app, "09_timer")?;
 
-    // 10. Stopwatch (Focus mode)
-    app.sm.handle_event(&TimeSelectStopwatch(true), t0 + 240);
-    app.sm.handle_event(&StopwatchToggle, t0 + 240);
-    app.sm.tick(t0 + 14_740);
-    capture(app, "10_stopwatch")?;
-
+    app.sm.handle_event(
+        &SelectPomodoroMode(crate::core::model::PomodoroMode::Break),
+        t0 + 1800,
+    );
+    capture(app, "break")?;
     app.sm = fixture(15, t0);
     app.sm.handle_event(&SetReducedMotion(true), t0);
     app.sm.handle_event(
@@ -195,7 +213,53 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     app.sm = fixture(1, t0);
     app.sm.handle_event(&SetReducedMotion(true), t0);
     app.sm.handle_event(&PointerHoverChanged(true), t0);
+    app.sm.state_mut().config.language = Language::Id;
     capture(app, "12_no_media")?;
+    use crate::core::model::{HudKind, HudState, Peripheral, SurfaceSkin};
+    for (name, skin) in [
+        ("paper", SurfaceSkin::WarmPaper),
+        ("frost_dark", SurfaceSkin::FrostedGlass),
+        ("frost_light", SurfaceSkin::FrostLight),
+    ] {
+        app.sm.handle_event(&SetSurfaceSkin(skin), t0);
+        capture(app, name)?;
+    }
+    for (name, kind, pct) in [
+        ("caps", HudKind::CapsLock, 0),
+        ("charging", HudKind::Charging, 84),
+        ("bluetooth", HudKind::BluetoothConnected, 78),
+        ("warning", HudKind::BatteryWarning, 20),
+        ("battery", HudKind::LowBattery, 12),
+        ("focus_done", HudKind::PomodoroDone, 0),
+        ("saver", HudKind::PowerSaver, 0),
+        ("incoming", HudKind::IncomingCall, 0),
+        ("connected", HudKind::ConnectedCall, 0),
+        ("ended", HudKind::CallEnded, 0),
+    ] {
+        app.sm = fixture(1, t0);
+        let s = app.sm.state_mut();
+        s.config.reduced_motion = true;
+        s.config.language = Language::Id;
+        s.hud = Some(HudState {
+            kind,
+            value_pct: pct,
+            flag: true,
+            expires_ms: u64::MAX,
+        });
+        s.visual_state = crate::core::model::VisualState::Hud;
+        s.connected = Some(Peripheral {
+            name: "WH-1000XM5".into(),
+            battery: Some(78),
+            ..Default::default()
+        });
+        s.timer.sessions_done = 2;
+        s.call_source = Some("Discord".into());
+        s.device.brightness_supported = true;
+        s.device.brightness_pct = 45;
+        s.caller = Some("Raka".into());
+        s.incoming = Some("Raka".into());
+        capture(app, name)?;
+    }
     println!("snapshots saved to {}", out_dir.display());
     Ok(())
 }
@@ -267,7 +331,7 @@ pub(super) fn run_perf_audit(app: &mut App, out_path: &Path) -> Result<(), Strin
         app.sm.handle_event(&PointerHoverChanged(true), ts);
         snap_immediate(app);
         app.sm.handle_event(&PointerHoverChanged(false), ts + 100);
-        app.sm.tick(ts + 300);
+        app.sm.tick(ts + 400);
         snap_immediate(app);
     }
     let m_after_hover = metrics::snapshot();
@@ -279,7 +343,7 @@ pub(super) fn run_perf_audit(app: &mut App, out_path: &Path) -> Result<(), Strin
     app.sm.handle_event(&TimerToggle, t0 + 10_000);
     app.sm
         .handle_event(&PointerHoverChanged(false), t0 + 10_000);
-    app.sm.tick(t0 + 10_200);
+    app.sm.tick(t0 + 10_300);
     snap_immediate(app);
     let m_final = metrics::snapshot();
     let mem = crate::platform::win_util::query_process_memory_metrics();
@@ -758,7 +822,8 @@ pub(super) fn run_motion_benchmark(
         app.sm.handle_event(&PointerHoverChanged(true), sim_now);
         snap_immediate(app);
         app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-        app.sm.tick(sim_now + 200);
+        app.sm
+            .tick(sim_now + crate::core::state_machine::HOVER_CLOSE_MS);
         snap_immediate(app);
         sim_now += 250;
     }
@@ -988,7 +1053,7 @@ pub(super) fn run_motion_benchmark(
                     !end.config.lyrics_enabled
                         && g_target.local_body.height < start.local_body.height
                 }
-                7 => end.active_mode == PanelMode::Device,
+                7 => end.mode_grid_open,
                 8 => end.active_mode == PanelMode::Focus,
                 9 => interrupted && !end.mode_grid_open,
                 10 => interrupted && !end.panel_open,
@@ -1105,7 +1170,7 @@ pub(super) fn run_motion_benchmark(
             &mut sim_now,
             &mut |a, t| {
                 a.sm.handle_event(&PointerHoverChanged(false), t);
-                a.sm.tick(t + 90);
+                a.sm.tick(t + crate::core::state_machine::HOVER_CLOSE_MS);
             },
             None,
         );
@@ -1159,14 +1224,14 @@ pub(super) fn run_motion_benchmark(
             None,
         );
 
-        // M07: Music -> Device
+        // M07: Music -> Picker
         run_transition(
             app,
-            "M07_music_to_device",
+            "M07_music_to_picker",
             run_idx,
             &mut sim_now,
             &mut |a, t| {
-                a.sm.handle_event(&SelectMode(PanelMode::Device), t);
+                a.sm.handle_event(&ToggleModeGrid, t);
             },
             None,
         );
@@ -1208,7 +1273,7 @@ pub(super) fn run_motion_benchmark(
             },
             Some((3, &mut |a, t| {
                 a.sm.handle_event(&PointerHoverChanged(false), t);
-                a.sm.tick(t + 90);
+                a.sm.tick(t + crate::core::state_machine::HOVER_CLOSE_MS);
             })),
         );
 
@@ -1373,7 +1438,8 @@ fn capture_intermediate_morph_frames(
         app.sm.handle_event(&ToggleSimulatedMedia, sim_now);
     }
     app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-    app.sm.tick(sim_now + 200);
+    app.sm
+        .tick(sim_now + crate::core::state_machine::HOVER_CLOSE_MS);
     sim_now += 250;
     snap_immediate(app);
 
@@ -1383,6 +1449,16 @@ fn capture_intermediate_morph_frames(
         let ui = widgets::snapshot_with_target(app.sm.state(), &g, &live, t);
         app.overlay.apply(&ui);
         let _ = app.overlay.render_now();
+        eprintln!(
+            "{name} body={}x{} shoulder={} dpi={} center={} play=({}, {})",
+            g.metrics.width,
+            g.metrics.height,
+            g.metrics.shoulder,
+            g.dpi_scale,
+            g.local_body.center_x(),
+            g.play_hit.center_x() - g.local_body.x,
+            g.play_hit.center_y() - g.local_body.y
+        );
         save_overlay_png(&app.overlay, &live, &dir.join(format!("{name}.png")))
     };
 
@@ -1407,7 +1483,8 @@ fn capture_intermediate_morph_frames(
 
     // Collapse Expanded Music -> Compact Music at ~25%, ~50%, ~75%
     app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-    app.sm.tick(sim_now + 100);
+    app.sm
+        .tick(sim_now + crate::core::state_machine::HOVER_CLOSE_MS);
     sim_now += 100;
     let g_col = app.geometry();
     app.motion.retarget(
@@ -1441,7 +1518,8 @@ fn capture_intermediate_morph_frames(
     );
     sim_now += 80;
     app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-    app.sm.tick(sim_now + 90);
+    app.sm
+        .tick(sim_now + crate::core::state_machine::HOVER_CLOSE_MS);
     let g_rev2 = app.geometry();
     app.motion.retarget(
         &g_rev2.metrics,
@@ -1456,7 +1534,7 @@ fn capture_intermediate_morph_frames(
     render_at(app, sim_now + 45, "reversal_mid")?;
     for (id, event, name) in [
         (5, ToggleLyricsClicked, "music_lyrics"),
-        (7, SelectMode(PanelMode::Device), "music_device"),
+        (7, ToggleModeGrid, "music_picker"),
         (8, SelectMode(PanelMode::Focus), "music_focus"),
         (4, ToggleLyricsClicked, "compact_width"),
     ] {
@@ -1493,7 +1571,7 @@ pub(super) fn observe(mut app: App, name: &str) -> Result<(), String> {
     }
     if name == "stopwatch" {
         app.sm.handle_event(&PointerHoverChanged(false), t);
-        app.sm.tick(t + 100);
+        app.sm.tick(t + crate::core::state_machine::HOVER_CLOSE_MS);
     }
     if app.sm.state().panel_open {
         app.sm.handle_event(&TogglePinClicked, t);
@@ -1834,7 +1912,8 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
     let s2 = app.overlay.compositor_stats().unwrap();
     let t_col = now();
     app.sm.handle_event(&PointerHoverChanged(false), t_col);
-    app.sm.tick(t_col + 100);
+    app.sm
+        .tick(t_col + crate::core::state_machine::HOVER_CLOSE_MS);
     let g_col = app.geometry();
     let ui_col = widgets::snapshot_with_target(app.sm.state(), &g_col, &g_col, t_col + 100);
     app.overlay.apply(&ui_col);
@@ -1893,7 +1972,8 @@ pub(super) fn run_compositor_proof(app: &mut App) -> Result<(), String> {
         .ok_or("Missing reversal pivot bounds")?;
     let t_r2 = now();
     app.sm.handle_event(&PointerHoverChanged(false), t_r2);
-    app.sm.tick(t_r2 + 100);
+    app.sm
+        .tick(t_r2 + crate::core::state_machine::HOVER_CLOSE_MS);
     let g_r2 = app.geometry();
     let ui_r2 = widgets::snapshot_with_target(app.sm.state(), &g_r2, &g_r2, t_r2 + 100);
     app.overlay.apply(&ui_r2);
@@ -2077,7 +2157,8 @@ pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(),
         submit_state(app, sim_now);
         sim_now += 50;
         app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-        app.sm.tick(sim_now + 100);
+        app.sm
+            .tick(sim_now + crate::core::state_machine::HOVER_CLOSE_MS);
         sim_now += 100;
         submit_state(app, sim_now);
         let _ = app.overlay.compositor_settle_region();
@@ -2098,7 +2179,8 @@ pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(),
         submit_state(app, sim_now);
         sim_now += 20;
         app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-        app.sm.tick(sim_now + 100);
+        app.sm
+            .tick(sim_now + crate::core::state_machine::HOVER_CLOSE_MS);
         sim_now += 100;
         submit_state(app, sim_now);
         if i % 10 == 0 {
@@ -2133,7 +2215,7 @@ pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(),
         }
         let mode = match i % 4 {
             0 => PanelMode::Music,
-            1 => PanelMode::Device,
+            1 => PanelMode::Focus,
             2 => PanelMode::Focus,
             _ => PanelMode::Music,
         };
@@ -2148,7 +2230,8 @@ pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(),
     // Collapse back to idle and settle.
     sim_now += 100;
     app.sm.handle_event(&PointerHoverChanged(false), sim_now);
-    app.sm.tick(sim_now + 100);
+    app.sm
+        .tick(sim_now + crate::core::state_machine::HOVER_CLOSE_MS);
     submit_state(app, sim_now + 100);
     let _ = app.overlay.compositor_settle_region();
     std::thread::sleep(std::time::Duration::from_millis(50));

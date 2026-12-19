@@ -4,8 +4,7 @@
 //! pointer hit-testing, and UI layout bindings derive from this module.
 
 pub use crate::core::layout::{
-    compute_geometry, compute_geometry_ext, compute_geometry_for_state,
-    compute_geometry_for_state_with_width, hit_test_local_dip, hit_test_local_dip_with,
+    compute_geometry, compute_geometry_ext, hit_test_local_dip, hit_test_local_dip_with,
     interactive_controls, point_in_rounded_rect, point_in_surface_contour, HitZone,
     OverlayGeometry, PanelLayoutVariant, RectDip, RectPx, StateMetricsDip, WorkAreaDip,
     CAPSULE_TOP_GAP_DIP, COMPACT_HEIGHT_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP,
@@ -17,10 +16,35 @@ pub use crate::core::layout::{
 
 use crate::core::model::{AppState, VisualState};
 
+/// Keep the DirectWrite dependency outside the deterministic layout engine.
+pub fn compute_geometry_for_state(
+    state: &AppState,
+    area: WorkAreaDip,
+    dpi: f32,
+) -> OverlayGeometry {
+    compute_geometry_for_state_with_width(state, area, dpi, estimate_compact_width_dip(state))
+}
+pub fn compute_geometry_for_state_with_width(
+    state: &AppState,
+    area: WorkAreaDip,
+    dpi: f32,
+    compact_width: f32,
+) -> OverlayGeometry {
+    let width = if state.visual_state == VisualState::Hud {
+        hud_width(state).unwrap_or_default() * state.config.scale.factor()
+    } else {
+        compact_width
+    };
+    crate::core::layout::compute_geometry_for_state_with_width(state, area, dpi, width)
+}
 /// Measure only the current synchronized line. Clock mode uses the base width.
 pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
     use crate::core::model::LyricsStatus;
-    if state.visual_state != VisualState::CompactMusic
+    if state.caller.is_some()
+        || state.visual_state != VisualState::CompactMusic
+        || !state
+            .signal()
+            .lyrics(state.media.as_ref().is_some_and(|m| m.playing))
         || !state.config.lyrics_enabled
         || !matches!(
             state.lyrics.status,
@@ -38,11 +62,109 @@ pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
     else {
         return 0.;
     };
-    let width = measure_line(text).unwrap_or_else(|_| text.chars().count() as f32 * 6.5);
-    (width + 64.).clamp(186., 390.) * state.config.scale.factor()
+    let width = measure_line(text, 12.).unwrap_or(296.).round();
+    (width + 94.).clamp(174., 390.) * state.config.scale.factor()
 }
 
-fn measure_line(text: &str) -> windows::core::Result<f32> {
+pub fn status_label(kind: crate::core::model::HudKind, flag: bool, id: bool) -> &'static str {
+    use crate::core::model::HudKind::*;
+    match (kind, flag, id) {
+        (MicMute, true, true) => "Mikrofon dibisukan",
+        (MicMute, false, true) => "Mikrofon aktif",
+        (MicMute, true, false) => "Microphone muted",
+        (MicMute, false, false) => "Microphone active",
+        (CapsLock, true, true) => "Caps Lock aktif",
+        (CapsLock, false, true) => "Caps Lock nonaktif",
+        (CapsLock, true, false) => "Caps Lock on",
+        (CapsLock, false, false) => "Caps Lock off",
+        (PowerSaver, _, true) => "Hemat daya aktif",
+        (PowerSaver, _, false) => "Power saver on",
+        (CallEnded, _, true) => "Panggilan berakhir",
+        (CallEnded, _, false) => "Call ended",
+        (Charging, _, true) => "Mengisi daya",
+        (Charging, _, false) => "Charging",
+        _ => "",
+    }
+}
+pub fn battery_warning(pct: i32, id: bool) -> String {
+    if id {
+        format!("{pct}% baterai tersisa")
+    } else {
+        format!("{pct}% battery remaining")
+    }
+}
+pub fn hud_detail(state: &AppState) -> Option<String> {
+    use crate::core::model::{HudKind, Language};
+    match state.hud.as_ref()?.kind {
+        HudKind::IncomingCall | HudKind::ConnectedCall => state.call_source.clone(),
+        HudKind::PowerSaver if state.device.brightness_supported => {
+            let prefix = if state.config.language == Language::Id {
+                "Kecerahan layar"
+            } else {
+                "Brightness"
+            };
+            Some(format!("{prefix} {}%", state.device.brightness_pct))
+        }
+        _ => None,
+    }
+}
+pub fn hud_width(state: &AppState) -> Option<f32> {
+    use crate::core::model::{HudKind::*, Language};
+    let h = state.hud.as_ref()?;
+    let id = state.config.language == Language::Id;
+    let label = status_label(h.kind, h.flag, id);
+    let w = |s: &str| measure_line(s, 14.).unwrap_or(180.);
+    let detail_width = hud_detail(state)
+        .and_then(|s| measure_weighted(&s, 12., 400).ok())
+        .unwrap_or_default();
+    let width = match h.kind {
+        MicMute | CapsLock | CallEnded => w(label),
+        PowerSaver => w(label).max(detail_width),
+        BatteryWarning => w(&battery_warning(h.value_pct, id)),
+        IncomingCall => {
+            return Some((w(state.incoming.as_deref()?).max(detail_width) + 180.).max(280.))
+        }
+        ConnectedCall => w(state.caller.as_deref()?).max(detail_width) + 53.,
+        Charging => w(label) + 18. + measure_line(&format!("{}%", h.value_pct), 16.).unwrap_or(42.),
+        BluetoothConnected => {
+            w(&state.connected.as_ref()?.name).max(w(if id { "Terhubung" } else { "Connected" }))
+                + 18.
+                + 34.
+                + w(&state
+                    .connected
+                    .as_ref()?
+                    .battery
+                    .map_or_else(|| "–".into(), |v| format!("{v}%")))
+        }
+        _ => return None,
+    };
+    Some((width.round() + 82.).max(144.))
+}
+// Natural DIP advances are independent of the destination monitor. Bound the
+// cache and avoid retaining large or obsolete lyric strings indefinitely.
+pub(crate) fn measure_line(text: &str, size: f32) -> windows::core::Result<f32> {
+    measure_weighted(text, size, 600)
+}
+fn measure_weighted(text: &str, size: f32, weight: i32) -> windows::core::Result<f32> {
+    thread_local! {static ADVANCES:std::cell::RefCell<std::collections::VecDeque<(String,f32,i32,f32)>>=const{std::cell::RefCell::new(std::collections::VecDeque::new())};}
+    ADVANCES.with_borrow_mut(|cache| {
+        if let Some((_, _, _, width)) = cache
+            .iter()
+            .find(|(label, em, wt, _)| label == text && *em == size && *wt == weight)
+        {
+            return Ok(*width);
+        }
+        let width = directwrite_width(text, size, weight)?;
+        if text.len() <= 1024 {
+            if cache.len() >= 32 {
+                cache.pop_front();
+            }
+            cache.push_back((text.to_owned(), size, weight, width));
+        }
+        Ok(width)
+    })
+}
+fn directwrite_width(text: &str, size: f32, weight: i32) -> windows::core::Result<f32> {
     use windows::{core::w, Win32::Graphics::DirectWrite::*};
     thread_local! {static FORMAT:windows::core::Result<(IDWriteFactory,IDWriteTextFormat)>=(||unsafe{
     let factory:IDWriteFactory=DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -50,11 +172,21 @@ fn measure_line(text: &str) -> windows::core::Result<f32> {
     Ok((factory,format))})(); }
     FORMAT.with(|pair| unsafe {
         let (factory, format) = pair.as_ref().map_err(Clone::clone)?;
-        let layout = factory.CreateTextLayout(
-            &text.encode_utf16().collect::<Vec<_>>(),
-            format,
-            16384.,
-            36.,
+        let utf16 = text.encode_utf16().collect::<Vec<_>>();
+        let layout = factory.CreateTextLayout(&utf16, format, 16384., 36.)?;
+        layout.SetFontWeight(
+            DWRITE_FONT_WEIGHT(weight),
+            DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: utf16.len() as u32,
+            },
+        )?;
+        layout.SetFontSize(
+            size,
+            DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: utf16.len() as u32,
+            },
         )?;
         let mut metrics = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut metrics)?;
@@ -68,4 +200,15 @@ pub fn track_ratio(track: RectDip, local_dip_x: f32) -> f32 {
         return 0.0;
     }
     ((local_dip_x - track.x) / track.width).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod detail_metrics {
+    use super::*;
+    #[test]
+    fn detail_uses_regular_text_advances() {
+        let widths = ["Discord", "Kecerahan layar 45%"]
+            .map(|s| measure_weighted(s, 12., 400).unwrap().round() as i32);
+        assert_eq!(widths, [40, 109]);
+    }
 }

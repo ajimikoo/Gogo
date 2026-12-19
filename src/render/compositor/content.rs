@@ -16,7 +16,7 @@
 //!   (`RevealGroup::delay_ms`) completely driven by the Windows Compositor.
 
 use super::components::{
-    paint_glyph_dc, paint_gradient_tile_dc, paint_pill_dc, paint_slider_pill_dc, paint_text_dc,
+    paint_glyph_dc, paint_gradient_tile_dc, paint_pill_dc, paint_text_dc,
     upload_rgba_cover_surface, ElementId, Ink,
 };
 use super::counters::CounterBank;
@@ -862,7 +862,7 @@ impl ContentScene {
                         item.id,
                         ElementId::HeaderSettingsIcon
                             | ElementId::HeaderPinIcon
-                            | ElementId::HeaderModePill
+                            | ElementId::HeaderDate
                             | ElementId::HeaderClock
                             | ElementId::HeaderModeDot(_)
                     )
@@ -874,8 +874,7 @@ impl ContentScene {
                         anim.InsertKeyFrameWithEasingFunction(
                             u,
                             Vector3 {
-                                x: target_off.x
-                                    + slide * (1. - super::shell::spring_progress(u, true)),
+                                x: target_off.x + slide * (1. - super::shell::spring_progress(u)),
                                 ..target_off
                             },
                             &linear,
@@ -1172,33 +1171,6 @@ impl ContentScene {
                             dc.Clear(None);
                         }
                         paint_pill_dc(dc, ox, oy, w, h, *fill, r, *border, bw, dpi)
-                    },
-                )?;
-                sprite.SetBrush(&brush)?;
-                Ok(())
-            }
-            Ink::SliderPill {
-                track,
-                fill,
-                frac,
-                radius,
-            } => {
-                let key = ink.surface_cache_key(px_dim, dpi).unwrap_or(0);
-                let w = px_dim.0.max(1) as f32;
-                let h = px_dim.1.max(1) as f32;
-                let r = *radius * dpi;
-                let brush = self.surface_cache.get_or_paint(
-                    c,
-                    graphics,
-                    key,
-                    px_dim,
-                    counters,
-                    |dc, ox, oy| {
-                        unsafe {
-                            dc.SetDpi(96.0, 96.0);
-                            dc.Clear(None);
-                        }
-                        paint_slider_pill_dc(dc, d2d_factory, ox, oy, w, h, *track, *fill, *frac, r)
                     },
                 )?;
                 sprite.SetBrush(&brush)?;
