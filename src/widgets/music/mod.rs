@@ -153,15 +153,11 @@ impl IslandWidget for MusicWidget {
         ) {
             return;
         }
-        let Some(media) = state
-            .media
-            .as_ref()
-            .filter(|m| m.playing && m.duration_sec > 0)
-        else {
+        let Some(media) = state.media.as_ref().filter(|m| m.playing) else {
             return;
         };
 
-        if lifecycle == WidgetLifecycle::Expanded {
+        if lifecycle == WidgetLifecycle::Expanded && media.duration_sec > 0 {
             out.push(WidgetScheduleEntry::periodic_hint(
                 Self::LOCAL_PLAYBACK,
                 now_ms + 1000,

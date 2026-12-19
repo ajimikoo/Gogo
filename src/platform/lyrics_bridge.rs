@@ -11,8 +11,9 @@ use windows::core::{GUID, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
@@ -437,35 +438,7 @@ fn handle_request(shared: &Arc<Shared>, req: &Request) {
             return;
         }
 
-        let clean_title = clean_title_for_search(&req.title);
-        let primary_artist = primary_artist_for_search(&req.artist);
-        let mut queries: Vec<String> = Vec::with_capacity(3);
-        let mut exact = String::from("/api/get?track_name=");
-        exact.push_str(&percent_encode(&req.title));
-        if !req.artist.is_empty() {
-            exact.push_str("&artist_name=");
-            exact.push_str(&percent_encode(&req.artist));
-        }
-        if req.duration_sec > 0 {
-            exact.push_str("&duration=");
-            exact.push_str(&req.duration_sec.to_string());
-        }
-        queries.push(exact);
-
-        let mut structured = String::from("/api/search?track_name=");
-        structured.push_str(&percent_encode(&clean_title));
-        if !primary_artist.is_empty() {
-            structured.push_str("&artist_name=");
-            structured.push_str(&percent_encode(&primary_artist));
-        }
-        queries.push(structured);
-
-        let search_term = if primary_artist.is_empty() {
-            clean_title.clone()
-        } else {
-            format!("{primary_artist} {clean_title}")
-        };
-        queries.push(format!("/api/search?q={}", percent_encode(&search_term)));
+        let queries = build_lrclib_queries(&req.title, &req.artist, req.duration_sec);
 
         let mut parsed = false;
         let mut had_network_error = false;
@@ -697,50 +670,63 @@ fn default_music_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join("Music"))
 }
 
+fn is_noise_suffix(lower: &str) -> bool {
+    lower.contains("remaster")
+        || lower.contains("feat")
+        || lower.contains("ft.")
+        || lower.contains("with ")
+        || lower.contains("from ")
+        || lower.contains("radio edit")
+        || lower.contains("version")
+        || lower.contains("live")
+        || lower.contains("acoustic")
+        || lower.contains("deluxe")
+        || lower.contains("bonus")
+        || lower.contains("official")
+        || lower.contains("lyric")
+        || lower.contains("audio")
+        || lower.contains("video")
+        || lower.contains("explicit")
+        || lower.contains("sped up")
+        || lower.contains("slowed")
+        || lower.contains("reverb")
+        || lower.contains("visualizer")
+        || lower.contains("karaoke")
+        || lower.contains("instrumental")
+        || lower.contains("prod.")
+        || lower == "mv"
+        || lower == "m/v"
+        || lower.contains(" mv")
+        || lower.contains(" m/v")
+}
+
 fn clean_title_for_search(title: &str) -> String {
     let mut s = title.trim().to_string();
     for sep in [" - ", " — ", " – "] {
         if let Some(idx) = s.find(sep) {
             let tail = s[idx + sep.len()..].to_ascii_lowercase();
-            if tail.contains("remaster")
-                || tail.contains("feat")
-                || tail.contains("ft.")
-                || tail.contains("with ")
-                || tail.contains("from ")
-                || tail.contains("radio edit")
-                || tail.contains("version")
-                || tail.contains("live")
-                || tail.contains("acoustic")
-                || tail.contains("deluxe")
-                || tail.contains("bonus")
-                || tail.contains("official")
-                || tail.contains("lyric")
-            {
+            if is_noise_suffix(&tail) {
                 s.truncate(idx);
             }
         }
     }
     for (open, close) in [('(', ')'), ('[', ']')] {
-        while let Some(start) = s.find(open) {
+        let mut search_from = 0usize;
+        while search_from < s.len() {
+            let Some(rel_start) = s[search_from..].find(open) else {
+                break;
+            };
+            let start = search_from + rel_start;
             let Some(rel_end) = s[start + 1..].find(close) else {
                 break;
             };
             let end = start + 1 + rel_end;
             let inside = s[start + 1..end].to_ascii_lowercase();
-            if inside.contains("feat")
-                || inside.contains("ft.")
-                || inside.contains("with ")
-                || inside.contains("remaster")
-                || inside.contains("official")
-                || inside.contains("lyric")
-                || inside.contains("audio")
-                || inside.contains("video")
-                || inside.contains("explicit")
-                || inside.contains("from ")
-            {
+            if is_noise_suffix(&inside) {
                 s.replace_range(start..=end, " ");
+                search_from = start;
             } else {
-                break;
+                search_from = end + close.len_utf8();
             }
         }
     }
@@ -755,7 +741,9 @@ fn clean_title_for_search(title: &str) -> String {
 fn primary_artist_for_search(artist: &str) -> String {
     let trimmed = artist.trim();
     let mut cut = trimmed.len();
-    for sep in [" — ", " – ", " - ", " • ", ", ", " & ", " feat.", " ft."] {
+    for sep in [
+        " — ", " – ", " - ", " • ", ", ", " & ", " / ", " × ", " feat.", " ft.",
+    ] {
         if let Some(idx) = trimmed.to_ascii_lowercase().find(sep) {
             if idx > 0 && idx < cut {
                 cut = idx;
@@ -763,6 +751,91 @@ fn primary_artist_for_search(artist: &str) -> String {
         }
     }
     trimmed[..cut].trim().to_string()
+}
+
+/// Split YouTube/browser style `"Artist - Song Title"` into `(artist, title)`
+/// when the right-hand side is not a metadata suffix (e.g. `"Remastered 2011"`).
+fn split_artist_title(title: &str) -> Option<(String, String)> {
+    let trimmed = title.trim();
+    for sep in [" - ", " — ", " – "] {
+        if let Some(idx) = trimmed.find(sep) {
+            let left = trimmed[..idx].trim();
+            let right = trimmed[idx + sep.len()..].trim();
+            if left.is_empty() || right.is_empty() {
+                continue;
+            }
+            let parsed_title = clean_title_for_search(right);
+            if !parsed_title.is_empty() && !is_noise_suffix(&parsed_title.to_ascii_lowercase()) {
+                let parsed_artist = primary_artist_for_search(left);
+                if !parsed_artist.is_empty() {
+                    return Some((parsed_artist, parsed_title));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_lrclib_queries(raw_title: &str, raw_artist: &str, duration_sec: u32) -> Vec<String> {
+    let primary_artist = primary_artist_for_search(raw_artist);
+    let mut clean_title = clean_title_for_search(raw_title);
+    let split = split_artist_title(raw_title);
+    if let Some((ref parsed_artist, ref parsed_title)) = split {
+        if !primary_artist.is_empty() && names_equal_ci(parsed_artist, &primary_artist) {
+            clean_title = parsed_title.clone();
+        }
+    }
+
+    let mut queries: Vec<String> = Vec::with_capacity(5);
+    let mut push_unique = |q: String| {
+        if !queries.contains(&q) {
+            queries.push(q);
+        }
+    };
+
+    // 1. Exact /api/get only when both artist and duration are known (LRCLIB requires them).
+    if duration_sec > 0 && !raw_artist.trim().is_empty() {
+        push_unique(format!(
+            "/api/get?track_name={}&artist_name={}&duration={}",
+            percent_encode(raw_title.trim()),
+            percent_encode(raw_artist.trim()),
+            duration_sec
+        ));
+    }
+
+    // 2. Normalized structured search (track + primary artist).
+    if !primary_artist.is_empty() {
+        push_unique(format!(
+            "/api/search?track_name={}&artist_name={}",
+            percent_encode(&clean_title),
+            percent_encode(&primary_artist)
+        ));
+    }
+
+    // 3. YouTube/browser "Artist - Track" split when title embeds the real artist.
+    if let Some((parsed_artist, parsed_title)) = &split {
+        push_unique(format!(
+            "/api/search?track_name={}&artist_name={}",
+            percent_encode(parsed_title),
+            percent_encode(parsed_artist)
+        ));
+    }
+
+    // 4. Broad keyword query.
+    let search_term = if primary_artist.is_empty() {
+        clean_title.clone()
+    } else {
+        format!("{primary_artist} {clean_title}")
+    };
+    push_unique(format!("/api/search?q={}", percent_encode(&search_term)));
+
+    // 5. Title-only fallback (recovers when SMTC artist is a channel/publisher name).
+    push_unique(format!(
+        "/api/search?track_name={}",
+        percent_encode(&clean_title)
+    ));
+
+    queries
 }
 
 fn parse_lrclib_json(body: &str, res: &mut LyricsState, duration_sec: u32) -> bool {
@@ -828,6 +901,29 @@ fn wide_null(text: &str) -> Vec<u16> {
 }
 
 fn http_get(shared: &Arc<Shared>, path_and_query: &str, cancel_flag: &AtomicBool) -> HttpResponse {
+    let resp = http_get_with_access(
+        shared,
+        path_and_query,
+        cancel_flag,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    );
+    if resp.network_error && !resp.cancelled {
+        return http_get_with_access(
+            shared,
+            path_and_query,
+            cancel_flag,
+            WINHTTP_ACCESS_TYPE_NO_PROXY,
+        );
+    }
+    resp
+}
+
+fn http_get_with_access(
+    shared: &Arc<Shared>,
+    path_and_query: &str,
+    cancel_flag: &AtomicBool,
+    access_type: WINHTTP_ACCESS_TYPE,
+) -> HttpResponse {
     let mut resp = HttpResponse {
         ok: false,
         network_error: false,
@@ -843,7 +939,7 @@ fn http_get(shared: &Arc<Shared>, path_and_query: &str, cancel_flag: &AtomicBool
         let agent = wide_null(USER_AGENT);
         let session = WinHttpOpen(
             PCWSTR(agent.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            access_type,
             PCWSTR::null(),
             PCWSTR::null(),
             0,
@@ -903,7 +999,9 @@ fn http_get(shared: &Arc<Shared>, path_and_query: &str, cancel_flag: &AtomicBool
             return resp;
         }
 
-        let sent = WinHttpSendRequest(req, None, None, 0, 0, 0).is_ok();
+        let headers = wide_null("Accept: application/json\r\n");
+        let sent =
+            WinHttpSendRequest(req, Some(&headers[..headers.len() - 1]), None, 0, 0, 0).is_ok();
         let received = sent
             && !cancel_flag.load(Ordering::Acquire)
             && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok();
@@ -1073,9 +1171,30 @@ mod tests {
             "Die With A Smile"
         );
         assert_eq!(
+            clean_title_for_search("Song (Part 2) (feat. Bruno Mars) [Official Video]"),
+            "Song (Part 2)"
+        );
+        assert_eq!(
             primary_artist_for_search("Lady Gaga, Bruno Mars — Single"),
             "Lady Gaga"
         );
+        assert_eq!(
+            split_artist_title("NIKI - Lowkey (Official Video)"),
+            Some(("NIKI".to_string(), "Lowkey".to_string()))
+        );
+        assert_eq!(
+            split_artist_title("Bohemian Rhapsody - Remastered 2011"),
+            None
+        );
+
+        let zero_dur = build_lrclib_queries("NIKI - Lowkey (Official Video)", "88rising", 0);
+        assert!(!zero_dur.iter().any(|q| q.starts_with("/api/get?")));
+        assert!(zero_dur
+            .iter()
+            .any(|q| q == "/api/search?track_name=Lowkey&artist_name=NIKI"));
+        assert!(zero_dur
+            .iter()
+            .any(|q| q.starts_with("/api/search?track_name=") && !q.contains("&artist_name=")));
     }
 
     #[test]

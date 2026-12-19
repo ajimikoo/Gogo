@@ -1148,6 +1148,22 @@ impl StateMachine {
                         stored.anchor_position_sec = stored.position_sec;
                         stored.anchor_mono_ms = now_ms;
                     }
+                    // When a player (notably Spotify Desktop SMTC) omits timeline duration/position
+                    // on periodic polls, keep the existing monotonic anchor so synced lyrics do not
+                    // reset back to 0:00 every poll cycle.
+                    if meta_same
+                        && stored.playing
+                        && stored.duration_sec == 0
+                        && stored.position_sec == 0
+                    {
+                        if let Some(prev_media) = self.state.media.as_ref() {
+                            if prev_media.playing && prev_media.anchor_mono_ms > 0 {
+                                stored.anchor_mono_ms = prev_media.anchor_mono_ms;
+                                stored.anchor_position_sec = prev_media.anchor_position_sec;
+                                stored.position_sec = project_position_sec(prev_media, now_ms);
+                            }
+                        }
+                    }
                     self.state.media = Some(stored);
                     self.sync_projected_position(now_ms);
                     self.state.selected_session_id =
@@ -1174,7 +1190,9 @@ impl StateMachine {
                         if !prev_any {
                             fx.visual_changed = true;
                         }
-                        if !meta_same && self.state.config.lyrics_enabled {
+                        if self.state.config.lyrics_enabled
+                            && (!meta_same || self.state.lyrics.status == LyricsStatus::Disabled)
+                        {
                             self.refresh_lyrics_for_track(fx, now_ms);
                         } else if self.state.config.lyrics_enabled
                             && prev_lyric_idx != self.state.active_lyric_idx

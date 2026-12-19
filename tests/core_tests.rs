@@ -1534,6 +1534,16 @@ fn lyric_projection_and_active_index() {
     assert_eq!(project_position_sec(&track, 3500), 12);
     // Clamps at duration.
     assert_eq!(project_position_ms(&track, 10_000_000), 100_000);
+    // Playing track without reported duration (e.g. Spotify Desktop SMTC) still projects elapsed time.
+    let zero_dur = MediaTrack {
+        playing: true,
+        duration_sec: 0,
+        position_sec: 0,
+        anchor_position_sec: 0,
+        anchor_mono_ms: 1000,
+        ..Default::default()
+    };
+    assert_eq!(project_position_ms(&zero_dur, 4500), 3_500);
     track.playing = false;
     assert_eq!(project_position_ms(&track, 10_000), 10_000);
 
