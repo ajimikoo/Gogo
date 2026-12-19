@@ -2,6 +2,12 @@
 
 Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
+<!-- release-pr:30 -->
+## [v0.3.4] (Pre-release · Prototipe)
+
+- fix: tray cleanup, 24h update check, Spotify lyrics, and HIG UI polish (#30)
+<!-- /release-pr -->
+
 <!-- release-pr:29 -->
 ## [v0.3.3] (Pre-release · Prototipe)
 
