@@ -7,7 +7,7 @@ use crate::{
     },
     platform::{
         device::DeviceBridge, gsmtc::GsmtcBridge, lyrics_bridge::LyricsBridge, settings_store::*,
-        single_instance::*, tray::*, win_util::*,
+        single_instance::*, tray::*, updater::*, win_util::*,
     },
     runtime::{
         frame_clock::FrameClock,
@@ -65,6 +65,7 @@ const DEVICE: u32 = WM_APP + 23;
 const LYRICS: u32 = WM_APP + 24;
 const FOREGROUND: u32 = WM_APP + 20;
 const SETTINGS: u32 = WM_APP + 25;
+const UPDATE: u32 = WM_APP + 26;
 const SCHEDULER_TIMER: usize = SCHEDULER_TIMER_ID;
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
@@ -104,6 +105,7 @@ struct App {
     monitor: MonitorInfo,
     widgets: WidgetRuntime,
     services: Option<ServiceBundle>,
+    updater: UpdateBridge,
     settings: Option<SettingsHost>,
     overlay: crate::render::Backend,
     previous: HWND,
@@ -236,10 +238,25 @@ pub fn run() -> Result<(), String> {
         || perf_audit.is_some()
         || idle_timer_test_secs.is_some()
         || motion_benchmark;
+    let after_update = args.iter().any(|a| a == "--after-update");
     let _guard = if !headless {
-        let Some(lock) = SingleInstance::acquire_with_notification(true) else {
+        let lock = if after_update {
+            let mut acquired = None;
+            for _ in 0..60 {
+                if let Some(l) = SingleInstance::acquire_with_notification(false) {
+                    acquired = Some(l);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            acquired
+        } else {
+            SingleInstance::acquire_with_notification(true)
+        };
+        let Some(lock) = lock else {
             return Ok(());
         };
+        cleanup_stale_old_exe();
         Some(lock)
     } else {
         None
@@ -317,6 +334,7 @@ pub fn run() -> Result<(), String> {
         monitor,
         widgets: WidgetRuntime::production(),
         services,
+        updater: UpdateBridge::new(|| post(UPDATE)),
         overlay,
         previous: HWND::default(),
         settings: None,
@@ -788,7 +806,10 @@ impl App {
         }
         if let Some(win) = &mut self.settings {
             if fx.open_settings || fx.save_config {
-                win.apply(&widgets::settings(&s.config));
+                win.apply(&widgets::settings_with_update(
+                    &s.config,
+                    &self.updater.status(),
+                ));
             }
             if fx.open_settings {
                 win.show();

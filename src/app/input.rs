@@ -452,16 +452,57 @@ impl App {
                         SettingsAction::SetStartupEnabled(enabled) => {
                             let _ = set_startup_enabled(enabled);
                             if let Some(win) = &mut self.settings {
-                                win.apply(&widgets::settings(&self.sm.state().config));
+                                win.apply(&widgets::settings_with_update(
+                                    &self.sm.state().config,
+                                    &self.updater.status(),
+                                ));
                             }
                         }
-                        SettingsAction::CheckUpdate => {}
+                        SettingsAction::CheckUpdate => {
+                            match self.updater.status() {
+                                UpdateStatus::Available(_) => self.updater.install_available(),
+                                UpdateStatus::ReadOnlyDir { html_url, .. } => {
+                                    let url_w = windows::core::HSTRING::from(html_url);
+                                    unsafe {
+                                        let _ = windows::Win32::UI::Shell::ShellExecuteW(
+                                            Some(self.hwnd),
+                                            w!("open"),
+                                            &url_w,
+                                            windows::core::PCWSTR::null(),
+                                            windows::core::PCWSTR::null(),
+                                            SW_SHOWNORMAL,
+                                        );
+                                    }
+                                }
+                                _ => self.updater.check_now(),
+                            }
+                            if let Some(win) = &mut self.settings {
+                                win.apply(&widgets::settings_with_update(
+                                    &self.sm.state().config,
+                                    &self.updater.status(),
+                                ));
+                            }
+                        }
                         other => {
                             if let Some(e) = widgets::setting_event(other, &self.sm.state().config)
                             {
                                 self.dispatch(e);
                             }
                         }
+                    }
+                }
+            }
+            UPDATE => {
+                let status = self.updater.status();
+                if let Some(win) = &mut self.settings {
+                    win.apply(&widgets::settings_with_update(
+                        &self.sm.state().config,
+                        &status,
+                    ));
+                }
+                if matches!(status, UpdateStatus::ReadyToRestart { .. }) {
+                    unsafe {
+                        PostQuitMessage(0);
                     }
                 }
             }

@@ -6,6 +6,7 @@ pub mod lyrics_bridge;
 pub mod settings_store;
 pub mod single_instance;
 pub mod tray;
+pub mod updater;
 pub mod win_util;
 
 pub mod display;

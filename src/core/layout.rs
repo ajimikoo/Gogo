@@ -719,10 +719,10 @@ fn geometry_with_status(
     if hud == Some(IncomingCall) && state == VisualState::Hud {
         g.incoming_call = true;
         g.done_actions = std::array::from_fn(|i| RectDip {
-            x: lx + body_w - (102. - i as f32 * 46.) * f,
-            y: ly + 14. * f,
-            width: 38. * f,
-            height: 38. * f,
+            x: lx + body_w - (104. - i as f32 * 46.) * f,
+            y: ly + 15. * f,
+            width: 36. * f,
+            height: 36. * f,
         });
     }
     if (g.low_battery || done) && state == VisualState::Hud {
@@ -840,7 +840,7 @@ fn geometry_with_status(
         // Music content and optional lyrics
         let music_top = ly + if wide { 44.5 } else { 42.5 } * f;
         g.cover_size = COVER_EXPANDED_DIP * f;
-        g.cover_radius = 12.0 * f;
+        g.cover_radius = 18.0 * f;
         g.cover_y = music_top;
 
         let _ = has_multi_sessions;
@@ -890,16 +890,16 @@ fn geometry_with_status(
 
         if lyrics_open {
             let x = if wide {
-                right_edge + 40. * f
+                right_edge + 30. * f
             } else {
                 lx + pad_h
             };
             g.lyric_rect = RectDip {
                 x,
-                y: ly + if wide { 48. } else { 190. } * f,
+                y: ly + if wide { 48.8 } else { 190. } * f,
                 width: lx + body_w - pad_h - x,
                 height: if wide {
-                    87.
+                    85.4
                 } else if missing_lyrics {
                     34.
                 } else {

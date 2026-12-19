@@ -1255,12 +1255,12 @@ fn lyrics_toggle_online_flags_and_updates() {
         100,
     );
     assert!(!sm.state().config.lyrics_enabled);
-    assert!(!sm.state().config.lyrics_online_enabled);
+    assert!(sm.state().config.lyrics_online_enabled);
 
     let fx = sm.handle_event(&AppEvent::ToggleLyricsClicked, 200);
     assert!(sm.state().config.lyrics_enabled);
     assert!(fx.request_lyrics_fetch);
-    assert!(!fx.lyrics_allow_online); // online defaults off
+    assert!(fx.lyrics_allow_online); // online defaults on
     assert_eq!(sm.state().lyrics.status, LyricsStatus::Loading);
 
     // Matching offline lyrics are accepted.
@@ -1276,6 +1276,8 @@ fn lyrics_toggle_online_flags_and_updates() {
     assert_eq!(sm.state().lyrics.lines.len(), 2);
 
     // Online lyrics are rejected while online flag is off, accepted when on.
+    let _ = sm.handle_event(&AppEvent::SetLyricsOnlineEnabled(false), 350);
+    assert!(!sm.state().config.lyrics_online_enabled);
     let online = LyricsState {
         status: LyricsStatus::Synced,
         track_key: sm.state().lyrics.track_key.clone(),
@@ -1327,7 +1329,7 @@ fn config_setters_and_reset_defaults_keep_language() {
     assert_eq!(sm.state().config.language, Language::En);
     assert!(!sm.state().config.hide_when_idle);
     assert!(!sm.state().config.lyrics_enabled);
-    assert!(!sm.state().config.lyrics_online_enabled);
+    assert!(sm.state().config.lyrics_online_enabled);
     assert!(!sm.state().config.reduced_motion);
     assert!(!sm.state().config.slow_motion);
     assert_eq!(sm.state().config.shape, AppConfig::default().shape);

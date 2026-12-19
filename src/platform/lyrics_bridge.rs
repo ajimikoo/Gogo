@@ -22,12 +22,12 @@ use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 use crate::core::lyrics::{make_track_key, parse_lrc_text, simulated_lyrics_for};
 use crate::core::model::{LyricLine, LyricsState, LyricsStatus, MediaTrack};
 
-const USER_AGENT: &str = "GogoIsland/0.2 (https://github.com/ajimikoo/GogoIsland)";
+const USER_AGENT: &str = "GogoIsland/0.3 (https://github.com/ajimikoo/GogoIsland)";
 const LRCLIB_HOST: &str = "lrclib.net";
 const MAX_BODY_BYTES: usize = 512 * 1024;
 const MAX_LRC_BYTES: u64 = 512 * 1024;
 const MAX_CACHE_ENTRIES: usize = 8;
-const HTTP_TIMEOUT_MS: i32 = 4000;
+const HTTP_TIMEOUT_MS: i32 = 8000;
 
 const FOLDERID_MUSIC: GUID = GUID::from_u128(0x4bd8d571_6d19_48d3_be97_422220080e43);
 
@@ -437,47 +437,59 @@ fn handle_request(shared: &Arc<Shared>, req: &Request) {
             return;
         }
 
-        let mut query = String::from("/api/get?track_name=");
-        query.push_str(&percent_encode(&req.title));
+        let clean_title = clean_title_for_search(&req.title);
+        let primary_artist = primary_artist_for_search(&req.artist);
+        let mut queries: Vec<String> = Vec::with_capacity(3);
+        let mut exact = String::from("/api/get?track_name=");
+        exact.push_str(&percent_encode(&req.title));
         if !req.artist.is_empty() {
-            query.push_str("&artist_name=");
-            query.push_str(&percent_encode(&req.artist));
+            exact.push_str("&artist_name=");
+            exact.push_str(&percent_encode(&req.artist));
         }
         if req.duration_sec > 0 {
-            query.push_str("&duration=");
-            query.push_str(&req.duration_sec.to_string());
+            exact.push_str("&duration=");
+            exact.push_str(&req.duration_sec.to_string());
         }
+        queries.push(exact);
 
-        let r1 = http_get(shared, &query, &req.cancel);
-        if is_cancelled(shared, req) || r1.cancelled {
-            return;
+        let mut structured = String::from("/api/search?track_name=");
+        structured.push_str(&percent_encode(&clean_title));
+        if !primary_artist.is_empty() {
+            structured.push_str("&artist_name=");
+            structured.push_str(&percent_encode(&primary_artist));
         }
+        queries.push(structured);
+
+        let search_term = if primary_artist.is_empty() {
+            clean_title.clone()
+        } else {
+            format!("{primary_artist} {clean_title}")
+        };
+        queries.push(format!("/api/search?q={}", percent_encode(&search_term)));
 
         let mut parsed = false;
-        let mut had_network_error = r1.network_error;
-        if r1.ok {
-            parsed = parse_lrclib_json(&String::from_utf8_lossy(&r1.body), &mut res);
-        }
-
-        if !parsed
-            && !r1.network_error
-            && !is_cancelled(shared, req)
-            && req.allow_online
-            && online_allowed(shared)
-        {
-            let search_term = if req.artist.is_empty() {
-                req.title.clone()
-            } else {
-                format!("{} {}", req.artist, req.title)
-            };
-            let sq = format!("/api/search?q={}", percent_encode(&search_term));
-            let r2 = http_get(shared, &sq, &req.cancel);
-            if is_cancelled(shared, req) || r2.cancelled {
+        let mut had_network_error = false;
+        for query in &queries {
+            if is_cancelled(shared, req) || !req.allow_online || !online_allowed(shared) {
                 return;
             }
-            had_network_error = r2.network_error;
-            if r2.ok {
-                parsed = parse_lrclib_json(&String::from_utf8_lossy(&r2.body), &mut res);
+            let resp = http_get(shared, query, &req.cancel);
+            if is_cancelled(shared, req) || resp.cancelled {
+                return;
+            }
+            if resp.network_error {
+                had_network_error = true;
+                break;
+            }
+            if resp.ok
+                && parse_lrclib_json(
+                    &String::from_utf8_lossy(&resp.body),
+                    &mut res,
+                    req.duration_sec,
+                )
+            {
+                parsed = true;
+                break;
             }
         }
 
@@ -685,15 +697,99 @@ fn default_music_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join("Music"))
 }
 
-fn parse_lrclib_json(body: &str, res: &mut LyricsState) -> bool {
+fn clean_title_for_search(title: &str) -> String {
+    let mut s = title.trim().to_string();
+    for sep in [" - ", " — ", " – "] {
+        if let Some(idx) = s.find(sep) {
+            let tail = s[idx + sep.len()..].to_ascii_lowercase();
+            if tail.contains("remaster")
+                || tail.contains("feat")
+                || tail.contains("ft.")
+                || tail.contains("with ")
+                || tail.contains("from ")
+                || tail.contains("radio edit")
+                || tail.contains("version")
+                || tail.contains("live")
+                || tail.contains("acoustic")
+                || tail.contains("deluxe")
+                || tail.contains("bonus")
+                || tail.contains("official")
+                || tail.contains("lyric")
+            {
+                s.truncate(idx);
+            }
+        }
+    }
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        while let Some(start) = s.find(open) {
+            let Some(rel_end) = s[start + 1..].find(close) else {
+                break;
+            };
+            let end = start + 1 + rel_end;
+            let inside = s[start + 1..end].to_ascii_lowercase();
+            if inside.contains("feat")
+                || inside.contains("ft.")
+                || inside.contains("with ")
+                || inside.contains("remaster")
+                || inside.contains("official")
+                || inside.contains("lyric")
+                || inside.contains("audio")
+                || inside.contains("video")
+                || inside.contains("explicit")
+                || inside.contains("from ")
+            {
+                s.replace_range(start..=end, " ");
+            } else {
+                break;
+            }
+        }
+    }
+    let cleaned = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        title.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn primary_artist_for_search(artist: &str) -> String {
+    let trimmed = artist.trim();
+    let mut cut = trimmed.len();
+    for sep in [" — ", " – ", " - ", " • ", ", ", " & ", " feat.", " ft."] {
+        if let Some(idx) = trimmed.to_ascii_lowercase().find(sep) {
+            if idx > 0 && idx < cut {
+                cut = idx;
+            }
+        }
+    }
+    trimmed[..cut].trim().to_string()
+}
+
+fn parse_lrclib_json(body: &str, res: &mut LyricsState, duration_sec: u32) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return false;
     };
-    let candidates: Vec<&serde_json::Map<String, serde_json::Value>> = match &value {
+    let mut candidates: Vec<&serde_json::Map<String, serde_json::Value>> = match &value {
         serde_json::Value::Object(map) => vec![map],
         serde_json::Value::Array(items) => items.iter().filter_map(|v| v.as_object()).collect(),
         _ => Vec::new(),
     };
+    if duration_sec > 0 && candidates.len() > 1 {
+        let target = duration_sec as f64;
+        candidates.sort_by(|a, b| {
+            let da = a
+                .get("duration")
+                .and_then(|v| v.as_f64())
+                .map(|d| (d - target).abs())
+                .unwrap_or(f64::MAX);
+            let db = b
+                .get("duration")
+                .and_then(|v| v.as_f64())
+                .map(|d| (d - target).abs())
+                .unwrap_or(f64::MAX);
+            da.total_cmp(&db)
+        });
+    }
     for map in &candidates {
         if let Some(synced) = map.get("syncedLyrics").and_then(|v| v.as_str()) {
             if !synced.is_empty() {
@@ -936,7 +1032,7 @@ mod tests {
     fn parse_lrclib_json_synced_plain_and_array() {
         let mut state = LyricsState::default();
         let body = r#"{"syncedLyrics":"[00:01.00]Hello\n[00:02.50]World","plainLyrics":"nope"}"#;
-        assert!(parse_lrclib_json(body, &mut state));
+        assert!(parse_lrclib_json(body, &mut state, 200));
         assert_eq!(state.status, LyricsStatus::Synced);
         assert_eq!(state.lines.len(), 2);
         assert_eq!(state.lines[0].time_ms, 1000);
@@ -944,21 +1040,42 @@ mod tests {
 
         let mut plain = LyricsState::default();
         let body = r#"{"syncedLyrics":null,"plainLyrics":"First line\nSecond line"}"#;
-        assert!(parse_lrclib_json(body, &mut plain));
+        assert!(parse_lrclib_json(body, &mut plain, 200));
         assert_eq!(plain.status, LyricsStatus::Unsynced);
         assert_eq!(plain.lines.len(), 1);
         assert_eq!(plain.lines[0].time_ms, 0);
         assert_eq!(plain.lines[0].text, "First line");
 
         let mut array = LyricsState::default();
-        let body = r#"[{"syncedLyrics":""},{"syncedLyrics":"[00:03.00]Array line"}]"#;
-        assert!(parse_lrclib_json(body, &mut array));
+        let body = r#"[{"duration":120,"syncedLyrics":"[00:01.00]Wrong"},{"duration":201,"syncedLyrics":"[00:03.00]Closest"}]
+"#;
+        assert!(parse_lrclib_json(body, &mut array, 200));
         assert_eq!(array.status, LyricsStatus::Synced);
-        assert_eq!(array.lines[0].text, "Array line");
+        assert_eq!(array.lines[0].text, "Closest");
 
         let mut invalid = LyricsState::default();
-        assert!(!parse_lrclib_json("not json", &mut invalid));
-        assert!(!parse_lrclib_json(r#"{"syncedLyrics":null}"#, &mut invalid));
+        assert!(!parse_lrclib_json("not json", &mut invalid, 200));
+        assert!(!parse_lrclib_json(
+            r#"{"syncedLyrics":null}"#,
+            &mut invalid,
+            200
+        ));
+    }
+
+    #[test]
+    fn spotify_metadata_normalization_strips_suffixes_and_secondary_artists() {
+        assert_eq!(
+            clean_title_for_search("Bohemian Rhapsody - Remastered 2011"),
+            "Bohemian Rhapsody"
+        );
+        assert_eq!(
+            clean_title_for_search("Die With A Smile (feat. Bruno Mars) [Explicit]"),
+            "Die With A Smile"
+        );
+        assert_eq!(
+            primary_artist_for_search("Lady Gaga, Bruno Mars — Single"),
+            "Lady Gaga"
+        );
     }
 
     #[test]

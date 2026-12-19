@@ -30,14 +30,14 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, GetWindowLongPtrW,
-    LoadCursorW, LoadImageW, MessageBoxW, RegisterClassExW, SendMessageW, SetForegroundWindow,
+    LoadCursorW, LoadImageW, RegisterClassExW, SendMessageW, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowTextW, ShowWindow, SystemParametersInfoW, BM_GETCHECK, BM_SETCHECK,
     BN_CLICKED, BS_AUTOCHECKBOX, BS_OWNERDRAW, BS_PUSHBUTTON, DI_NORMAL, GWLP_USERDATA, HICON,
-    HMENU, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, MB_ICONINFORMATION, MB_OK, SPI_GETWORKAREA,
-    SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_KEYDOWN,
-    WM_NCCREATE, WM_PAINT, WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    HMENU, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, SPI_GETWORKAREA, SW_HIDE, SW_SHOW,
+    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_KEYDOWN, WM_NCCREATE, WM_PAINT,
+    WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 const SETTINGS_CLASS: PCWSTR = w!("GogoIslandSettings");
@@ -328,6 +328,9 @@ pub struct SettingsState {
     pub auto_hide_fullscreen: bool,
     pub fullscreen_style: FullscreenStyle,
     pub startup_enabled: bool,
+    pub update_status_text: String,
+    pub update_button_text: String,
+    pub update_button_enabled: bool,
     pub labels: SettingsLabels,
 }
 
@@ -343,13 +346,16 @@ impl Default for SettingsState {
             reduced_motion: false,
             hotkey_enabled: true,
             lyrics_enabled: false,
-            lyrics_online_enabled: false,
+            lyrics_online_enabled: true,
             monitor_device: String::new(),
             monitors: Vec::new(),
             hover_open_delay_ms: 170,
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
             startup_enabled: false,
+            update_status_text: String::new(),
+            update_button_text: String::new(),
+            update_button_enabled: true,
             labels: SettingsLabels::from_language(0),
         }
     }
@@ -476,6 +482,7 @@ struct WindowHost {
     lbl_about_version: HWND,
     lbl_about_desc: HWND,
     btn_check_update: HWND,
+    lbl_update_status: HWND,
 
     // Footer
     btn_reset: HWND,
@@ -544,6 +551,7 @@ impl WindowHost {
                 self.lbl_about_version,
                 self.lbl_about_desc,
                 self.btn_check_update,
+                self.lbl_update_status,
             ],
         }
     }
@@ -636,7 +644,16 @@ impl WindowHost {
         set_text(self.lbl_about_title, "GogoIsland");
         set_text(self.lbl_about_version, &format!("v{APP_VERSION}"));
         set_text(self.lbl_about_desc, &l.about_desc);
-        set_text(self.btn_check_update, &l.about_check_update);
+        let btn_label = if state.update_button_text.is_empty() {
+            l.about_check_update.as_str()
+        } else {
+            state.update_button_text.as_str()
+        };
+        set_text(self.btn_check_update, btn_label);
+        unsafe {
+            let _ = EnableWindow(self.btn_check_update, state.update_button_enabled);
+        }
+        set_text(self.lbl_update_status, &state.update_status_text);
 
         // Footer
         set_text(self.btn_reset, &l.reset_button);
@@ -805,6 +822,7 @@ impl SettingsHost {
             lbl_about_version: HWND::default(),
             lbl_about_desc: HWND::default(),
             btn_check_update: HWND::default(),
+            lbl_update_status: HWND::default(),
             btn_reset: HWND::default(),
             btn_close: HWND::default(),
         });
@@ -1167,11 +1185,13 @@ impl SettingsHost {
                 "Cek Update",
                 cx,
                 196.0,
-                160.0,
+                210.0,
                 34.0,
                 dpi_scale,
                 h.font_body,
             );
+            h.lbl_update_status =
+                create_static(hwnd, hinst, cx, 240.0, cw, 72.0, dpi_scale, h.font_small);
 
             // Footer buttons
             h.btn_reset = create_button(
@@ -2134,19 +2154,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     ID_CHK_HOTKEY => host.emit(SettingsAction::SetHotkeyEnabled(is_checked(
                         host.chk_hotkey,
                     ))),
-                    ID_BTN_CHECK_UPDATE => {
-                        let (title, body) = {
-                            let st = host.state.borrow();
-                            (
-                                st.labels.about_update_title.clone(),
-                                st.labels.about_update_body.clone(),
-                            )
-                        };
-                        let t = HSTRING::from(title);
-                        let b = HSTRING::from(body);
-                        let _ = MessageBoxW(Some(hwnd), &b, &t, MB_OK | MB_ICONINFORMATION);
-                        host.emit(SettingsAction::CheckUpdate);
-                    }
+                    ID_BTN_CHECK_UPDATE => host.emit(SettingsAction::CheckUpdate),
                     ID_BTN_RESET => host.emit(SettingsAction::ResetDefaults),
                     ID_BTN_CLOSE => host.emit(SettingsAction::Close),
                     _ => {}
