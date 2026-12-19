@@ -431,6 +431,7 @@ impl App {
                             sys.device.refresh_power_and_brightness();
                         }
                         self.system_update();
+                        self.maybe_auto_check_updates();
                     }
                     _ => {
                         if let Some(sys) = &self.services {
@@ -497,6 +498,17 @@ impl App {
             }
             UPDATE => {
                 let status = self.updater.status();
+                if matches!(
+                    status,
+                    UpdateStatus::UpToDate { .. }
+                        | UpdateStatus::Available(_)
+                        | UpdateStatus::ReadOnlyDir { .. }
+                ) {
+                    let now_sec = unix_now_sec();
+                    if now_sec.saturating_sub(self.sm.state().config.last_update_check_sec) >= 60 {
+                        self.dispatch(RecordUpdateCheck(now_sec));
+                    }
+                }
                 self.sync_tray();
                 if let Some(win) = &mut self.settings {
                     win.apply(&widgets::settings_with_update(

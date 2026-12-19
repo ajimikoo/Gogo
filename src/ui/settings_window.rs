@@ -1953,9 +1953,9 @@ unsafe fn paint_active_tab_chrome(hdc: HDC, host: &WindowHost) {
                 48.0,
                 &l.about_auto_check_update,
                 Some(if en {
-                    "Once daily on launch"
+                    "Automatic while active · up to once daily"
                 } else {
-                    "Sekali sehari saat aplikasi dibuka"
+                    "Otomatis saat aktif · maks. 1× sehari"
                 }),
             );
         }

@@ -106,6 +106,7 @@ struct App {
     widgets: WidgetRuntime,
     services: Option<ServiceBundle>,
     updater: UpdateBridge,
+    last_update_attempt_sec: u64,
     settings: Option<SettingsHost>,
     overlay: crate::render::Backend,
     previous: HWND,
@@ -335,6 +336,7 @@ pub fn run() -> Result<(), String> {
         widgets: WidgetRuntime::production(),
         services,
         updater: UpdateBridge::new(|| post(UPDATE)),
+        last_update_attempt_sec: 0,
         overlay,
         previous: HWND::default(),
         settings: None,
@@ -393,13 +395,7 @@ pub fn run() -> Result<(), String> {
         return r;
     } else {
         if !headless {
-            let now_sec = unix_now_sec();
-            let cfg = &app.sm.state().config;
-            if should_auto_check_updates(cfg.auto_check_updates, cfg.last_update_check_sec, now_sec)
-            {
-                app.updater.check_now();
-                app.dispatch(RecordUpdateCheck(now_sec));
-            }
+            app.maybe_auto_check_updates();
         }
         APP.with(|a| a.replace(Some(app)));
         unsafe { pump(hwnd) }
@@ -746,7 +742,34 @@ impl App {
             update_available_version,
         });
     }
+    pub(crate) fn maybe_auto_check_updates(&mut self) {
+        if self.services.is_none() {
+            return;
+        }
+        if matches!(
+            self.updater.status(),
+            UpdateStatus::Checking
+                | UpdateStatus::Available(_)
+                | UpdateStatus::Downloading { .. }
+                | UpdateStatus::ReadyToRestart { .. }
+                | UpdateStatus::ReadOnlyDir { .. }
+        ) {
+            return;
+        }
+        let now_sec = unix_now_sec();
+        let cfg = &self.sm.state().config;
+        if should_auto_check_updates(
+            cfg.auto_check_updates,
+            cfg.last_update_check_sec,
+            self.last_update_attempt_sec,
+            now_sec,
+        ) {
+            self.last_update_attempt_sec = now_sec;
+            self.updater.check_now();
+        }
+    }
     fn open_settings_tab(&mut self, tab: SettingsTab) {
+        self.maybe_auto_check_updates();
         if self.settings.is_none() {
             self.settings = SettingsHost::new(|a| {
                 ACTIONS.with(|q| q.borrow_mut().push(a));
@@ -899,6 +922,12 @@ impl App {
             self.ui_content_dirty = true;
             self.draw();
         }
+        if fx.open_settings
+            || (prev != VisualState::Expanded
+                && self.sm.state().visual_state == VisualState::Expanded)
+        {
+            self.maybe_auto_check_updates();
+        }
         unsafe {
             if fx.take_focus {
                 let fg = GetForegroundWindow();
@@ -934,6 +963,7 @@ impl App {
 }
 
 const UPDATE_CHECK_INTERVAL_SEC: u64 = 86_400;
+const UPDATE_RETRY_BACKOFF_SEC: u64 = 3_600;
 
 pub(crate) fn unix_now_sec() -> u64 {
     std::time::SystemTime::now()
@@ -942,8 +972,15 @@ pub(crate) fn unix_now_sec() -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn should_auto_check_updates(enabled: bool, last_check_sec: u64, now_sec: u64) -> bool {
-    enabled && now_sec.saturating_sub(last_check_sec) >= UPDATE_CHECK_INTERVAL_SEC
+pub(crate) fn should_auto_check_updates(
+    enabled: bool,
+    last_success_sec: u64,
+    last_attempt_sec: u64,
+    now_sec: u64,
+) -> bool {
+    enabled
+        && now_sec.saturating_sub(last_success_sec) >= UPDATE_CHECK_INTERVAL_SEC
+        && now_sec.saturating_sub(last_attempt_sec) >= UPDATE_RETRY_BACKOFF_SEC
 }
 
 #[cfg(test)]
@@ -952,18 +989,30 @@ mod update_schedule_tests {
 
     #[test]
     fn disabled_never_checks() {
-        assert!(!should_auto_check_updates(false, 0, 1_700_000_000));
+        assert!(!should_auto_check_updates(false, 0, 0, 1_700_000_000));
     }
 
     #[test]
     fn first_run_checks_once() {
-        assert!(should_auto_check_updates(true, 0, 1_700_000_000));
+        assert!(should_auto_check_updates(true, 0, 0, 1_700_000_000));
     }
 
     #[test]
     fn skips_within_24_hours_and_checks_after() {
         let last = 1_700_000_000;
-        assert!(!should_auto_check_updates(true, last, last + 86_399));
-        assert!(should_auto_check_updates(true, last, last + 86_400));
+        assert!(!should_auto_check_updates(true, last, last, last + 86_399));
+        assert!(should_auto_check_updates(true, last, last, last + 86_400));
+    }
+
+    #[test]
+    fn failed_attempt_retries_after_one_hour_backoff() {
+        let attempt = 1_700_000_000;
+        assert!(!should_auto_check_updates(
+            true,
+            0,
+            attempt,
+            attempt + 3_599
+        ));
+        assert!(should_auto_check_updates(true, 0, attempt, attempt + 3_600));
     }
 }
