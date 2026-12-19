@@ -66,7 +66,15 @@ pub fn snapshot_with_target(
         hover: s.hover_inside,
         active_mode_accent: (10, 132, 255),
         grid_items,
-        music_volume_open: s.music_volume_open,
+        music_volume_open: s.inline_volume(),
+        hud_detail: crate::shell::geometry::hud_detail(s),
+        caller: s.incoming.clone().or_else(|| s.caller.clone()),
+        waiting: (usize::from(s.low_pending)
+            + usize::from(s.timer.finished)
+            + usize::from(s.incoming.is_some()))
+        .saturating_sub(usize::from(
+            s.hud.as_ref().is_some_and(|h| h.expires_ms == u64::MAX),
+        )),
         visible: live.visible,
         visual_state: if live.visible {
             (s.visual_state as i32).max(1)
@@ -86,7 +94,7 @@ pub fn snapshot_with_target(
         top_gap: live.metrics.top_gap,
         clock_text: current_clock().2,
         show_mascot: c.show_mascot,
-        show_battery: c.show_battery,
+        show_battery: s.power_visible(),
         labels: UiLabels::from_ui_strings(strings),
         device: d.clone(),
         connected: s.connected.clone(),
@@ -120,14 +128,20 @@ pub fn snapshot_with_target(
     ui.timer_progress = (s.timer.remaining_at(now).min(duration) * 100 / duration) as u8;
     if s.visual_state == VisualState::Expanded {
         let lt = unsafe { GetLocalTime() };
-        let days = if c.language == Language::Id {
-            ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+        let months = if c.language == Language::Id {
+            [
+                "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+            ]
         } else {
-            ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+            [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ]
         };
         ui.clock_text = format!(
-            "{} {} · {}",
-            days[lt.wDayOfWeek as usize], lt.wDay, ui.clock_text
+            "{} {}  {}",
+            lt.wDay,
+            months[lt.wMonth as usize - 1],
+            ui.clock_text
         );
     }
     ui
@@ -239,6 +253,7 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
                 SurfaceSkin::AppleOled,
                 SurfaceSkin::FrostedGlass,
                 SurfaceSkin::WarmPaper,
+                SurfaceSkin::FrostLight,
             ]
             .get(v as usize)?,
         ),

@@ -20,7 +20,7 @@ pub fn save_overlay_png(host: &Backend, geom: &OverlayGeometry, path: &Path) -> 
     let top_pad_dip = if geom.shape == crate::core::model::OverlayShape::Notch {
         0.0
     } else {
-        10.0
+        crate::core::layout::CAPSULE_TOP_GAP_DIP
     };
     let x0 = ((geom.local_body.x - shoulder - pad_dip) * sf)
         .floor()

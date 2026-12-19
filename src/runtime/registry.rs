@@ -64,7 +64,7 @@ impl<const N: usize> WidgetRegistry<N> {
     }
 }
 
-pub const PRODUCTION_WIDGETS: WidgetRegistry<3> = WidgetRegistry::new([
+pub const PRODUCTION_WIDGETS: WidgetRegistry<2> = WidgetRegistry::new([
     WidgetDescriptor::new(
         "music",
         PanelMode::Music,
@@ -81,21 +81,20 @@ pub const PRODUCTION_WIDGETS: WidgetRegistry<3> = WidgetRegistry::new([
         true,
         true,
     ),
-    WidgetDescriptor::new(
-        "device",
-        PanelMode::Device,
-        "Device",
-        &[RequiredService::Device],
-        true,
-        true,
-    ),
 ]);
-
+pub const DEVICE_SOURCE: WidgetDescriptor = WidgetDescriptor::new(
+    "device",
+    PanelMode::Device,
+    "Device",
+    &[RequiredService::Device],
+    true,
+    false,
+);
 #[cfg(test)]
 const TEST_WIDGETS: WidgetRegistry<4> = WidgetRegistry::new([
     PRODUCTION_WIDGETS.entries[0],
     PRODUCTION_WIDGETS.entries[1],
-    PRODUCTION_WIDGETS.entries[2],
+    DEVICE_SOURCE,
     WidgetDescriptor::new("test.dummy", PanelMode::Weather, "Dummy", &[], true, true),
 ]);
 
@@ -105,7 +104,7 @@ mod tests {
 
     #[test]
     fn test_only_widget_registers_without_changing_production_widgets() {
-        assert_eq!(PRODUCTION_WIDGETS.entries().len(), 3);
+        assert_eq!(PRODUCTION_WIDGETS.entries().len(), 2);
         assert!(!PRODUCTION_WIDGETS.contains_mode(PanelMode::Weather));
         assert!(TEST_WIDGETS.contains_mode(PanelMode::Weather));
         assert_eq!(
@@ -117,7 +116,7 @@ mod tests {
         );
         assert_eq!(
             PRODUCTION_WIDGETS.modes().collect::<Vec<_>>(),
-            [PanelMode::Music, PanelMode::Focus, PanelMode::Device]
+            [PanelMode::Music, PanelMode::Focus]
         );
     }
 }

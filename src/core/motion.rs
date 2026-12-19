@@ -203,7 +203,7 @@ impl SpringScalar {
         }
         let (cur_p, cur_v) = self.eval_at(now_ms);
         self.pos0 = cur_p;
-        self.vel0 = if tuning == CRITICAL { 0. } else { cur_v };
+        self.vel0 = cur_v;
         self.target = new_target;
         self.damping_ratio = tuning.damping_ratio;
         self.period_ms = eff_period;
@@ -218,7 +218,7 @@ impl SpringScalar {
     }
 
     pub fn is_settled(&self, now_ms: u64) -> bool {
-        self.is_settled_with(now_ms, 0.25, 2.0)
+        self.is_settled_with(now_ms, 0.05, 1.0)
     }
 
     pub fn is_settled_with(&self, now_ms: u64, eps_pos: f32, eps_vel: f32) -> bool {
@@ -237,7 +237,7 @@ pub struct ShellStart {
 
 #[derive(Clone, Debug)]
 pub struct ShellMotionModel {
-    primed: bool,
+    next_rate: Option<f64>,
     visible_target: bool,
     width: SpringScalar,
     height: SpringScalar,
@@ -249,7 +249,7 @@ pub struct ShellMotionModel {
 impl Default for ShellMotionModel {
     fn default() -> Self {
         Self {
-            primed: false,
+            next_rate: None,
             visible_target: true,
             width: SpringScalar::default(),
             height: SpringScalar::default(),
@@ -260,7 +260,25 @@ impl Default for ShellMotionModel {
     }
 }
 
+pub fn notice_rate(kind: super::model::HudKind) -> f64 {
+    use super::model::HudKind::*;
+    match kind {
+        Volume | Mute => 42.,
+        IncomingCall => 23.,
+        BatteryWarning => 26.,
+        CapsLock => 39.,
+        MicMute => 37.,
+        Charging => 29.,
+        LowBattery => 26.,
+        PomodoroDone => 18.5,
+        _ => 30.,
+    }
+}
 impl ShellMotionModel {
+    pub fn set_next_rate(&mut self, rate: f64) {
+        self.next_rate = Some(rate);
+    }
+
     /// Snap every spring immediately (initial placement, scale/monitor change).
     pub fn snap_to(
         &mut self,
@@ -269,7 +287,7 @@ impl ShellMotionModel {
         visible: bool,
         now_ms: u64,
     ) {
-        self.primed = false;
+        self.next_rate = None;
         self.visible_target = visible;
         let shoulder = if shape == OverlayShape::Notch {
             m.shoulder
@@ -309,71 +327,43 @@ impl ShellMotionModel {
         } else {
             0.0
         };
-        let w_t = if expanding {
-            SELAT05_MOTION.open_width
-        } else if collapsing {
-            SELAT05_MOTION.close_width
-        } else {
-            SELAT05_MOTION.tab_resize
-        };
-        let h_t = if expanding {
-            SELAT05_MOTION.open_height
-        } else if collapsing {
-            SELAT05_MOTION.close_height
-        } else {
-            SELAT05_MOTION.tab_resize
-        };
-        let r_t = w_t;
-
-        let launch = expanding && self.is_settled(now_ms) && m.width > self.width.target;
-        self.primed = launch && !slow_motion && self.width.target > 0.0;
-        self.width
-            .set_target(now_ms, m.width, w_t, slow_motion, false);
-        self.height
-            .set_target(now_ms, m.height, h_t, slow_motion, false);
-        // Give a resting shell an initial velocity proportional to travel. During
-        // a reversal set_target already carries the actual derivative forward.
-        if launch {
-            let rate = if slow_motion { 1.0 } else { 4.0 };
-            self.width.vel0 = rate * (m.width - self.width.pos0);
-            self.height.vel0 = rate * 0.5 * (m.height - self.height.pos0);
-            // Composition otherwise spends the first submitted frame at the
-            // identical resting pose. Start partway through the first interval
-            // (3 ms, below half a 144 Hz frame), never on reversals.
-            if self.primed {
-                let (wp, wv) = self.width.eval_at(now_ms.saturating_add(3));
-                self.width.pos0 = wp;
-                self.width.vel0 = wv;
-                let (hp, hv) = self.height.eval_at(now_ms.saturating_add(3));
-                self.height.pos0 = hp;
-                self.height.vel0 = hv;
+        let rate = self.next_rate.take().unwrap_or({
+            if expanding {
+                21.
+            } else if collapsing {
+                28.
+            } else if self.width.target - m.width > 120. {
+                23.
+            } else {
+                29.
+            }
+        }) / if slow_motion { 4. } else { 1. };
+        let height_rate = rate
+            * if m.height > self.height.position(now_ms) {
+                0.94
+            } else {
+                1.05
+            };
+        for (axis, value, omega) in [
+            (&mut self.width, m.width, rate),
+            (&mut self.height, m.height, height_rate),
+            (&mut self.radius, m.corner_radius, rate),
+            (&mut self.shoulder, target_sh, rate),
+            (&mut self.top_gap, m.top_gap, rate),
+        ] {
+            if (axis.target - value).abs() >= 0.01 {
+                axis.set_target(now_ms, value, CRITICAL, false, false);
+                axis.natural_frequency = omega;
             }
         }
-        self.radius
-            .set_target(now_ms, m.corner_radius, r_t, slow_motion, false);
-        self.shoulder.set_target(
-            now_ms,
-            target_sh,
-            SELAT05_MOTION.auxiliary,
-            slow_motion,
-            false,
-        );
-        self.top_gap.set_target(
-            now_ms,
-            m.top_gap,
-            SELAT05_MOTION.auxiliary,
-            slow_motion,
-            false,
-        );
     }
-
     /// Initial velocity/primed position metadata used by composition.
     pub fn initial_motion(&self) -> ShellStart {
         ShellStart {
             width: self.width.vel0,
             height: self.height.vel0,
-            initial_width: if self.primed { self.width.pos0 } else { 0.0 },
-            initial_height: if self.primed { self.height.pos0 } else { 0.0 },
+            initial_width: self.width.pos0,
+            initial_height: self.height.pos0,
         }
     }
 

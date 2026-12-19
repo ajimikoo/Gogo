@@ -1,8 +1,8 @@
 //! Device & HUD widget domain module (R01-A / R01-B).
 
-use crate::core::model::{AppEvent, AppState, PanelMode, PanelTab, VisualState};
+use crate::core::model::{AppEvent, AppState, PanelTab, VisualState};
 use crate::runtime::lifecycle::{resolve_lifecycle, LifecycleInput, WidgetLifecycle};
-use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
+use crate::runtime::registry::{WidgetDescriptor, DEVICE_SOURCE};
 use crate::widgets::{
     is_widget_panel_visible, CompactPresentation, IslandWidget, ScheduleContext, WidgetId,
     WidgetLayoutSpec,
@@ -23,9 +23,7 @@ impl IslandWidget for DeviceWidget {
     }
 
     fn metadata(&self) -> WidgetDescriptor {
-        *PRODUCTION_WIDGETS
-            .find_mode(PanelMode::Device)
-            .expect("device widget registered")
+        DEVICE_SOURCE
     }
 
     fn lifecycle(&self, state: &AppState) -> WidgetLifecycle {

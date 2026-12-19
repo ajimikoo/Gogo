@@ -74,10 +74,7 @@ impl PanelMode {
     ];
 
     pub fn implemented(self) -> bool {
-        matches!(
-            self,
-            PanelMode::Music | PanelMode::Device | PanelMode::Focus
-        )
+        matches!(self, PanelMode::Music | PanelMode::Focus)
     }
 
     pub fn accent(self) -> Rgb {
@@ -299,6 +296,11 @@ pub enum HudKind {
     BluetoothConnected,
     MicMute,
     CapsLock,
+    BatteryWarning,
+    PowerSaver,
+    IncomingCall,
+    ConnectedCall,
+    CallEnded,
     LowBattery,
 }
 
@@ -353,6 +355,7 @@ pub enum SurfaceSkin {
     AppleOled,
     FrostedGlass,
     WarmPaper,
+    FrostLight,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,6 +558,7 @@ pub struct AppState {
     pub visual_state: VisualState,
     pub active_tab: PanelTab,
     pub active_mode: PanelMode,
+    pub presets_open: bool,
     pub mode_grid_open: bool,
     pub grid_keyboard_focus: bool,
     pub grid_focus_idx: i32,
@@ -566,6 +570,11 @@ pub struct AppState {
     pub playlist_index: usize,
     pub playlist: Vec<MediaTrack>,
     pub hud: Option<HudState>,
+    pub incoming: Option<String>,
+    pub caller: Option<String>,
+    pub call_source: Option<String>,
+    pub pending_level: Option<i32>,
+    pub charge_until: Option<u64>,
     pub low_pending: bool,
     pub flash_until: Option<u64>,
     pub connected: Option<Peripheral>,
@@ -594,11 +603,12 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            grid_modes: DEFAULT_WIDGET_ORDER.map(PanelMode::from_tab).to_vec(),
+            grid_modes: vec![PanelMode::Music, PanelMode::Focus],
             config: AppConfig::default(),
             visual_state: VisualState::Idle,
             active_tab: PanelTab::Music,
             active_mode: PanelMode::Music,
+            presets_open: false,
             mode_grid_open: false,
             grid_keyboard_focus: false,
             grid_focus_idx: 0,
@@ -609,6 +619,11 @@ impl Default for AppState {
             playlist_index: 0,
             playlist: simulated_playlist(),
             hud: None,
+            incoming: None,
+            caller: None,
+            call_source: None,
+            pending_level: None,
+            charge_until: None,
             low_pending: false,
             flash_until: None,
             connected: None,
@@ -743,6 +758,11 @@ pub enum AppEvent {
     SelectPomodoroMode(PomodoroMode),
     PomodoroDismiss,
     PomodoroContinue,
+    IncomingCall(String),
+    ResolveCall(bool),
+    EndCall,
+    PowerSaverConfirmed,
+    TogglePresets,
     TimerToggle,
     TimerReset,
     TimerSetMinutes(u32),
@@ -797,4 +817,67 @@ pub struct AppEffects {
     pub remote_session_id: String,
     /// Set once when the countdown timer transitions to finished.
     pub timer_finished: bool,
+}
+
+/// Device is retained only as a legacy serialized order entry.
+pub fn visible_order(order: [PanelTab; 3]) -> [PanelTab; 3] {
+    if order.iter().position(|t| *t == PanelTab::Time)
+        < order.iter().position(|t| *t == PanelTab::Music)
+    {
+        WIDGET_ORDERS[2]
+    } else {
+        DEFAULT_WIDGET_ORDER
+    }
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Signal {
+    Timer,
+    Power,
+    Idle,
+    Wave,
+    Pause,
+}
+impl Signal {
+    pub fn resolve(timer: bool, power: bool, media: bool, playing: bool) -> Self {
+        if timer {
+            Self::Timer
+        } else if power {
+            Self::Power
+        } else if !media {
+            Self::Idle
+        } else if playing {
+            Self::Wave
+        } else {
+            Self::Pause
+        }
+    }
+    pub fn lyrics(self, playing: bool) -> bool {
+        playing && matches!(self, Self::Wave | Self::Power)
+    }
+}
+impl AppState {
+    pub fn inline_volume(&self) -> bool {
+        self.music_volume_open
+            || (self.active_tab == PanelTab::Music
+                && self.media.is_some()
+                && !self.mode_grid_open
+                && self
+                    .hud
+                    .as_ref()
+                    .is_some_and(|h| matches!(h.kind, HudKind::Volume | HudKind::Mute)))
+    }
+    pub fn power_visible(&self) -> bool {
+        self.config.show_battery
+            && self.device.has_battery
+            && (self.charge_until.is_some()
+                || (!self.device.charging && (0..=15).contains(&self.device.battery_pct)))
+    }
+    pub fn signal(&self) -> Signal {
+        Signal::resolve(
+            self.timer.running,
+            self.power_visible(),
+            self.media.is_some(),
+            self.media.as_ref().is_some_and(|m| m.playing),
+        )
+    }
 }

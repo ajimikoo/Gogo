@@ -13,6 +13,10 @@ GogoIsland uses **retained compositor-driven animation** (`Windows.UI.Compositio
 5. **Deferred Collapse Region Settle**: On collapse, `SetWindowRgn` is deferred via `ShellTaskId::CompositorSettle` until the collapse animation finishes, preventing visual clipping while keeping transparent corners click-through.
 6. **Reduced Motion**: When Windows reduced motion or user `reduced_motion` is enabled, transitions snap immediately with zero animation duration.
 
+## Laguna retargeting
+
+The retained shell samples the analytical track into compositor keyframes at retarget time. The horizontal anchor stays at the canvas midpoint. Width, height, corner and shoulder geometry share the same time origin. See [Laguna verification](LAGUNA.md) for the current measurements. The R05 data below describes an earlier build.
+
 ## Verified R05 Motion Metrics (2,048 Transitions, 100 Hz Display)
 
 - **Mean CPU per frame**: `0.117 ms`

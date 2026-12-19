@@ -67,10 +67,10 @@ impl IslandWidget for TimeWidget {
 
     fn layout_spec(&self, _state: &AppState) -> WidgetLayoutSpec {
         WidgetLayoutSpec {
-            compact_width: 196.0,
+            compact_width: crate::core::layout::COMPACT_MUSIC_WIDTH_DIP,
             compact_height: 36.0,
-            expanded_width: 434.0,
-            expanded_height: 184.0,
+            expanded_width: crate::core::layout::TIMER_WIDTH_DIP,
+            expanded_height: crate::core::layout::TIMER_HEIGHT_DIP,
         }
     }
 
@@ -105,14 +105,12 @@ impl IslandWidget for TimeWidget {
             ));
 
             // Per-second UI digit redraw tick is only scheduled when the timer readout is visible.
-            if lifecycle == WidgetLifecycle::Compact && remaining > 0 {
-                let step = state.timer.configured_sec.max(1) as u64 * 10;
-                out.push(WidgetScheduleEntry::new(
-                    Self::LOCAL_TIMER_TICK,
-                    now_ms + 1 + (remaining - 1) % step,
-                    TaskPriority::Visual,
-                ));
-            } else if lifecycle == WidgetLifecycle::Expanded {
+            if remaining > 0
+                && matches!(
+                    lifecycle,
+                    WidgetLifecycle::Compact | WidgetLifecycle::Expanded
+                )
+            {
                 let next_sec_tick = now_ms + 1 + remaining.saturating_sub(1) % 1000;
                 out.push(WidgetScheduleEntry::new(
                     Self::LOCAL_TIMER_TICK,

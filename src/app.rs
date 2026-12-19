@@ -714,7 +714,11 @@ impl App {
     fn dispatch(&mut self, event: AppEvent) {
         let t = now();
         let prev = self.sm.state().visual_state;
+        let previous_notice = self.sm.state().hud.clone();
         let fx = self.sm.handle_event(&event, t);
+        if self.sm.state().hud != previous_notice && matches!(prev, VisualState::Hud) {
+            self.pressed = HitZone::Outside;
+        }
         if fx.visual_changed
             || fx.track_changed
             || fx.lyrics_changed
@@ -821,6 +825,12 @@ impl App {
                 || fx.lyrics_changed
                 || fx.hud_changed
             {
+                if let Some(h) = s.hud.as_ref().filter(|_| g.state == VisualState::Hud) {
+                    self.motion
+                        .set_next_rate(crate::core::motion::notice_rate(h.kind));
+                } else if prev == VisualState::Hud {
+                    self.motion.set_next_rate(30.);
+                }
                 self.motion.retarget(
                     &g.metrics,
                     g.shape,

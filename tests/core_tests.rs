@@ -1,4 +1,5 @@
-//! Integration tests for the pure-Rust core layer.
+use gogoisland::shell::geometry::compute_geometry_for_state;
+// Integration tests for the pure-Rust core layer.
 
 use gogoisland::core::color::{
     accent_from_rgba, contrast_ratio, relative_luminance, DARK_GLYPH, FALLBACK_ACCENT,
@@ -6,9 +7,9 @@ use gogoisland::core::color::{
 };
 use gogoisland::core::i18n::ui_strings;
 use gogoisland::core::layout::{
-    compute_geometry, compute_geometry_ext, compute_geometry_for_state, dip_to_px_rect,
-    hit_test_local_dip, max_surface_bounds_dip, point_in_rounded_rect, point_in_surface_contour,
-    HitZone, RectDip, StateMetricsDip, WorkAreaDip, CAPSULE_TOP_GAP_DIP,
+    compute_geometry, compute_geometry_ext, dip_to_px_rect, hit_test_local_dip,
+    max_surface_bounds_dip, point_in_rounded_rect, point_in_surface_contour, HitZone, RectDip,
+    StateMetricsDip, WorkAreaDip, CAPSULE_TOP_GAP_DIP,
 };
 use gogoisland::core::lyrics::{
     active_lyric_index, make_track_key, parse_lrc_text, project_position_ms, project_position_sec,
@@ -83,12 +84,12 @@ fn idle_notch_metrics_and_surface_placement() {
         false,
     );
     assert!(g.visible);
-    assert!((g.metrics.width - 196.0).abs() < 0.01);
+    assert!((g.metrics.width - 148.0).abs() < 0.01);
     assert!((g.metrics.height - 36.0).abs() < 0.01);
     assert!((g.metrics.corner_radius - 18.0).abs() < 0.01);
     assert!((g.metrics.shoulder - 14.0).abs() < 0.01);
     assert!((g.metrics.top_gap - 0.0).abs() < 0.01);
-    assert!((g.body_dip.x - (960.0 - 98.0)).abs() < 0.01);
+    assert!((g.body_dip.x - (960.0 - 74.0)).abs() < 0.01);
     assert!((g.body_dip.y - 0.0).abs() < 0.01);
     assert!(g.body_px.width > 0);
     assert_eq!(
@@ -122,12 +123,12 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         false,
     );
-    assert!((cap_idle.metrics.width - 196.0).abs() < 0.01);
+    assert!((cap_idle.metrics.width - 148.0).abs() < 0.01);
     assert!((cap_idle.metrics.height - 36.0).abs() < 0.01);
     assert!((cap_idle.metrics.corner_radius - 18.0).abs() < 0.01);
     assert!((cap_idle.metrics.shoulder - 0.0).abs() < 0.01);
-    assert!((cap_idle.metrics.top_gap - 10.0).abs() < 0.01);
-    assert!((cap_idle.body_dip.y - 10.0).abs() < 0.01);
+    assert!((cap_idle.metrics.top_gap - 12.0).abs() < 0.01);
+    assert!((cap_idle.body_dip.y - 12.0).abs() < 0.01);
 
     let compact = compute_geometry(
         OverlayShape::Notch,
@@ -139,7 +140,7 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         true,
     );
-    assert!((compact.metrics.width - 196.0).abs() < 0.01);
+    assert!((compact.metrics.width - 190.0).abs() < 0.01);
     assert!((compact.metrics.height - 36.0).abs() < 0.01);
 
     let hud = compute_geometry(
@@ -152,10 +153,10 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         false,
     );
-    assert!((hud.metrics.width - 318.0).abs() < 0.01);
-    assert!((hud.metrics.height - 44.0).abs() < 0.01);
-    assert!((hud.metrics.corner_radius - 22.0).abs() < 0.01);
-    assert!((hud.metrics.top_gap - 10.0).abs() < 0.01);
+    assert!((hud.metrics.width - 246.0).abs() < 0.01);
+    assert!((hud.metrics.height - 38.0).abs() < 0.01);
+    assert!((hud.metrics.corner_radius - 19.0).abs() < 0.01);
+    assert!((hud.metrics.top_gap - 12.0).abs() < 0.01);
 
     let small = compute_geometry(
         OverlayShape::Notch,
@@ -168,7 +169,7 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         true,
     );
     assert!((small.metrics.width - 412.0 * 0.90).abs() < 0.05);
-    assert!((small.metrics.height - 190.0 * 0.90).abs() < 0.05);
+    assert!((small.metrics.height - 208.0 * 0.90).abs() < 0.05);
 
     let large = compute_geometry(
         OverlayShape::Notch,
@@ -193,7 +194,7 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         true,
     );
-    assert!((lyrics.metrics.height - 250.0).abs() < 0.01);
+    assert!((lyrics.metrics.height - 214.0).abs() < 0.01);
 }
 
 #[test]
@@ -622,7 +623,7 @@ fn geometry_from_app_state_matches_flags() {
     assert!(g.music_volume_open);
     assert!(g.time_stopwatch_selected);
     assert_eq!(g.visible_grid_count, 3);
-    assert!((g.metrics.height - 232.0).abs() < 0.01);
+    assert!((g.metrics.height - 214.0).abs() < 0.01);
 }
 
 // ---------------------------------------------------------------------------
@@ -710,8 +711,8 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
     let mut m = ShellMotionModel::default();
     m.snap_to(&g0.metrics, OverlayShape::Notch, true, 0);
     assert!(m.is_settled(0));
-    assert!((m.sample(0).width - 196.0).abs() < 0.01);
-    assert!((m.target_width() - 196.0).abs() < 0.01);
+    assert!((m.sample(0).width - 148.0).abs() < 0.01);
+    assert!((m.target_width() - 148.0).abs() < 0.01);
 
     m.retarget(
         &g1.metrics,
@@ -724,10 +725,10 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
         100,
     );
     let init = m.initial_motion();
-    assert!(init.width > 0.0);
-    assert!(init.initial_width > 196.0);
+    assert_eq!(init.width, 0.);
+    assert_eq!(init.initial_width, 148.);
     assert!((m.target_width() - 412.0).abs() < 0.01);
-    assert!((m.target_height() - 190.0).abs() < 0.01);
+    assert!((m.target_height() - 208.0).abs() < 0.01);
 
     assert!(!m.is_settled(100));
     assert!(!m.controls_clickable(&g1, 100, true));
@@ -737,7 +738,7 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
 
     let live = m.live_contour_geometry(&g1, 150);
     assert!(live.visible);
-    assert!(live.metrics.width > 196.0 && live.metrics.width < 412.0);
+    assert!(live.metrics.width > 148.0 && live.metrics.width < 412.0);
     assert!(
         (live.local_body.x + live.local_body.width * 0.5 - g1.surface_dip.width * 0.5).abs() < 0.01
     );
@@ -805,9 +806,9 @@ fn hover_open_and_leave_deadline() {
     assert!(!fx.visual_changed);
     assert!(sm.hover_leave_deadline_ms() == Some(200 + HOVER_CLOSE_MS));
     assert_eq!(sm.next_deadline_ms(), Some(200 + HOVER_CLOSE_MS));
-    let _ = sm.tick(279);
+    let _ = sm.tick(499);
     assert!(sm.state().panel_open);
-    let fx = sm.tick(280);
+    let fx = sm.tick(500);
     assert!(!sm.state().panel_open);
     assert!(fx.visual_changed);
     assert_eq!(sm.state().visual_state, VisualState::Idle);
@@ -998,11 +999,16 @@ fn simulated_playlist_play_pause_prev_next_seek_and_clear() {
     let _ = sm.handle_event(&AppEvent::PlaybackTick1s, 100 + 222_000);
     assert!(sm.state().media.is_some());
 
-    // Pause stops projection; paused media resolves to Idle (not CompactMusic).
-    let _ = sm.handle_event(&AppEvent::PlayPauseClicked, 500);
+    // A paused session retains the pause indicator.
+    sm.handle_event(&AppEvent::PlayPauseClicked, 500);
     assert!(!sm.state().media.as_ref().unwrap().playing);
-    assert_eq!(sm.state().visual_state, VisualState::Idle);
-
+    assert_eq!(sm.state().visual_state, VisualState::CompactMusic);
+    assert_eq!(
+        compute_geometry_for_state(sm.state(), wa(), 1.)
+            .metrics
+            .width,
+        174.
+    );
     // Resume at 600 then seek to 50%.
     let _ = sm.handle_event(&AppEvent::PlayPauseClicked, 600);
     assert_eq!(sm.state().visual_state, VisualState::CompactMusic);
@@ -1685,11 +1691,11 @@ fn geometry_scales_across_dpi_ui_scales_and_negative_multimonitor_coords() {
                             <= 1
                     );
                     // Maximum expanded lyrics body height scales cleanly around 244 DIP.
-                    assert!((g.local_body.height - 250.0 * scale.factor()).abs() < 0.05);
+                    assert!((g.local_body.height - 214.0 * scale.factor()).abs() < 0.05);
                     // Lyrics box fits cleanly inside body and strictly above seek track.
                     assert!(g.lyric_rect.right() <= g.local_body.right());
                     assert!(
-                        g.lyric_rect.y >= g.play_hit.bottom()
+                        g.lyric_rect.x >= g.next_hit.right()
                             && g.lyric_rect.bottom() <= g.local_body.bottom()
                     );
                     // Symmetric horizontal placement relative to monitor center.
@@ -1834,8 +1840,8 @@ fn widget_switching_updates_active_tab_and_mode_cleanly() {
     assert_eq!(sm.state().active_tab, PanelTab::Time);
     assert_eq!(sm.state().active_mode, PanelMode::Focus);
     sm.handle_event(&AppEvent::SelectMode(PanelMode::Device), 200);
-    assert_eq!(sm.state().active_tab, PanelTab::Device);
-    assert_eq!(sm.state().active_mode, PanelMode::Device);
+    assert_eq!(sm.state().active_tab, PanelTab::Time);
+    assert_eq!(sm.state().active_mode, PanelMode::Focus);
     sm.handle_event(&AppEvent::SelectMode(PanelMode::Music), 300);
     assert_eq!(sm.state().active_tab, PanelTab::Music);
     assert_eq!(sm.state().active_mode, PanelMode::Music);
@@ -2036,11 +2042,11 @@ fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
 
         let dur = settled_at.expect("expand spring must settle within 200 frames");
         assert!(
-            (620..=690).contains(&dur),
+            (510..=580).contains(&dur),
             "unexpected expand duration {dur}ms at {hz}Hz"
         );
         assert!(
-            (0.055..0.065).contains(&(max_overshoot / delta_w)),
+            max_overshoot / delta_w == 0.,
             "overshoot {max_overshoot} outside elastic spring envelope at {hz}Hz"
         );
 
@@ -2471,13 +2477,13 @@ fn picker_reorder_survives_reload_and_drives_cycle_and_selection() {
     sm.handle_event(&AppEvent::SummonFromKeyboard, 10);
     sm.handle_event(&AppEvent::ToggleModeGrid, 20);
     assert!(!sm.handle_event(&AppEvent::MoveWidget(3, 1), 25).save_config);
-    assert!(sm.handle_event(&AppEvent::MoveWidget(2, 0), 30).save_config);
-    let order = [PanelTab::Device, PanelTab::Music, PanelTab::Time];
+    assert!(sm.handle_event(&AppEvent::MoveWidget(1, 0), 30).save_config);
+    let order = [PanelTab::Time, PanelTab::Music, PanelTab::Device];
     assert_eq!(sm.state().config.widget_order, order);
     let mut restored = StateMachine::new(sm.state().clone());
     restored.handle_event(&AppEvent::GridNavigate(-1), 40);
     restored.handle_event(&AppEvent::GridConfirmFocused, 50);
-    assert_eq!(restored.state().active_tab, PanelTab::Device);
+    assert_eq!(restored.state().active_tab, PanelTab::Time);
     restored.handle_event(&AppEvent::CycleModeStep(1), 60);
     assert_eq!(restored.state().active_tab, PanelTab::Music);
     restored.handle_event(
@@ -2485,7 +2491,7 @@ fn picker_reorder_survives_reload_and_drives_cycle_and_selection() {
         70,
     );
     restored.handle_event(&AppEvent::CycleModeStep(1), 80);
-    assert_eq!(restored.state().active_tab, PanelTab::Device);
+    assert_eq!(restored.state().active_tab, PanelTab::Time);
 }
 
 #[test]
@@ -2542,7 +2548,7 @@ fn pomodoro_completion_persists_and_counts_only_focus() {
         assert!(!sm.tick(done + 120000).timer_finished);
         assert_eq!(sm.state().visual_state, VisualState::Hud);
         let g = compute_geometry_for_state(sm.state(), wa(), 1.);
-        assert_eq!((g.metrics.width, g.metrics.height), (376., 52.));
+        assert_eq!((g.metrics.width, g.metrics.height), (346., 100.));
         for (r, zone) in g
             .done_actions
             .iter()
@@ -2588,10 +2594,10 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
         assert_eq!(sm.next_deadline_ms(), deadline);
     };
     sm.handle_event(&AppEvent::CapsLock(true), 1);
-    check(&sm, HudKind::CapsLock, 264., 44., Some(2201));
+    check(&sm, HudKind::CapsLock, 177., 38., Some(1351));
     d.mic_muted = Some(true);
     sm.handle_event(&update(&d), 10);
-    check(&sm, HudKind::MicMute, 264., 44., Some(2410));
+    check(&sm, HudKind::MicMute, 206., 40., Some(1660));
     d.peripherals.push(Peripheral {
         id: "mouse1".into(),
         name: "Mouse".into(),
@@ -2599,7 +2605,7 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
         battery: None,
     });
     sm.handle_event(&update(&d), 20);
-    check(&sm, HudKind::BluetoothConnected, 304., 50., Some(3020));
+    check(&sm, HudKind::BluetoothConnected, 210., 54., Some(3020));
     d.peripherals[0].battery = Some(45);
     sm.handle_event(&update(&d), 30);
     assert_eq!(sm.next_deadline_ms(), Some(3020));
@@ -2608,7 +2614,7 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     d.battery_pct = 15;
     sm.handle_event(&update(&d), 3030);
     sm.tick(90000);
-    check(&sm, HudKind::LowBattery, 352., 50., None);
+    check(&sm, HudKind::LowBattery, 346., 100., None);
     let g = compute_geometry_for_state(sm.state(), wa(), 1.);
     for (r, action) in g
         .done_actions
@@ -2629,10 +2635,10 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     assert!(sm.state().hud.is_none());
     d.charging = true;
     sm.handle_event(&update(&d), 90004);
-    check(&sm, HudKind::Charging, 318., 44., Some(92604));
+    check(&sm, HudKind::Charging, 213., 44., Some(92304));
     d.charging = false;
     sm.handle_event(&update(&d), 90005);
-    check(&sm, HudKind::LowBattery, 352., 50., None);
+    check(&sm, HudKind::LowBattery, 346., 100., None);
 }
 
 #[test]
@@ -2640,6 +2646,8 @@ fn laptop_is_read_only_and_only_empty_slots_offer_connect() {
     let mut sm = StateMachine::default();
     sm.handle_event(&AppEvent::PointerHoverChanged(true), 0);
     sm.handle_event(&AppEvent::SelectMode(PanelMode::Device), 1);
+    assert_eq!(sm.state().active_tab, PanelTab::Music); // Exercise the legacy device hit map in isolation.
+    sm.state_mut().active_tab = PanelTab::Device;
     let g = compute_geometry_for_state(sm.state(), wa(), 1.);
     assert_eq!((g.metrics.width, g.metrics.height), (456., 198.));
     assert_eq!(
@@ -2682,6 +2690,8 @@ fn laptop_is_read_only_and_only_empty_slots_offer_connect() {
         0.
     );
     assert!(sm.tick(1810).device_changed);
+    assert_eq!(sm.next_deadline_ms(), Some(3010));
+    assert!(sm.tick(3010).hud_changed);
     assert_eq!(sm.next_deadline_ms(), None);
 }
 
@@ -2702,12 +2712,12 @@ fn fullscreen_smart_peek_retract_hit_zone_and_hover_glide() {
     let g = compute_geometry_for_state(sm.state(), wa(), 1.0);
     assert!(g.visible);
     assert_eq!((g.metrics.width, g.metrics.height), (48.0, 3.5));
-    // Trigger zone is centered 180x14 DIP along top edge; clicks below it pass through.
+    // Trigger zone is centered 240x24 DIP along top edge; clicks below it pass through.
     let cx = g.surface_dip.width * 0.5;
     assert!(point_in_surface_contour(&g, cx, 8.0));
     assert!(point_in_surface_contour(&g, cx - 85.0, 12.0));
-    assert!(!point_in_surface_contour(&g, cx, 18.0));
-    assert!(!point_in_surface_contour(&g, cx - 95.0, 6.0));
+    assert!(!point_in_surface_contour(&g, cx, 25.0));
+    assert!(!point_in_surface_contour(&g, cx - 121.0, 6.0));
 
     // Hovering top trigger glides island down to Compact (Idle).
     sm.handle_event(&AppEvent::PointerHoverChanged(true), 200);
@@ -2716,9 +2726,9 @@ fn fullscreen_smart_peek_retract_hit_zone_and_hover_glide() {
 
     // Leaving pointer schedules retract after ~500ms.
     sm.handle_event(&AppEvent::PointerHoverChanged(false), 300);
-    assert_eq!(sm.next_deadline_ms(), Some(800));
+    assert_eq!(sm.next_deadline_ms(), Some(820));
     assert_eq!(sm.state().visual_state, VisualState::Idle);
-    let fx = sm.tick(800);
+    let fx = sm.tick(820);
     assert!(fx.visual_changed);
     assert!(!sm.state().fullscreen_peeked);
     assert_eq!(sm.state().visual_state, VisualState::SmartPeek);

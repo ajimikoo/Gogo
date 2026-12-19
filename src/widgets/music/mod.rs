@@ -88,26 +88,32 @@ impl IslandWidget for MusicWidget {
     }
 
     fn layout_spec(&self, state: &AppState) -> WidgetLayoutSpec {
-        let expanded_h = if state.lyrics_panel_open() {
-            if !state.has_synced_lyrics() {
-                232.
-            } else {
-                EXPANDED_MUSIC_LYRICS_HEIGHT_DIP
-            }
-        } else {
-            EXPANDED_MUSIC_HEIGHT_DIP
-        };
+        use crate::core::layout::{PAUSED_WIDTH_DIP, WIDE_LYRICS_WIDTH_DIP};
+        let wide = state.lyrics_panel_open();
         WidgetLayoutSpec {
-            compact_width: COMPACT_MUSIC_WIDTH_DIP,
+            compact_width: if state.signal() == crate::core::model::Signal::Pause {
+                PAUSED_WIDTH_DIP
+            } else {
+                COMPACT_MUSIC_WIDTH_DIP
+            },
             compact_height: COMPACT_MUSIC_HEIGHT_DIP,
-            expanded_width: EXPANDED_MUSIC_WIDTH_DIP,
-            expanded_height: expanded_h,
+            expanded_width: if wide {
+                WIDE_LYRICS_WIDTH_DIP
+            } else {
+                EXPANDED_MUSIC_WIDTH_DIP
+            },
+            expanded_height: if wide {
+                EXPANDED_MUSIC_LYRICS_HEIGHT_DIP
+            } else {
+                EXPANDED_MUSIC_HEIGHT_DIP
+            },
         }
     }
-
     fn compact_presentation(&self, state: &AppState, _now_ms: u64) -> Option<CompactPresentation> {
         let media = state.media.as_ref()?;
-        let lyric_text = if state.config.lyrics_enabled
+        let lyric_text = if state.signal().lyrics(media.playing)
+            && state.caller.is_none()
+            && state.config.lyrics_enabled
             && matches!(
                 state.lyrics.status,
                 crate::core::model::LyricsStatus::Synced
@@ -123,7 +129,7 @@ impl IslandWidget for MusicWidget {
             None
         };
         let show_waveform =
-            media.playing && lyric_text.is_none() && !state.timer.running && state.hud.is_none();
+            state.signal() == crate::core::model::Signal::Wave && state.hud.is_none();
         let primary_text = lyric_text.unwrap_or_else(|| state.clock_text.clone());
         Some(CompactPresentation {
             primary_text,
@@ -162,7 +168,10 @@ impl IslandWidget for MusicWidget {
                 TaskPriority::Background,
             ));
         }
-        if state.config.lyrics_enabled {
+        if state.config.lyrics_enabled
+            && (lifecycle == WidgetLifecycle::Expanded
+                || (state.caller.is_none() && state.signal().lyrics(media.playing)))
+        {
             let pos = project_position_ms(media, now_ms);
             if let Some(next_line) = state.lyrics.lines.iter().find(|l| l.time_ms as u64 > pos) {
                 out.push(WidgetScheduleEntry::new(
