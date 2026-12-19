@@ -47,7 +47,7 @@ impl App {
         let g = self.geometry();
         let mut x = l.0 as i16 as i32;
         let mut y = (l.0 >> 16) as i16 as i32;
-        if id == WM_MOUSEWHEEL {
+        if matches!(id, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
             x -= g.surface_px.x;
             y -= g.surface_px.y;
         }
@@ -125,6 +125,22 @@ impl App {
                         GridNavigate(-delta.signum())
                     } else {
                         CycleModeStep(-delta.signum())
+                    });
+                }
+                return;
+            }
+            WM_MOUSEHWHEEL => {
+                let delta = (w.0 >> 16) as i16 as i32;
+                if !matches!(zone, Outside | SeekBar)
+                    && delta.abs() >= 10
+                    && t - self.last_wheel >= 280
+                {
+                    self.last_wheel = t;
+                    let step = delta.signum();
+                    self.dispatch(if s.mode_grid_open {
+                        GridNavigate(step)
+                    } else {
+                        CycleModeStep(step)
                     });
                 }
                 return;
@@ -371,7 +387,9 @@ impl App {
                     },
                 )
             }
-            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL => self.mouse(id, w, l),
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                self.mouse(id, w, l)
+            }
             0x02a1 => {
                 let s = self.sm.state();
                 if self.pressed == Outside
