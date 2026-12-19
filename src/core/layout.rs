@@ -871,14 +871,7 @@ fn geometry_with_status(
             } * f;
         g.title_y = g.cover_y + 10.45 * f;
         g.title_h = 21.0 * f;
-        g.title_w = (right_edge
-            - g.title_x
-            - if wide || work_area.width <= 380. {
-                0.
-            } else {
-                37. * f
-            })
-        .max(60.);
+        g.title_w = (right_edge - g.title_x).max(60.);
         g.wide_music_left_col = RectDip {
             x: g.cover_x,
             y: music_top,
@@ -924,8 +917,9 @@ fn geometry_with_status(
         let max_tr_gap = ((body_w - pad_h * 2.0 - side * 4.0 - pp - 8.0) * 0.5).max(6.0);
         let tr_gap = (if wide { 18. } else { 24. } * f).min(max_tr_gap);
 
+        let outer_btn_inset = 6. * f;
         g.lyric_hit = RectDip {
-            x: lx + body_w - pad_h - side + 8. * f,
+            x: lx + body_w - pad_h - side + outer_btn_inset,
             y: btn_cy - side * 0.5,
             width: side,
             height: side,
@@ -949,7 +943,7 @@ fn geometry_with_status(
             height: side,
         };
         g.music_vol_hit = RectDip {
-            x: lx + pad_h - 5. * f,
+            x: lx + pad_h - outer_btn_inset,
             y: btn_cy - side * 0.5,
             width: side,
             height: side,

@@ -430,6 +430,8 @@ impl Host {
             )?;
             self.shell
                 .set_smart_peek_visual(&self.c, is_smart_peek, u.skin, duration_ms)?;
+            self.shell
+                .set_key_line(u.skin, key_line_accent(&u), is_smart_peek)?;
             let critical = self.prev_visual_state == Some(visual_state::EXPANDED)
                 && u.visual_state == visual_state::EXPANDED;
             let origin = self.shell.current_live().unwrap_or(target);
@@ -698,6 +700,41 @@ impl Host {
             self.content.cover_lru_bytes(),
         )
     }
+}
+
+/// Resolves the active content tint for the Apple HIG Dynamic Island key line
+/// on dark surfaces, returning `None` when idle so the shell uses a neutral hairline.
+fn key_line_accent(u: &UiState) -> Option<(u8, u8, u8)> {
+    use crate::core::model::HudKind;
+
+    if u.visual_state == visual_state::HUD {
+        if let Some(hud) = &u.hud {
+            return match hud.kind {
+                HudKind::LowBattery | HudKind::BatteryWarning | HudKind::IncomingCall => {
+                    Some((255, 69, 58))
+                }
+                HudKind::Charging | HudKind::ConnectedCall => Some((48, 209, 88)),
+                HudKind::PomodoroDone => Some((255, 159, 10)),
+                _ => None,
+            };
+        }
+    }
+
+    if u.has_battery && !u.charging && u.battery_pct <= 15 {
+        return Some((255, 69, 58));
+    }
+    if u.timer_running {
+        return Some(if u.break_mode {
+            (48, 209, 88)
+        } else {
+            (255, 159, 10)
+        });
+    }
+    if u.has_media && (u.playing || (u.visual_state == visual_state::EXPANDED && u.active_tab == 0))
+    {
+        return Some(u.cover_accent);
+    }
+    None
 }
 
 /// Phase A diagnostic: measure process, GDI/USER, handle, DXGI GPU memory, and
