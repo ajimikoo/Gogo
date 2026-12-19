@@ -873,7 +873,8 @@ fn geometry_with_status(
             } * f;
         g.title_y = g.cover_y + 10.45 * f;
         g.title_h = 21.0 * f;
-        g.title_w = (right_edge - g.title_x).max(60.);
+        let wave_reserve = if has_media && !wide { 26. * f } else { 0. };
+        g.title_w = (right_edge - g.title_x - wave_reserve).max(60.);
         g.wide_music_left_col = RectDip {
             x: g.cover_x,
             y: music_top,
