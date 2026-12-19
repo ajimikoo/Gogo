@@ -87,7 +87,9 @@ impl App {
             if !use_hover_delay {
                 self.hover(true);
             }
-            return;
+            if !self.sm.state().panel_open && self.sm.state().visual_state != VisualState::Hud {
+                return;
+            }
         }
         let s = self.sm.state();
         let clickable = self.motion.controls_clickable(&g, t, s.panel_open);

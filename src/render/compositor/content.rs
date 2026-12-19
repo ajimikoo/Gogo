@@ -652,6 +652,18 @@ impl ContentScene {
                     && !matches!(item.ink, Ink::Solid(_))
                     && existing.px_dim != px_dim;
 
+                let is_lyric_swap = ink_changed
+                    && !was_hidden
+                    && !self.reduced_motion
+                    && matches!(
+                        item.id,
+                        ElementId::LyricsPrev
+                            | ElementId::LyricsActive
+                            | ElementId::LyricsNext
+                            | ElementId::CompactClock
+                    )
+                    && matches!(&item.ink, Ink::Text { text, .. } if text != ":" && !text.is_empty());
+
                 if ink_changed || size_repaint {
                     self.apply_ink(
                         c,
@@ -670,6 +682,43 @@ impl ContentScene {
                     existing.px_dim = px_dim;
                     existing.dpi = dpi;
                     any_changed = true;
+                    if is_lyric_swap {
+                        // Smooth 170ms GPU fade + 3px upward slide matching laguna mockup #lyric animation.
+                        existing.pulse = None;
+                        self.reveals.prepare(0.0, item.opacity, 170, 0)?;
+                        existing.sprite.SetOpacity(item.opacity)?;
+                        existing
+                            .sprite
+                            .StartAnimation(&self.reveals.opacity, &self.reveals.fade)?;
+                        existing.opacity_track = ScalarTrack {
+                            from: 0.0,
+                            to: item.opacity,
+                            start: now,
+                            duration_ms: 170,
+                        };
+                        let start_off = Vector3 {
+                            x: target_off.x,
+                            y: target_off.y + 3.0 * dpi,
+                            z: 0.0,
+                        };
+                        let anim = &self.offset;
+                        anim.InsertKeyFrame(0.0, start_off)?;
+                        anim.InsertKeyFrameWithEasingFunction(1.0, target_off, &self.reveals.easing)?;
+                        let mut dur = anim.Duration()?;
+                        dur.duration = 170 * TICKS_PER_MS;
+                        anim.SetDuration(dur)?;
+                        existing.sprite.SetOffset(target_off)?;
+                        existing
+                            .sprite
+                            .StartAnimation(&HSTRING::from("Offset"), anim)?;
+                        existing.offset_track = Vec3Track {
+                            from: start_off,
+                            to: target_off,
+                            start: now,
+                            duration_ms: 170,
+                        };
+                        CounterBank::add(&counters.animation_starts, 2);
+                    }
                 }
 
                 let anim_t0 = Instant::now();

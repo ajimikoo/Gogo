@@ -809,6 +809,7 @@ pub struct AppEffects {
     pub mode_changed: bool,
     pub grid_changed: bool,
     pub header_changed: bool,
+    pub hover_changed: bool,
     pub open_settings: bool,
     pub mode_switch_dir: i32,
     pub session_switch_dir: i32,

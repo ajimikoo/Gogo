@@ -62,8 +62,11 @@ pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
     else {
         return 0.;
     };
-    let width = measure_line(text, 12.).unwrap_or(296.).round();
-    (width + 94.).clamp(174., 390.) * state.config.scale.factor()
+    let width = measure_weighted(text, 13., 550)
+        .or_else(|_| measure_line(text, 13.))
+        .unwrap_or(296.)
+        .ceil();
+    (width + 100.).clamp(174., 390.) * state.config.scale.factor()
 }
 
 pub fn status_label(kind: crate::core::model::HudKind, flag: bool, id: bool) -> &'static str {

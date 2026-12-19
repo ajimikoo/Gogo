@@ -162,7 +162,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         } else {
             &u.clock_text
         };
-        let inset = 44. * f;
+        let inset = 36. * f;
         b.text(
             ElementId::CompactClock,
             UiRect {
@@ -1182,8 +1182,8 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
             ElementId::NoMediaTitle,
             u.layout.title,
             title,
-            17. * f,
-            600,
+            18. * f,
+            625,
             WHITE,
             TextAlign::Left,
             false,
@@ -1195,11 +1195,11 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 x: u.layout.title.x,
                 y: u.layout.subtitle_y,
                 w: u.layout.title.w,
-                h: 18. * f,
+                h: 19. * f,
             },
             hint,
-            13. * f,
-            500,
+            14. * f,
+            400,
             FG_SECONDARY,
             TextAlign::Left,
             false,
@@ -1232,8 +1232,8 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 ..u.layout.title
             },
             &u.title,
-            17. * f,
-            600,
+            18. * f,
+            625,
             WHITE,
             TextAlign::Left,
             false,
@@ -1245,11 +1245,11 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 x: u.layout.title.x,
                 y: u.layout.subtitle_y,
                 w: u.layout.title.w,
-                h: 18.0 * f,
+                h: 19.0 * f,
             },
             &u.artist,
-            13. * f,
-            500,
+            14. * f,
+            400,
             FG_SECONDARY,
             TextAlign::Left,
             false,
@@ -1279,26 +1279,30 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 || !u.lyrics_prev_line.is_empty()
                 || !u.lyrics_next_line.is_empty())
         {
-            let align = if wide {
-                TextAlign::Left
-            } else {
-                TextAlign::Center
-            };
-            let pad_l = if wide { 14.0 * f } else { 10.0 * f };
-            let pad_r = if wide { 4.0 * f } else { 10.0 * f };
+            let align = TextAlign::Left;
+            let pad_l = 4.0 * f;
+            let pad_r = 4.0 * f;
             let lw = (lb.w - pad_l - pad_r).max(20.0);
             let (prev_y, prev_h, active_y, active_h, next_y, next_h) = if wide {
                 (
-                    lb.y + 8.0 * f,
-                    18.0 * f,
-                    lb.y + 34.0 * f,
-                    44.0 * f,
-                    lb.y + 86.0 * f,
-                    18.0 * f,
+                    lb.y + 3.0 * f,
+                    34.0 * f,
+                    lb.y + 45.0 * f,
+                    48.0 * f,
+                    lb.y + 101.0 * f,
+                    34.0 * f,
                 )
             } else {
-                let lh = lb.h / 3.;
-                (lb.y, lh, lb.y + lh, lb.h - 2. * lh, lb.y + lb.h - lh, lh)
+                let side_h = 20.0 * f;
+                let act_h = (lb.h - 2. * side_h - 10. * f).max(28. * f);
+                (
+                    lb.y,
+                    side_h,
+                    lb.y + side_h + 5. * f,
+                    act_h,
+                    lb.y + side_h + act_h + 10. * f,
+                    side_h,
+                )
             };
             b.text(
                 ElementId::LyricsPrev,
@@ -1310,10 +1314,10 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 },
                 &u.lyrics_prev_line,
                 13. * f,
-                500,
+                550,
                 FG_SECONDARY,
                 align,
-                false,
+                wide,
                 RevealGroup::Primary,
             );
             b.text(
@@ -1325,11 +1329,11 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     h: active_h,
                 },
                 &u.lyrics_line,
-                if wide { 16. } else { 14. } * f,
+                16. * f,
                 550,
                 WHITE,
                 align,
-                wide,
+                true,
                 RevealGroup::Primary,
             );
             b.text(
@@ -1342,10 +1346,10 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 },
                 &u.lyrics_next_line,
                 13. * f,
-                500,
+                550,
                 FG_SECONDARY,
                 align,
-                false,
+                wide,
                 RevealGroup::Primary,
             );
         } else {
@@ -1639,7 +1643,7 @@ fn transport(b: &mut SceneBuilder, u: &UiState) {
                 (136, 136, 136, 51),
                 (20. * f).min(rect.h * 0.5),
                 None,
-                RevealGroup::Controls,
+                RevealGroup::Shared,
             );
         }
         let fg = if lyric_active {
@@ -1767,7 +1771,7 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
                 (136, 136, 136, 51),
                 u.layout.timer_reset.h * 0.5,
                 None,
-                RevealGroup::Controls,
+                RevealGroup::Shared,
             );
         }
         b.glyph(
@@ -1916,7 +1920,7 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
     );
     b.glyph(
         ElementId::TimeBtnLabel(2),
-        centered(toggle_bg, 15. * f),
+        centered(toggle_bg, 18. * f),
         if u.timer_running {
             GlyphKind::Pause
         } else {

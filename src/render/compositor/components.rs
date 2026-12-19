@@ -177,6 +177,7 @@ impl ElementId {
                 | Self::TimeElapsed
                 | Self::TimeDuration
                 | Self::PlaybackBtnIcon(_)
+                | Self::VisualizerBar(_)
         )
     }
 

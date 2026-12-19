@@ -683,11 +683,13 @@ impl StateMachine {
             AppEvent::PointerZoneChanged(zone) => {
                 if self.state.hovered_zone != *zone {
                     self.state.hovered_zone = *zone;
+                    fx.hover_changed = true;
                 }
             }
             AppEvent::PointerHoverChanged(flag) => {
-                if !*flag {
+                if !*flag && self.state.hovered_zone != crate::core::layout::HitZone::Outside {
                     self.state.hovered_zone = crate::core::layout::HitZone::Outside;
+                    fx.hover_changed = true;
                 }
                 if self.state.visual_state == VisualState::Hud
                     && (self.state.timer.finished

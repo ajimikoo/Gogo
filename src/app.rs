@@ -883,6 +883,7 @@ impl App {
             || fx.mode_changed
             || fx.grid_changed
             || fx.header_changed
+            || fx.hover_changed
             || fx.lyrics_changed
             || fx.clock_changed
             || fx.hud_changed
