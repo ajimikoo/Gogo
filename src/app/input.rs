@@ -574,12 +574,13 @@ impl App {
                 }
                 if let Some(cmd) = tray.handle_message(id, w, l) {
                     use TrayCommand as C;
-                    let tray_paused = self.sm.state().tray_paused;
                     match cmd {
                         C::ShowPanel => self.dispatch(SummonFromKeyboard),
-                        C::TogglePauseDisplay => self.dispatch(SetTrayPaused(!tray_paused)),
                         C::Settings => self.dispatch(SettingsClicked),
-                        C::OpenUpdate => self.open_settings_tab(SettingsTab::About),
+                        C::CheckUpdate => {
+                            self.updater.check_now();
+                            self.open_settings_tab(SettingsTab::About);
+                        }
                         C::Quit => self.dispatch(TrayQuit),
                     }
                 }
