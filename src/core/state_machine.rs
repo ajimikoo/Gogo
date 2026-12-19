@@ -1048,6 +1048,18 @@ impl StateMachine {
                     }
                 }
             }
+            AppEvent::SetAutoCheckUpdates(flag) => {
+                if self.state.config.auto_check_updates != *flag {
+                    self.state.config.auto_check_updates = *flag;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::RecordUpdateCheck(ts_sec) => {
+                if self.state.config.last_update_check_sec != *ts_sec {
+                    self.state.config.last_update_check_sec = *ts_sec;
+                    fx.save_config = true;
+                }
+            }
             AppEvent::ToggleMusicVolumeClicked => {
                 self.state.music_volume_open = !self.state.music_volume_open;
                 fx.device_changed = true;

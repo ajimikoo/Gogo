@@ -403,6 +403,8 @@ pub struct AppConfig {
     pub auto_hide_fullscreen: bool,
     pub fullscreen_style: FullscreenStyle,
     pub hover_open_delay_ms: u32,
+    pub auto_check_updates: bool,
+    pub last_update_check_sec: u64,
 }
 
 impl Default for AppConfig {
@@ -428,6 +430,8 @@ impl Default for AppConfig {
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
             hover_open_delay_ms: 170,
+            auto_check_updates: true,
+            last_update_check_sec: 0,
         }
     }
 }
@@ -729,6 +733,8 @@ pub enum AppEvent {
     SessionNextClicked,
     ToggleLyricsClicked,
     SetLyricsOnlineEnabled(bool),
+    SetAutoCheckUpdates(bool),
+    RecordUpdateCheck(u64),
     ToggleMusicVolumeClicked,
     LyricsUpdated(LyricsState),
     LyricTick,
