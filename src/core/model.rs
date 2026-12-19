@@ -14,8 +14,8 @@ pub enum OverlayShape {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PanelScale {
-    Small,
     #[default]
+    Small,
     Standard,
     Large,
 }
@@ -413,7 +413,7 @@ impl Default for AppConfig {
             surface_skin: SurfaceSkin::default(),
             widget_order: DEFAULT_WIDGET_ORDER,
             shape: OverlayShape::Notch,
-            scale: PanelScale::Standard,
+            scale: PanelScale::Small,
             hide_when_idle: false,
             language: Language::Id,
             reduced_motion: false,

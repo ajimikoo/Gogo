@@ -182,6 +182,7 @@ fn decision_preemption_resumes_exactly_once_and_rejects_stale_actions() {
 #[test]
 fn microphone_remeasures_both_directions_and_expanded_keeps_the_header() {
     let mut sm = StateMachine::default();
+    sm.handle_event(&SetScale(PanelScale::Standard), 0);
     sm.handle_event(&SetLanguage(Language::Id), 0);
     for n in 0..32 {
         let muted = n % 2 == 0;
@@ -228,6 +229,7 @@ fn microphone_remeasures_both_directions_and_expanded_keeps_the_header() {
 #[test]
 fn repeated_reversal_preserves_derivative_and_center_at_every_sample() {
     let mut sm = StateMachine::default();
+    sm.handle_event(&SetScale(PanelScale::Standard), 0);
     let mut motion = ShellMotionModel::default();
     let base = compute_geometry_for_state(sm.state(), screen(1366.), 1.);
     motion.snap_to(&base.metrics, base.shape, true, 0);
@@ -283,6 +285,7 @@ fn repeated_reversal_preserves_derivative_and_center_at_every_sample() {
 #[test]
 fn long_lyric_and_missing_artwork_do_not_destabilize_width() {
     let mut sm = StateMachine::default();
+    sm.handle_event(&SetScale(PanelScale::Standard), 0);
     sm.handle_event(&ToggleSimulatedMedia, 0);
     let s = sm.state_mut();
     s.config.lyrics_enabled = true;

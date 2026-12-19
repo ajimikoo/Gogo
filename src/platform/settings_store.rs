@@ -654,7 +654,7 @@ mod tests {
         assert!(save_config_to_path(&default_path, &AppConfig::default()));
         let default_text = fs::read_to_string(&default_path).unwrap();
         assert!(default_text.contains("\"shape\": \"notch\""));
-        assert!(default_text.contains("\"scale\": \"standard\""));
+        assert!(default_text.contains("\"scale\": \"small\""));
         assert!(default_text.contains("\"language\": \"id\""));
 
         let _ = fs::remove_dir_all(&dir);

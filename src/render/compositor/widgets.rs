@@ -1921,6 +1921,7 @@ mod tests {
             panel_open: true,
             ..Default::default()
         };
+        state.config.scale = PanelScale::Standard;
         let scene = |s: &AppState| {
             let g = compute_geometry_for_state(s, WorkAreaDip::default(), 1.);
             let ui = crate::app::widgets::snapshot(s, &g, 0);
