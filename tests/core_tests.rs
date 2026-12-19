@@ -2555,7 +2555,7 @@ fn pomodoro_completion_persists_and_counts_only_focus() {
         assert!(!sm.tick(done + 120000).timer_finished);
         assert_eq!(sm.state().visual_state, VisualState::Hud);
         let g = compute_geometry_for_state(sm.state(), wa(), 1.);
-        assert_eq!((g.metrics.width, g.metrics.height), (346., 100.));
+        assert_eq!((g.metrics.width, g.metrics.height), (284., 94.));
         for (r, zone) in g
             .done_actions
             .iter()
@@ -2605,7 +2605,7 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     check(&sm, HudKind::CapsLock, 177., 38., Some(1351));
     d.mic_muted = Some(true);
     sm.handle_event(&update(&d), 10);
-    check(&sm, HudKind::MicMute, 206., 40., Some(1660));
+    check(&sm, HudKind::MicMute, 197., 40., Some(1660));
     d.peripherals.push(Peripheral {
         id: "mouse1".into(),
         name: "Mouse".into(),
@@ -2613,7 +2613,7 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
         battery: None,
     });
     sm.handle_event(&update(&d), 20);
-    check(&sm, HudKind::BluetoothConnected, 210., 54., Some(3020));
+    check(&sm, HudKind::BluetoothConnected, 144., 54., Some(3020));
     d.peripherals[0].battery = Some(45);
     sm.handle_event(&update(&d), 30);
     assert_eq!(sm.next_deadline_ms(), Some(3020));
@@ -2622,7 +2622,7 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     d.battery_pct = 15;
     sm.handle_event(&update(&d), 3030);
     sm.tick(90000);
-    check(&sm, HudKind::LowBattery, 346., 100., None);
+    check(&sm, HudKind::LowBattery, 264., 82., None);
     let g = compute_geometry_for_state(sm.state(), wa(), 1.);
     for (r, action) in g
         .done_actions
@@ -2643,10 +2643,10 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     assert!(sm.state().hud.is_none());
     d.charging = true;
     sm.handle_event(&update(&d), 90004);
-    check(&sm, HudKind::Charging, 213., 44., Some(92304));
+    check(&sm, HudKind::Charging, 219., 44., Some(92304));
     d.charging = false;
     sm.handle_event(&update(&d), 90005);
-    check(&sm, HudKind::LowBattery, 346., 100., None);
+    check(&sm, HudKind::LowBattery, 264., 82., None);
 }
 
 #[test]

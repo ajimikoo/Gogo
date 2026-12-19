@@ -69,7 +69,7 @@ pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
 pub fn status_label(kind: crate::core::model::HudKind, flag: bool, id: bool) -> &'static str {
     use crate::core::model::HudKind::*;
     match (kind, flag, id) {
-        (MicMute, true, true) => "Mikrofon dibisukan",
+        (MicMute, true, true) => "Mikrofon nonaktif",
         (MicMute, false, true) => "Mikrofon aktif",
         (MicMute, true, false) => "Microphone muted",
         (MicMute, false, false) => "Microphone active",
@@ -79,7 +79,7 @@ pub fn status_label(kind: crate::core::model::HudKind, flag: bool, id: bool) -> 
         (CapsLock, false, false) => "Caps Lock off",
         (PowerSaver, _, true) => "Hemat daya aktif",
         (PowerSaver, _, false) => "Power saver on",
-        (CallEnded, _, true) => "Panggilan berakhir",
+        (CallEnded, _, true) => "Panggilan selesai",
         (CallEnded, _, false) => "Call ended",
         (Charging, _, true) => "Mengisi daya",
         (Charging, _, false) => "Charging",
@@ -119,22 +119,28 @@ pub fn hud_width(state: &AppState) -> Option<f32> {
         .unwrap_or_default();
     let width = match h.kind {
         MicMute | CapsLock | CallEnded => w(label),
-        PowerSaver => w(label).max(detail_width),
-        BatteryWarning => w(&battery_warning(h.value_pct, id)),
+        PowerSaver => w(label),
+        BatteryWarning => {
+            let txt = if id { "Baterai lemah" } else { "Low battery" };
+            w(txt) + 18. + measure_line(&format!("{}%", h.value_pct), 19.).unwrap_or(46.)
+        }
         IncomingCall => {
             return Some((w(state.incoming.as_deref()?).max(detail_width) + 180.).max(280.))
         }
-        ConnectedCall => w(state.caller.as_deref()?).max(detail_width) + 53.,
-        Charging => w(label) + 18. + measure_line(&format!("{}%", h.value_pct), 16.).unwrap_or(42.),
+        ConnectedCall => {
+            let prefix = if id { "Terhubung · " } else { "Connected · " };
+            w(&format!("{prefix}{}", state.caller.as_deref()?)) + 10.
+        }
+        Charging => w(label) + 18. + measure_line(&format!("{}%", h.value_pct), 19.).unwrap_or(46.),
         BluetoothConnected => {
-            w(&state.connected.as_ref()?.name).max(w(if id { "Terhubung" } else { "Connected" }))
-                + 18.
-                + 34.
-                + w(&state
-                    .connected
-                    .as_ref()?
-                    .battery
-                    .map_or_else(|| "–".into(), |v| format!("{v}%")))
+            let p = state.connected.as_ref()?;
+            let sub = match (id, p.battery) {
+                (true, Some(v)) => format!("Terhubung · {v}%"),
+                (false, Some(v)) => format!("Connected · {v}%"),
+                (true, None) => "Terhubung".into(),
+                (false, None) => "Connected".into(),
+            };
+            w(&p.name).max(measure_weighted(&sub, 12., 400).unwrap_or(96.))
         }
         _ => return None,
     };

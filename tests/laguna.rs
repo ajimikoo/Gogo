@@ -202,7 +202,7 @@ fn microphone_remeasures_both_directions_and_expanded_keeps_the_header() {
         let g = compute_geometry_for_state(sm.state(), screen(1366.), 1.25);
         assert_eq!(
             g.metrics.width + 2. * g.metrics.shoulder,
-            if muted { 234. } else { 200. }
+            if muted { 225. } else { 200. }
         );
         assert_eq!(g.metrics.height, 40.);
         assert_eq!(sm.next_deadline_ms(), Some(n * 40 + 1650));

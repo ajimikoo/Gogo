@@ -657,15 +657,16 @@ fn geometry_with_status(
     if state == VisualState::Hud {
         g.low_battery = hud == Some(LowBattery);
         let (w, h) = match hud {
-            Some(LowBattery | PomodoroDone) => (346., 100.),
+            Some(LowBattery) => (264., 82.),
+            Some(PomodoroDone) => (284., 94.),
             Some(IncomingCall) => (280., 66.),
-            Some(ConnectedCall) => (175., 46.),
-            Some(CallEnded) => (170., 42.),
-            Some(PowerSaver | BatteryWarning) => (200., 44.),
+            Some(ConnectedCall) => (188., 46.),
+            Some(CallEnded) => (178., 42.),
+            Some(PowerSaver | BatteryWarning) => (206., 44.),
             Some(MicMute) => (144., 40.),
             Some(CapsLock) => (144., 38.),
             Some(Charging) => (216., 44.),
-            Some(BluetoothConnected) => (249., 54.),
+            Some(BluetoothConnected) => (216., 54.),
             _ => (HUD_WIDTH_DIP, HUD_HEIGHT_DIP),
         };
         m.width = if compact_width_override_dip > 0. {
@@ -728,19 +729,24 @@ fn geometry_with_status(
         });
     }
     if (g.low_battery || done) && state == VisualState::Hud {
-        let primary = (168. * f).min(body_w - 112. * f);
+        let pad = 20. * f;
+        let gap = 7. * f;
+        let btn_h = 28. * f;
+        let btn_y = ly + body_h - btn_h - 10. * f;
+        let skip_w = 68. * f;
+        let primary_w = (body_w - pad * 2. - skip_w - gap).max(96. * f);
         g.done_actions = [
             RectDip {
-                x: lx + 18. * f,
-                y: ly + 55.25 * f,
-                width: 64. * f,
-                height: 34. * f,
+                x: lx + pad,
+                y: btn_y,
+                width: skip_w,
+                height: btn_h,
             },
             RectDip {
-                x: lx + body_w - 18. * f - primary,
-                y: ly + 55.25 * f,
-                width: primary,
-                height: 34. * f,
+                x: lx + pad + skip_w + gap,
+                y: btn_y,
+                width: primary_w,
+                height: btn_h,
             },
         ];
     }
