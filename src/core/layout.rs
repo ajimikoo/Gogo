@@ -384,7 +384,9 @@ pub fn base_metrics_dip(
                 PanelLayoutVariant::Grid
             }
         } else if active_tab == PanelTab::Music {
-            if lyrics_open && has_media {
+            if !has_media {
+                PanelLayoutVariant::General
+            } else if lyrics_open {
                 PanelLayoutVariant::MusicWideLyrics
             } else {
                 PanelLayoutVariant::Music
@@ -744,7 +746,8 @@ fn geometry_with_status(
     }
     if state == VisualState::CompactMusic || state == VisualState::Idle {
         g.cover_size = COVER_COMPACT_DIP * f;
-        g.cover_radius = 6. * f;
+        // Concentric with the 18 DIP pill corner radius and 7 DIP vertical inset (18 - 7 = 11).
+        g.cover_radius = 11. * f;
         g.cover_x = lx + 24. * f - g.cover_size / 2.;
         g.compact_wave_x = lx + body_w - 24. * f - 7. * f;
         g.cover_y = ly + (body_h - g.cover_size) / 2.;
@@ -757,12 +760,10 @@ fn geometry_with_status(
     }
 
     if state == VisualState::Expanded {
-        let pad_h = if work_area.width <= 460. {
-            16.
-        } else if active_tab == PanelTab::Time {
+        let pad_h = if active_tab == PanelTab::Time && work_area.width > 460. {
             22.
         } else {
-            24.
+            16.
         } * f;
         let pad_top = 3. * f;
 
@@ -840,7 +841,8 @@ fn geometry_with_status(
         // Music content and optional lyrics
         let music_top = ly + if wide { 44.5 } else { 42.5 } * f;
         g.cover_size = COVER_EXPANDED_DIP * f;
-        g.cover_radius = 18.0 * f;
+        // Concentric with the outer shell corner radius (R_inner = R_outer - pad_h).
+        g.cover_radius = (g.metrics.corner_radius - pad_h).clamp(10.0 * f, 16.0 * f);
         g.cover_y = music_top;
 
         let _ = has_multi_sessions;
@@ -1422,4 +1424,69 @@ fn done_controls(g: &OverlayGeometry) -> [(HitZone, RectDip); 2] {
         (HitZone::PomodoroDismiss, g.done_actions[0]),
         (HitZone::PomodoroContinue, g.done_actions[1]),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concentric_cover_radius_and_dynamic_no_media_height() {
+        let wa = WorkAreaDip::default();
+
+        let compact = compute_geometry(
+            OverlayShape::Notch,
+            VisualState::CompactMusic,
+            PanelScale::Standard,
+            wa,
+            1.0,
+            false,
+            PanelTab::Music,
+            true,
+        );
+        assert!((compact.cover_radius - 11.0).abs() < 1e-3);
+
+        let music = compute_geometry(
+            OverlayShape::Notch,
+            VisualState::Expanded,
+            PanelScale::Standard,
+            wa,
+            1.0,
+            false,
+            PanelTab::Music,
+            true,
+        );
+        let pad_h = music.cover_x - music.local_body.x;
+        assert!((pad_h - 16.0).abs() < 1e-3);
+        assert!((music.cover_radius - (music.metrics.corner_radius - pad_h)).abs() < 1e-3);
+        assert!((music.metrics.height - MUSIC_PANEL_HEIGHT_DIP).abs() < 1e-3);
+
+        let wide = compute_geometry(
+            OverlayShape::Notch,
+            VisualState::Expanded,
+            PanelScale::Standard,
+            wa,
+            1.0,
+            true,
+            PanelTab::Music,
+            true,
+        );
+        assert!((wide.cover_radius - 14.0).abs() < 1e-3);
+
+        let no_media = compute_geometry(
+            OverlayShape::Notch,
+            VisualState::Expanded,
+            PanelScale::Standard,
+            wa,
+            1.0,
+            false,
+            PanelTab::Music,
+            false,
+        );
+        assert!((no_media.metrics.height - GENERAL_PANEL_HEIGHT_DIP).abs() < 1e-3);
+        assert!(no_media.metrics.height < music.metrics.height);
+        assert!(no_media.play_hit.bottom() <= no_media.local_body.bottom() - 10.0);
+        assert!(no_media.music_vol_hit.bottom() <= no_media.local_body.bottom() - 10.0);
+        assert!(no_media.lyric_hit.bottom() <= no_media.local_body.bottom() - 10.0);
+    }
 }

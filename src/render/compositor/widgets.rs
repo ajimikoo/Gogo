@@ -1068,7 +1068,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
         let icon_sz = 36. * f;
         let gap = 16. * f;
         let total_w = icon_sz + gap + text_w;
-        let start_x = ((u.body_w - total_w) * 0.5).max(24. * f);
+        let start_x = ((u.body_w - total_w) * 0.5).max(16. * f);
         let text_x = start_x + icon_sz + gap;
         let top_y = u.layout.cover.y + 10.45 * f;
         b.glyph(
@@ -1118,13 +1118,18 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
     }
     if u.has_media {
         // Shared album cover
+        let cover_radius = if u.layout.cover_radius > 0.0 {
+            u.layout.cover_radius
+        } else {
+            12.0 * f
+        };
         b.cover(
             ElementId::Cover,
             u.layout.cover,
             u.cover.clone(),
             u.accent,
             u.cover_seed,
-            18.0 * f,
+            cover_radius,
         );
 
         // Track title & artist (extra 2.5 DIP left clip padding prevents glyph overhang clipping)
@@ -1911,7 +1916,7 @@ mod tests {
             (g, build_full_scene(&ui))
         };
         let (g, items) = scene(&state);
-        assert_eq!((g.metrics.width, g.metrics.height), (412., 208.));
+        assert_eq!((g.metrics.width, g.metrics.height), (412., 190.));
         assert!(items
             .iter()
             .any(|i| matches!(&i.ink,Ink::Text{text,..}if text=="Tidak Ada Media")));
