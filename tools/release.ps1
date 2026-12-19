@@ -153,11 +153,9 @@ switch ($Action) {
         }
 
         $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $exeHash = (Get-FileHash -Path $ExePath -Algorithm SHA256).Hash.ToLowerInvariant()
         $sumsPath = Join-Path $OutDir "SHA256SUMS.txt"
         @(
             "$zipHash  $archiveName"
-            "$exeHash  GogoIsland.exe"
         ) | Set-Content -Path $sumsPath -Encoding ASCII
 
         Write-Host "Packaged $zipPath ($zipHash)" -ForegroundColor Green

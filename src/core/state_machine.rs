@@ -619,9 +619,9 @@ impl StateMachine {
             }
             AppEvent::SetHoverOpenDelayMs(ms) => {
                 let normalized = match *ms {
-                    0..=135 => 100,
-                    136..=225 => 170,
-                    _ => 280,
+                    0..=80 => 60,
+                    81..=150 => 100,
+                    _ => 200,
                 };
                 if self.state.config.hover_open_delay_ms != normalized {
                     self.state.config.hover_open_delay_ms = normalized;

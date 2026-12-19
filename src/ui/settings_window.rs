@@ -1,10 +1,9 @@
 //! Native Win32 dark-mode settings window for GogoIsland (zero external UI runtime).
 //!
-//! Modern 4-tab sidebar layout (`Tampilan`, `Widget`, `Perilaku`, `Tentang`) built purely
-//! with Win32 owner-drawn controls (zero legacy Windows comboboxes), `DWMWA_USE_IMMERSIVE_DARK_MODE`,
-//! Laguna-themed dark surfaces, surface-skin cards with material dots, Notch/Capsule shape cards,
-//! segmented scale/language/hover-speed pills, monitor selector pill, fullscreen mode cards,
-//! and a 2-way synced widget reorder list.
+//! System Settings style 4-tab sidebar layout (`Tampilan`, `Widget`, `Perilaku`, `Tentang`)
+//! built purely with Win32 owner-drawn controls, `DWMWA_USE_IMMERSIVE_DARK_MODE`,
+//! grouped inset cards, white-on-dark segmented chips, iOS-style toggle switches,
+//! surface-skin cards, Notch/Capsule preview cards, and a 2-way synced widget reorder list.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -17,40 +16,41 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse, FillRect,
-    GetStockObject, InvalidateRect, Rectangle, RoundRect, SelectObject, SetBkColor, SetBkMode,
-    SetDCBrushColor, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DC_BRUSH,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, NULL_PEN,
-    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
+    EndPaint, FillRect, GetStockObject, InvalidateRect, Rectangle, RoundRect, SelectObject,
+    SetBkColor, SetBkMode, SetDCBrushColor, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DC_BRUSH, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBRUSH,
+    HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED, WC_BUTTONW, WC_STATICW};
+use windows::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, WC_BUTTONW, WC_STATICW,
+};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, GetWindowLongPtrW,
     LoadCursorW, LoadImageW, RegisterClassExW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowTextW, ShowWindow, SystemParametersInfoW, BM_GETCHECK, BM_SETCHECK,
-    BN_CLICKED, BS_AUTOCHECKBOX, BS_OWNERDRAW, BS_PUSHBUTTON, DI_NORMAL, GWLP_USERDATA, HICON,
-    HMENU, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, SPI_GETWORKAREA, SW_HIDE, SW_SHOW,
-    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_KEYDOWN, WM_NCCREATE, WM_PAINT,
-    WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, SystemParametersInfoW, BN_CLICKED, BS_OWNERDRAW,
+    DI_NORMAL, GWLP_USERDATA, HICON, HMENU, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR,
+    SPI_GETWORKAREA, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DRAWITEM,
+    WM_KEYDOWN, WM_NCCREATE, WM_PAINT, WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 const SETTINGS_CLASS: PCWSTR = w!("GogoIslandSettings");
 const SETTINGS_TITLE: PCWSTR = w!("GogoIsland Settings");
-const LOGICAL_WIDTH: f32 = 640.0;
-const LOGICAL_HEIGHT: f32 = 500.0;
-const SIDEBAR_WIDTH: f32 = 164.0;
+const LOGICAL_WIDTH: f32 = 660.0;
+const LOGICAL_HEIGHT: f32 = 530.0;
+const SIDEBAR_WIDTH: f32 = 160.0;
+const CONTENT_X: f32 = SIDEBAR_WIDTH + 20.0; // 180.0
+const CONTENT_W: f32 = LOGICAL_WIDTH - CONTENT_X - 20.0; // 460.0
+const FOOTER_Y: f32 = LOGICAL_HEIGHT - 56.0; // 474.0
 
 const IDI_APP_ICON: usize = 101;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-const BST_UNCHECKED: usize = 0;
-const BST_CHECKED: usize = 1;
 
 // Sidebar tab IDs
 const ID_TAB_APPEARANCE: i32 = 3100;
@@ -61,8 +61,8 @@ const ID_TAB_ABOUT: i32 = 3103;
 // Tab 0: Tampilan
 const ID_SKIN_OLED: i32 = 3201;
 const ID_SKIN_GLASS: i32 = 3202;
-const ID_SKIN_LIGHT: i32 = 3204;
 const ID_SKIN_PAPER: i32 = 3203;
+const ID_SKIN_LIGHT: i32 = 3204;
 const ID_CARD_NOTCH: i32 = 3212;
 const ID_CARD_CAPSULE: i32 = 3205;
 const ID_SCALE_90: i32 = 3206;
@@ -82,9 +82,9 @@ const ID_CHK_LYRICS_ONLINE: i32 = 3311;
 
 // Tab 2: Perilaku
 const ID_BTN_MONITOR: i32 = 3401;
-const ID_HOVER_100: i32 = 3402;
-const ID_HOVER_170: i32 = 3403;
-const ID_HOVER_280: i32 = 3404;
+const ID_HOVER_60: i32 = 3402;
+const ID_HOVER_100: i32 = 3403;
+const ID_HOVER_200: i32 = 3404;
 const ID_CHK_AUTO_HIDE_FS: i32 = 3405;
 const ID_FS_SMART_PEEK: i32 = 3406;
 const ID_FS_TOTAL_HIDE: i32 = 3407;
@@ -101,23 +101,43 @@ const ID_CHK_AUTO_UPDATE: i32 = 3503;
 const ID_BTN_RESET: i32 = 3601;
 const ID_BTN_CLOSE: i32 = 3602;
 
-// Laguna Dark Palette (Win32 COLORREF is 0x00BBGGRR)
-const COLOR_BG: COLORREF = COLORREF(0x0017_110E); // #0E1117
-const COLOR_SIDEBAR_BG: COLORREF = COLORREF(0x001E_1713); // #13171E
-const COLOR_CARD_BG: COLORREF = COLORREF(0x002B_211B); // #1B212B
-const COLOR_CARD_HOVER: COLORREF = COLORREF(0x0037_2A22); // #222A37
-const COLOR_CARD_BORDER: COLORREF = COLORREF(0x004D_3D32); // #323D4D
-const COLOR_DIVIDER: COLORREF = COLORREF(0x0035_2B24); // #242B35
-const COLOR_ACCENT_LAGUNA: COLORREF = COLORREF(0x00FF_840A); // #0A84FF
-const COLOR_ACCENT_SOFT: COLORREF = COLORREF(0x0046_2A13); // #132A46
+// Dark System Settings Palette (Win32 COLORREF is 0x00BBGGRR)
+const COLOR_BG: COLORREF = COLORREF(0x001A_1514); // #14151A
+const COLOR_SIDEBAR_BG: COLORREF = COLORREF(0x0022_1C1B); // #1B1C22
+const COLOR_GROUP_BG: COLORREF = COLORREF(0x0026_201F); // #1F2026
+const COLOR_GROUP_BORDER: COLORREF = COLORREF(0x0035_2D2C); // #2C2D35
+const COLOR_DIVIDER: COLORREF = COLORREF(0x0032_2A29); // #292A32
+const COLOR_NAV_ACTIVE: COLORREF = COLORREF(0x0036_2F2E); // #2E2F36
+const COLOR_NAV_PRESSED: COLORREF = COLORREF(0x002D_2625); // #25262D
+const COLOR_CHIP_BG: COLORREF = COLORREF(0x0030_2827); // #272830
+const COLOR_CHIP_PRESSED: COLORREF = COLORREF(0x003E_3433); // #33343E
+const COLOR_CHIP_BORDER: COLORREF = COLORREF(0x003D_3534); // #34353D
+const COLOR_CHIP_ACTIVE_BG: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF
+const COLOR_CHIP_ACTIVE_TEXT: COLORREF = COLORREF(0x0000_0000); // #000000
+const COLOR_ORDER_ROW_BG: COLORREF = COLORREF(0x002D_2625); // #25262D
+const COLOR_ACCENT_BLUE: COLORREF = COLORREF(0x00FF_840A); // #0A84FF
+const COLOR_ACCENT_BLUE_PRESSED: COLORREF = COLORREF(0x00D8_6C00); // #006CD8
+const COLOR_ACCENT_SOFT: COLORREF = COLORREF(0x003E_2714); // #14273E
+const COLOR_TOGGLE_OFF: COLORREF = COLORREF(0x0050_4847); // #474850
+const COLOR_TOGGLE_ON: COLORREF = COLORREF(0x0058_D130); // #30D158
+const COLOR_TOGGLE_KNOB: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF
 const COLOR_TEXT_PRIMARY: COLORREF = COLORREF(0x00F7_F5F5); // #F5F5F7
-const COLOR_TEXT_MUTED: COLORREF = COLORREF(0x00C4_B3A4); // #A4B3C4
-const COLOR_PREVIEW_SCREEN: COLORREF = COLORREF(0x0056_3E2D); // #2D3E56
+const COLOR_TEXT_MUTED: COLORREF = COLORREF(0x00A0_9898); // #9898A0
+const COLOR_CHIP_TEXT_MUTED: COLORREF = COLORREF(0x00C2_B8B8); // #B8B8C2
+const COLOR_PREVIEW_SCREEN: COLORREF = COLORREF(0x003D_322C); // #2C323D
 
 // Surface material dot colors (0x00BBGGRR)
 const COLOR_DOT_OLED: COLORREF = COLORREF(0x0000_0000); // #000000
-const COLOR_DOT_GLASS: COLORREF = COLORREF(0x0034_2620); // #202634
-const COLOR_DOT_PAPER: COLORREF = COLORREF(0x00F2_F6F7); // #F7F6F2
+const COLOR_DOT_GLASS: COLORREF = COLORREF(0x0034_2824); // #242834
+const COLOR_DOT_PAPER: COLORREF = COLORREF(0x00E6_EFF3); // #F3EFE6
+const COLOR_DOT_LIGHT: COLORREF = COLORREF(0x00EF_ECEA); // #EAECEF
+
+// Sidebar & widget accent dots (0x00BBGGRR)
+const COLOR_BADGE_APPEARANCE: COLORREF = COLORREF(0x00FF_840A); // #0A84FF
+const COLOR_BADGE_WIDGET: COLORREF = COLORREF(0x0048_2DFA); // #FA2D48
+const COLOR_BADGE_BEHAVIOR: COLORREF = COLORREF(0x0058_D130); // #30D158
+const COLOR_BADGE_ABOUT: COLORREF = COLORREF(0x00F2_5EBF); // #BF5AF2
+const COLOR_BADGE_POMODORO: COLORREF = COLORREF(0x000A_9FFF); // #FF9F0A
 
 thread_local! {
     static PENDING_HOST: Cell<isize> = const { Cell::new(0) };
@@ -218,7 +238,7 @@ impl SettingsLabels {
                 tab_behavior: "Behavior".into(),
                 tab_about: "About".into(),
                 sec_skin: "Island Surface".into(),
-                skin_oled: "Apple OLED".into(),
+                skin_oled: "OLED".into(),
                 skin_glass: "Frost Dark".into(),
                 skin_paper: "Warm Paper".into(),
                 sec_shape: "Island Shape".into(),
@@ -238,10 +258,10 @@ impl SettingsLabels {
                 row_lyrics_default: "Open Music Lyrics by default".into(),
                 row_lyrics_online: "Allow online lyrics lookup (lrclib.net)".into(),
                 sec_monitor: "Target Monitor".into(),
-                monitor_auto: "Auto (Primary Monitor)".into(),
+                monitor_auto: "Auto (Primary)".into(),
                 sec_hover_speed: "Hover Open Speed".into(),
                 sec_fullscreen: "Fullscreen".into(),
-                row_auto_hide_fs: "Hide automatically during fullscreen".into(),
+                row_auto_hide_fs: "Hide during fullscreen".into(),
                 fs_smart_peek: "Smart Peek".into(),
                 fs_smart_peek_sub: "Thin top edge handle · hover to peek".into(),
                 fs_total_hide: "Total Hide".into(),
@@ -252,7 +272,7 @@ impl SettingsLabels {
                 row_hotkey: "Global shortcut (Ctrl + Alt + I)".into(),
                 about_desc: "A focus companion & quick controls on top of Windows for daily study and productivity.".into(),
                 about_check_update: "Check for Updates".into(),
-                about_auto_check_update: "Check for updates automatically (once daily on launch)".into(),
+                about_auto_check_update: "Check for updates automatically".into(),
                 about_update_title: "GogoIsland Updates".into(),
                 about_update_body: format!(
                     "You are running GogoIsland v{APP_VERSION}.\n\nGogoIsland has zero telemetry and does not phone home automatically. Visit the GitHub Releases page (ajimikoo/GogoIsland) to check for newer releases."
@@ -268,7 +288,7 @@ impl SettingsLabels {
                 tab_behavior: "Perilaku".into(),
                 tab_about: "Tentang".into(),
                 sec_skin: "Permukaan Island".into(),
-                skin_oled: "Apple OLED".into(),
+                skin_oled: "OLED".into(),
                 skin_glass: "Frost Dark".into(),
                 skin_paper: "Warm Paper".into(),
                 sec_shape: "Bentuk Island".into(),
@@ -286,10 +306,10 @@ impl SettingsLabels {
                 widget_order_hint: "Tersinkron 2 arah dengan Widget Picker di panel Expanded.".into(),
                 sec_lyrics: "Lirik Music".into(),
                 row_lyrics_default: "Lirik Music Default Terbuka".into(),
-                row_lyrics_online: "Izinkan pencarian lirik daring (lrclib.net)".into(),
+                row_lyrics_online: "Pencarian lirik daring (lrclib.net)".into(),
                 sec_monitor: "Monitor Target".into(),
-                monitor_auto: "Otomatis (Monitor Utama)".into(),
-                sec_hover_speed: "Kecepatan Hover Buka".into(),
+                monitor_auto: "Otomatis (Utama)".into(),
+                sec_hover_speed: "Kecepatan Hover".into(),
                 sec_fullscreen: "Mode Layar Penuh".into(),
                 row_auto_hide_fs: "Sembunyikan saat Fullscreen".into(),
                 fs_smart_peek: "Smart Peek".into(),
@@ -302,7 +322,7 @@ impl SettingsLabels {
                 row_hotkey: "Pintasan global (Ctrl + Alt + I)".into(),
                 about_desc: "Teman fokus & kontrol cepat di atas layar Windows untuk belajar dan produktivitas harian.".into(),
                 about_check_update: "Cek Update".into(),
-                about_auto_check_update: "Cek update otomatis (1× sehari saat dibuka)".into(),
+                about_auto_check_update: "Cek update otomatis".into(),
                 about_update_title: "Pembaruan GogoIsland".into(),
                 about_update_body: format!(
                     "Versi terpasang: GogoIsland v{APP_VERSION}.\n\nGogoIsland tidak mengirim telemetri dan tidak mengecek jaringan otomatis. Kunjungi halaman Releases GitHub (ajimikoo/GogoIsland) untuk melihat versi terbaru."
@@ -346,7 +366,7 @@ impl Default for SettingsState {
             shape: 0,
             skin: 0,
             widget_order: [PanelTab::Music, PanelTab::Time, PanelTab::Device],
-            scale: 1,
+            scale: 0,
             language: 0,
             hide_when_idle: false,
             reduced_motion: false,
@@ -355,7 +375,7 @@ impl Default for SettingsState {
             lyrics_online_enabled: true,
             monitor_device: String::new(),
             monitors: Vec::new(),
-            hover_open_delay_ms: 170,
+            hover_open_delay_ms: 100,
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
             startup_enabled: false,
@@ -435,11 +455,16 @@ struct WindowHost {
     dpi_scale: f32,
     bg_brush: HBRUSH,
     sidebar_brush: HBRUSH,
+    group_brush: HBRUSH,
+    order_row_brush: HBRUSH,
     font_title: HFONT,
+    font_brand: HFONT,
     font_section: HFONT,
     font_body: HFONT,
+    font_body_semi: HFONT,
     font_small: HFONT,
     app_icon: HICON,
+    app_icon_small: HICON,
     active_tab: Cell<SettingsTab>,
     suppress_events: Cell<bool>,
     state: std::cell::RefCell<SettingsState>,
@@ -448,45 +473,31 @@ struct WindowHost {
     btn_tabs: [HWND; 4],
 
     // Tab 0: Tampilan
-    lbl_sec_skin: HWND,
     btn_skin: [HWND; 4],
-    lbl_sec_shape: HWND,
     btn_notch: HWND,
     btn_capsule: HWND,
-    lbl_scale: HWND,
     btn_scale: [HWND; 3],
-    lbl_lang: HWND,
     btn_lang: [HWND; 2],
     chk_reduced: HWND,
 
     // Tab 1: Widget
-    lbl_sec_widget: HWND,
-    lbl_widget_hint: HWND,
-    lbl_wrow: [HWND; 2],
     btn_wup: [HWND; 2],
     btn_wdn: [HWND; 2],
-    lbl_sec_lyrics: HWND,
     chk_lyrics: HWND,
     chk_lyrics_online: HWND,
 
     // Tab 2: Perilaku
-    lbl_sec_monitor: HWND,
     btn_monitor: HWND,
-    lbl_sec_hover: HWND,
     btn_hover: [HWND; 3],
-    lbl_sec_fs: HWND,
     chk_auto_hide_fs: HWND,
     btn_fs_smart: HWND,
     btn_fs_total: HWND,
-    lbl_sec_system: HWND,
     chk_startup: HWND,
     chk_hide_idle: HWND,
     chk_hotkey: HWND,
 
     // Tab 3: Tentang
     card_about_logo: HWND,
-    lbl_about_title: HWND,
-    lbl_about_version: HWND,
     lbl_about_desc: HWND,
     btn_check_update: HWND,
     lbl_update_status: HWND,
@@ -507,56 +518,41 @@ impl WindowHost {
     fn tab_controls(&self, tab: SettingsTab) -> Vec<HWND> {
         match tab {
             SettingsTab::Appearance => vec![
-                self.lbl_sec_skin,
                 self.btn_skin[0],
                 self.btn_skin[1],
                 self.btn_skin[2],
                 self.btn_skin[3],
-                self.lbl_sec_shape,
                 self.btn_notch,
                 self.btn_capsule,
-                self.lbl_scale,
                 self.btn_scale[0],
                 self.btn_scale[1],
                 self.btn_scale[2],
-                self.lbl_lang,
                 self.btn_lang[0],
                 self.btn_lang[1],
                 self.chk_reduced,
             ],
             SettingsTab::Widget => vec![
-                self.lbl_sec_widget,
-                self.lbl_widget_hint,
-                self.lbl_wrow[0],
-                self.lbl_wrow[1],
                 self.btn_wup[0],
                 self.btn_wup[1],
                 self.btn_wdn[0],
                 self.btn_wdn[1],
-                self.lbl_sec_lyrics,
                 self.chk_lyrics,
                 self.chk_lyrics_online,
             ],
             SettingsTab::Behavior => vec![
-                self.lbl_sec_monitor,
                 self.btn_monitor,
-                self.lbl_sec_hover,
                 self.btn_hover[0],
                 self.btn_hover[1],
                 self.btn_hover[2],
-                self.lbl_sec_fs,
                 self.chk_auto_hide_fs,
                 self.btn_fs_smart,
                 self.btn_fs_total,
-                self.lbl_sec_system,
                 self.chk_startup,
                 self.chk_hide_idle,
                 self.chk_hotkey,
             ],
             SettingsTab::About => vec![
                 self.card_about_logo,
-                self.lbl_about_title,
-                self.lbl_about_version,
                 self.lbl_about_desc,
                 self.btn_check_update,
                 self.lbl_update_status,
@@ -594,18 +590,6 @@ impl WindowHost {
         }
     }
 
-    fn sync_widget_rows(&self, state: &SettingsState) {
-        let english = state.language == 1;
-        for i in 0..2 {
-            let name = widget_display_name(state.widget_order[i], english);
-            set_text(self.lbl_wrow[i], &format!("{}.  {name}", i + 1));
-            unsafe {
-                let _ = EnableWindow(self.btn_wup[i], i > 0);
-                let _ = EnableWindow(self.btn_wdn[i], i < 1);
-            }
-        }
-    }
-
     fn apply_state(&self, hwnd: HWND, state: &SettingsState) {
         *self.state.borrow_mut() = state.clone();
         self.suppress_events.set(true);
@@ -613,66 +597,33 @@ impl WindowHost {
         let l = &state.labels;
         set_text(hwnd, &l.title_text);
 
-        // Tab 0
-        set_text(self.lbl_sec_skin, &l.sec_skin);
-        set_text(self.lbl_sec_shape, &l.sec_shape);
-        set_text(self.lbl_scale, &l.row_scale);
-        set_text(self.lbl_lang, &l.row_language);
-        set_text(self.chk_reduced, &l.row_reduced_motion);
-        set_checked(self.chk_reduced, state.reduced_motion);
+        // Tab 1: Widget reorder button enable state
+        for i in 0..2 {
+            unsafe {
+                let _ = EnableWindow(self.btn_wup[i], i > 0);
+                let _ = EnableWindow(self.btn_wdn[i], i < 1);
+            }
+        }
 
-        // Tab 1
-        set_text(self.lbl_sec_widget, &l.sec_widget_order);
-        set_text(self.lbl_widget_hint, &l.widget_order_hint);
-        self.sync_widget_rows(state);
-        set_text(self.lbl_sec_lyrics, &l.sec_lyrics);
-        set_text(self.chk_lyrics, &l.row_lyrics_default);
-        set_checked(self.chk_lyrics, state.lyrics_enabled);
-        set_text(self.chk_lyrics_online, &l.row_lyrics_online);
-        set_checked(self.chk_lyrics_online, state.lyrics_online_enabled);
-
-        // Tab 2
-        set_text(self.lbl_sec_monitor, &l.sec_monitor);
-        set_text(self.lbl_sec_hover, &l.sec_hover_speed);
-        set_text(self.lbl_sec_fs, &l.sec_fullscreen);
-        set_text(self.chk_auto_hide_fs, &l.row_auto_hide_fs);
-        set_checked(self.chk_auto_hide_fs, state.auto_hide_fullscreen);
+        // Tab 2: Fullscreen style card enable state
         unsafe {
             let _ = EnableWindow(self.btn_fs_smart, state.auto_hide_fullscreen);
             let _ = EnableWindow(self.btn_fs_total, state.auto_hide_fullscreen);
         }
-        set_text(self.lbl_sec_system, &l.sec_system);
-        set_text(self.chk_startup, &l.row_startup);
-        set_checked(self.chk_startup, state.startup_enabled);
-        set_text(self.chk_hide_idle, &l.row_hide_idle);
-        set_checked(self.chk_hide_idle, state.hide_when_idle);
-        set_text(self.chk_hotkey, &l.row_hotkey);
-        set_checked(self.chk_hotkey, state.hotkey_enabled);
 
-        // Tab 3
-        set_text(self.lbl_about_title, "GogoIsland");
-        set_text(self.lbl_about_version, &format!("v{APP_VERSION}"));
+        // Tab 3: About dynamic text
         set_text(self.lbl_about_desc, &l.about_desc);
-        let btn_label = if state.update_button_text.is_empty() {
-            l.about_check_update.as_str()
-        } else {
-            state.update_button_text.as_str()
-        };
-        set_text(self.btn_check_update, btn_label);
         unsafe {
             let _ = EnableWindow(self.btn_check_update, state.update_button_enabled);
         }
         set_text(self.lbl_update_status, &state.update_status_text);
-        set_text(self.chk_auto_update, &l.about_auto_check_update);
-        set_checked(self.chk_auto_update, state.auto_check_updates);
-
-        // Footer
-        set_text(self.btn_reset, &l.reset_button);
-        set_text(self.btn_close, &l.close_button);
 
         self.suppress_events.set(false);
 
-        // Repaint all owner-drawn controls
+        // Repaint parent canvas (grouped cards, row titles/subtitles) and all owner-drawn controls
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, true);
+        }
         for btn in [
             self.btn_tabs[0],
             self.btn_tabs[1],
@@ -689,13 +640,28 @@ impl WindowHost {
             self.btn_scale[2],
             self.btn_lang[0],
             self.btn_lang[1],
+            self.chk_reduced,
+            self.btn_wup[0],
+            self.btn_wup[1],
+            self.btn_wdn[0],
+            self.btn_wdn[1],
+            self.chk_lyrics,
+            self.chk_lyrics_online,
             self.btn_monitor,
             self.btn_hover[0],
             self.btn_hover[1],
             self.btn_hover[2],
+            self.chk_auto_hide_fs,
             self.btn_fs_smart,
             self.btn_fs_total,
+            self.chk_startup,
+            self.chk_hide_idle,
+            self.chk_hotkey,
             self.card_about_logo,
+            self.btn_check_update,
+            self.chk_auto_update,
+            self.btn_reset,
+            self.btn_close,
         ] {
             if !btn.0.is_null() {
                 unsafe {
@@ -709,16 +675,22 @@ impl WindowHost {
 impl Drop for WindowHost {
     fn drop(&mut self) {
         unsafe {
-            if !self.bg_brush.0.is_null() {
-                let _ = DeleteObject(self.bg_brush.into());
-            }
-            if !self.sidebar_brush.0.is_null() {
-                let _ = DeleteObject(self.sidebar_brush.into());
+            for b in [
+                self.bg_brush,
+                self.sidebar_brush,
+                self.group_brush,
+                self.order_row_brush,
+            ] {
+                if !b.0.is_null() {
+                    let _ = DeleteObject(b.into());
+                }
             }
             for f in [
                 self.font_title,
+                self.font_brand,
                 self.font_section,
                 self.font_body,
+                self.font_body_semi,
                 self.font_small,
             ] {
                 if !f.0.is_null() {
@@ -727,6 +699,9 @@ impl Drop for WindowHost {
             }
             if !self.app_icon.0.is_null() {
                 let _ = DestroyIcon(self.app_icon);
+            }
+            if !self.app_icon_small.0.is_null() {
+                let _ = DestroyIcon(self.app_icon_small);
             }
         }
     }
@@ -778,59 +753,55 @@ impl SettingsHost {
 
         let bg_brush = unsafe { CreateSolidBrush(COLOR_BG) };
         let sidebar_brush = unsafe { CreateSolidBrush(COLOR_SIDEBAR_BG) };
-        let font_title = create_ui_font(dpi_scale, 17.0, FW_BOLD.0 as i32);
-        let font_section = create_ui_font(dpi_scale, 14.0, FW_SEMIBOLD.0 as i32);
+        let group_brush = unsafe { CreateSolidBrush(COLOR_GROUP_BG) };
+        let order_row_brush = unsafe { CreateSolidBrush(COLOR_ORDER_ROW_BG) };
+        let font_title = create_ui_font(dpi_scale, 16.0, FW_BOLD.0 as i32);
+        let font_brand = create_ui_font(dpi_scale, 13.5, FW_BOLD.0 as i32);
+        let font_section = create_ui_font(dpi_scale, 13.0, FW_SEMIBOLD.0 as i32);
         let font_body = create_ui_font(dpi_scale, 12.0, FW_NORMAL.0 as i32);
-        let font_small = create_ui_font(dpi_scale, 11.0, FW_NORMAL.0 as i32);
-        let app_icon = load_app_icon(hinst, s(52.0));
+        let font_body_semi = create_ui_font(dpi_scale, 12.0, FW_SEMIBOLD.0 as i32);
+        let font_small = create_ui_font(dpi_scale, 10.5, FW_NORMAL.0 as i32);
+        let app_icon = load_app_icon(hinst, s(48.0));
+        let app_icon_small = load_app_icon(hinst, s(20.0));
 
         let mut host = Rc::new(WindowHost {
             on_action: Box::new(on_action),
             dpi_scale,
             bg_brush,
             sidebar_brush,
+            group_brush,
+            order_row_brush,
             font_title,
+            font_brand,
             font_section,
             font_body,
+            font_body_semi,
             font_small,
             app_icon,
+            app_icon_small,
             active_tab: Cell::new(SettingsTab::Appearance),
             suppress_events: Cell::new(false),
             state: std::cell::RefCell::new(SettingsState::default()),
             btn_tabs: [HWND::default(); 4],
-            lbl_sec_skin: HWND::default(),
             btn_skin: [HWND::default(); 4],
-            lbl_sec_shape: HWND::default(),
             btn_notch: HWND::default(),
             btn_capsule: HWND::default(),
-            lbl_scale: HWND::default(),
             btn_scale: [HWND::default(); 3],
-            lbl_lang: HWND::default(),
             btn_lang: [HWND::default(); 2],
             chk_reduced: HWND::default(),
-            lbl_sec_widget: HWND::default(),
-            lbl_widget_hint: HWND::default(),
-            lbl_wrow: [HWND::default(); 2],
             btn_wup: [HWND::default(); 2],
             btn_wdn: [HWND::default(); 2],
-            lbl_sec_lyrics: HWND::default(),
             chk_lyrics: HWND::default(),
             chk_lyrics_online: HWND::default(),
-            lbl_sec_monitor: HWND::default(),
             btn_monitor: HWND::default(),
-            lbl_sec_hover: HWND::default(),
             btn_hover: [HWND::default(); 3],
-            lbl_sec_fs: HWND::default(),
             chk_auto_hide_fs: HWND::default(),
             btn_fs_smart: HWND::default(),
             btn_fs_total: HWND::default(),
-            lbl_sec_system: HWND::default(),
             chk_startup: HWND::default(),
             chk_hide_idle: HWND::default(),
             chk_hotkey: HWND::default(),
             card_about_logo: HWND::default(),
-            lbl_about_title: HWND::default(),
-            lbl_about_version: HWND::default(),
             lbl_about_desc: HWND::default(),
             btn_check_update: HWND::default(),
             lbl_update_status: HWND::default(),
@@ -871,7 +842,7 @@ impl SettingsHost {
         }
 
         if let Some(h) = Rc::get_mut(&mut host) {
-            // Sidebar tabs (left 164 DIP)
+            // Sidebar tabs (below 54px brand header)
             let tab_ids = [
                 ID_TAB_APPEARANCE,
                 ID_TAB_WIDGET,
@@ -883,363 +854,323 @@ impl SettingsHost {
                     hwnd,
                     hinst,
                     id,
-                    s(12.0),
-                    s(20.0 + i as f32 * 44.0),
-                    s(SIDEBAR_WIDTH - 24.0),
-                    s(36.0),
+                    s(10.0),
+                    s(56.0 + i as f32 * 36.0),
+                    s(SIDEBAR_WIDTH - 20.0),
+                    s(32.0),
                     h.font_body,
                 );
             }
 
-            let cx = SIDEBAR_WIDTH + 24.0;
-            let cw = LOGICAL_WIDTH - cx - 24.0; // 428 DIP
+            let inner_x = CONTENT_X + 14.0; // 194.0
+            let inner_w = CONTENT_W - 28.0; // 432.0
+            let toggle_w = 36.0;
+            let toggle_h = 20.0;
+            let toggle_x = CONTENT_X + CONTENT_W - 14.0 - toggle_w;
 
             // --- Tab 0: Tampilan ---
-            h.lbl_sec_skin =
-                create_static(hwnd, hinst, cx, 20.0, cw, 20.0, dpi_scale, h.font_section);
-            let skin_gap = 10.0;
-            let skin_w = (cw - skin_gap * 3.0) / 4.0;
+            // Group 1 (y=58..164): Surface skin cards (4 cards inside group)
+            let skin_gap = 8.0;
+            let skin_w = (inner_w - skin_gap * 3.0) / 4.0;
             let skin_ids = [ID_SKIN_OLED, ID_SKIN_GLASS, ID_SKIN_PAPER, ID_SKIN_LIGHT];
             for (i, &id) in skin_ids.iter().enumerate() {
                 h.btn_skin[i] = create_owner_btn(
                     hwnd,
                     hinst,
                     id,
-                    s(cx + i as f32 * (skin_w + skin_gap)),
-                    s(46.0),
+                    s(inner_x + i as f32 * (skin_w + skin_gap)),
+                    s(96.0),
                     s(skin_w),
-                    s(64.0),
+                    s(56.0),
                     h.font_body,
                 );
             }
 
-            h.lbl_sec_shape =
-                create_static(hwnd, hinst, cx, 126.0, cw, 20.0, dpi_scale, h.font_section);
-            let card_gap = 12.0;
-            let card_w = (cw - card_gap) / 2.0;
+            // Group 2 (y=176..290): Shape preview cards (Notch & Capsule)
+            let card_gap = 10.0;
+            let card_w = (inner_w - card_gap) / 2.0;
             h.btn_notch = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CARD_NOTCH,
-                s(cx),
-                s(152.0),
+                s(inner_x),
+                s(210.0),
                 s(card_w),
-                s(88.0),
+                s(68.0),
                 h.font_body,
             );
             h.btn_capsule = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CARD_CAPSULE,
-                s(cx + card_w + card_gap),
-                s(152.0),
+                s(inner_x + card_w + card_gap),
+                s(210.0),
                 s(card_w),
-                s(88.0),
+                s(68.0),
                 h.font_body,
             );
 
-            // Owner-drawn segmented Scale pills (90% / 100% / 115%)
-            h.lbl_scale =
-                create_static(hwnd, hinst, cx, 260.0, 110.0, 22.0, dpi_scale, h.font_body);
-            let seg_x = cx + 116.0;
-            let seg_w = cw - 116.0;
-            let sc_gap = 8.0;
-            let sc_w = (seg_w - sc_gap * 2.0) / 3.0;
+            // Group 3 (y=302..454): Scale chips, Language chips, Reduce Motion toggle
+            let chip_total_w = 186.0;
+            let chip_start_x = CONTENT_X + CONTENT_W - 14.0 - chip_total_w;
+            let chip_gap = 6.0;
+            let sc_w = (chip_total_w - chip_gap * 2.0) / 3.0;
             for (i, &id) in [ID_SCALE_90, ID_SCALE_100, ID_SCALE_115].iter().enumerate() {
                 h.btn_scale[i] = create_owner_btn(
                     hwnd,
                     hinst,
                     id,
-                    s(seg_x + i as f32 * (sc_w + sc_gap)),
-                    s(254.0),
+                    s(chip_start_x + i as f32 * (sc_w + chip_gap)),
+                    s(313.0),
                     s(sc_w),
-                    s(32.0),
+                    s(28.0),
                     h.font_body,
                 );
             }
 
-            // Owner-drawn segmented Language pills (Indonesia / English)
-            h.lbl_lang = create_static(hwnd, hinst, cx, 304.0, 110.0, 22.0, dpi_scale, h.font_body);
-            let lg_w = (seg_w - sc_gap) / 2.0;
+            let lg_w = (chip_total_w - chip_gap) / 2.0;
             for (i, &id) in [ID_LANG_ID, ID_LANG_EN].iter().enumerate() {
                 h.btn_lang[i] = create_owner_btn(
                     hwnd,
                     hinst,
                     id,
-                    s(seg_x + i as f32 * (lg_w + sc_gap)),
-                    s(298.0),
+                    s(chip_start_x + i as f32 * (lg_w + chip_gap)),
+                    s(363.0),
                     s(lg_w),
-                    s(32.0),
+                    s(28.0),
                     h.font_body,
                 );
             }
 
-            h.chk_reduced = create_checkbox(
+            h.chk_reduced = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CHK_REDUCED,
-                cx,
-                346.0,
-                cw,
-                24.0,
-                dpi_scale,
+                s(toggle_x),
+                s(418.0),
+                s(toggle_w),
+                s(toggle_h),
                 h.font_body,
             );
 
             // --- Tab 1: Widget ---
-            h.lbl_sec_widget =
-                create_static(hwnd, hinst, cx, 20.0, cw, 20.0, dpi_scale, h.font_section);
-            h.lbl_widget_hint =
-                create_static(hwnd, hinst, cx, 42.0, cw, 20.0, dpi_scale, h.font_small);
+            // Group 1 (y=58..214): Widget order rows
             let up_ids = [ID_WROW_0_UP, ID_WROW_1_UP];
             let dn_ids = [ID_WROW_0_DN, ID_WROW_1_DN];
             for i in 0..2 {
-                let y = 74.0 + i as f32 * 44.0;
-                h.lbl_wrow[i] = create_static(
-                    hwnd,
-                    hinst,
-                    cx + 8.0,
-                    y + 6.0,
-                    cw - 110.0,
-                    24.0,
-                    dpi_scale,
-                    h.font_body,
-                );
-                h.btn_wup[i] = create_button(
+                let row_y = 104.0 + i as f32 * 52.0;
+                h.btn_wup[i] = create_owner_btn(
                     hwnd,
                     hinst,
                     up_ids[i],
-                    "↑",
-                    cx + cw - 86.0,
-                    y,
-                    38.0,
-                    30.0,
-                    dpi_scale,
+                    s(inner_x + inner_w - 74.0),
+                    s(row_y + 8.0),
+                    s(30.0),
+                    s(28.0),
                     h.font_body,
                 );
-                h.btn_wdn[i] = create_button(
+                h.btn_wdn[i] = create_owner_btn(
                     hwnd,
                     hinst,
                     dn_ids[i],
-                    "↓",
-                    cx + cw - 42.0,
-                    y,
-                    38.0,
-                    30.0,
-                    dpi_scale,
+                    s(inner_x + inner_w - 38.0),
+                    s(row_y + 8.0),
+                    s(30.0),
+                    s(28.0),
                     h.font_body,
                 );
             }
-            h.lbl_sec_lyrics =
-                create_static(hwnd, hinst, cx, 224.0, cw, 20.0, dpi_scale, h.font_section);
-            h.chk_lyrics = create_checkbox(
+
+            // Group 2 (y=226..330): Lyrics toggles
+            h.chk_lyrics = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CHK_LYRICS,
-                cx,
-                252.0,
-                cw,
-                24.0,
-                dpi_scale,
+                s(toggle_x),
+                s(242.0),
+                s(toggle_w),
+                s(toggle_h),
                 h.font_body,
             );
-            h.chk_lyrics_online = create_checkbox(
+            h.chk_lyrics_online = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CHK_LYRICS_ONLINE,
-                cx,
-                284.0,
-                cw,
-                24.0,
-                dpi_scale,
+                s(toggle_x),
+                s(294.0),
+                s(toggle_w),
+                s(toggle_h),
                 h.font_body,
             );
 
             // --- Tab 2: Perilaku ---
-            h.lbl_sec_monitor =
-                create_static(hwnd, hinst, cx, 20.0, cw, 20.0, dpi_scale, h.font_section);
+            // Group 1 (y=58..162): Target Monitor + Hover Open Speed
+            let mon_w = 204.0;
             h.btn_monitor = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_BTN_MONITOR,
-                s(cx),
-                s(46.0),
-                s(cw),
-                s(34.0),
+                s(CONTENT_X + CONTENT_W - 14.0 - mon_w),
+                s(69.0),
+                s(mon_w),
+                s(30.0),
                 h.font_body,
             );
 
-            h.lbl_sec_hover =
-                create_static(hwnd, hinst, cx, 94.0, cw, 20.0, dpi_scale, h.font_section);
-            let pill_gap = 10.0;
-            let pill_w = (cw - pill_gap * 2.0) / 3.0;
-            let hover_ids = [ID_HOVER_100, ID_HOVER_170, ID_HOVER_280];
+            let hover_ids = [ID_HOVER_60, ID_HOVER_100, ID_HOVER_200];
+            let hv_w = (mon_w - chip_gap * 2.0) / 3.0;
             for (i, &id) in hover_ids.iter().enumerate() {
                 h.btn_hover[i] = create_owner_btn(
                     hwnd,
                     hinst,
                     id,
-                    s(cx + i as f32 * (pill_w + pill_gap)),
-                    s(120.0),
-                    s(pill_w),
-                    s(34.0),
+                    s(CONTENT_X + CONTENT_W - 14.0 - mon_w + i as f32 * (hv_w + chip_gap)),
+                    s(122.0),
+                    s(hv_w),
+                    s(28.0),
                     h.font_body,
                 );
             }
 
-            h.lbl_sec_fs =
-                create_static(hwnd, hinst, cx, 168.0, cw, 20.0, dpi_scale, h.font_section);
-            h.chk_auto_hide_fs = create_checkbox(
+            // Group 2 (y=174..304): Fullscreen toggle + Smart Peek / Total Hide cards
+            h.chk_auto_hide_fs = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CHK_AUTO_HIDE_FS,
-                cx,
-                194.0,
-                cw,
-                24.0,
-                dpi_scale,
+                s(toggle_x),
+                s(189.0),
+                s(toggle_w),
+                s(toggle_h),
                 h.font_body,
             );
             h.btn_fs_smart = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_FS_SMART_PEEK,
-                s(cx),
-                s(226.0),
+                s(inner_x),
+                s(232.0),
                 s(card_w),
-                s(62.0),
+                s(60.0),
                 h.font_body,
             );
             h.btn_fs_total = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_FS_TOTAL_HIDE,
-                s(cx + card_w + card_gap),
-                s(226.0),
+                s(inner_x + card_w + card_gap),
+                s(232.0),
                 s(card_w),
-                s(62.0),
+                s(60.0),
                 h.font_body,
             );
 
-            h.lbl_sec_system =
-                create_static(hwnd, hinst, cx, 306.0, cw, 20.0, dpi_scale, h.font_section);
-            h.chk_startup = create_checkbox(
+            // Group 3 (y=316..460): System toggles (3 x 48 DIP rows)
+            h.chk_startup = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CHK_STARTUP,
-                cx,
-                332.0,
-                cw,
-                24.0,
-                dpi_scale,
+                s(toggle_x),
+                s(330.0),
+                s(toggle_w),
+                s(toggle_h),
                 h.font_body,
             );
-            h.chk_hide_idle = create_checkbox(
+            h.chk_hide_idle = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CHK_HIDE_IDLE,
-                cx,
-                362.0,
-                cw,
-                24.0,
-                dpi_scale,
+                s(toggle_x),
+                s(378.0),
+                s(toggle_w),
+                s(toggle_h),
                 h.font_body,
             );
-            h.chk_hotkey = create_checkbox(
+            h.chk_hotkey = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CHK_HOTKEY,
-                cx,
-                392.0,
-                cw,
-                24.0,
-                dpi_scale,
+                s(toggle_x),
+                s(426.0),
+                s(toggle_w),
+                s(toggle_h),
                 h.font_body,
             );
 
             // --- Tab 3: Tentang ---
+            // Group 1 (y=58..188): Hero card
             h.card_about_logo = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_ABOUT_LOGO,
-                s(cx),
-                s(28.0),
-                s(68.0),
-                s(68.0),
+                s(inner_x),
+                s(74.0),
+                s(64.0),
+                s(64.0),
                 h.font_title,
             );
-            h.lbl_about_title = create_static(
+            h.lbl_about_desc = create_static(
                 hwnd,
                 hinst,
-                cx + 84.0,
-                34.0,
-                cw - 84.0,
-                26.0,
-                dpi_scale,
-                h.font_title,
-            );
-            h.lbl_about_version = create_static(
-                hwnd,
-                hinst,
-                cx + 84.0,
-                64.0,
-                cw - 84.0,
-                22.0,
+                inner_x,
+                148.0,
+                inner_w,
+                32.0,
                 dpi_scale,
                 h.font_small,
             );
-            h.lbl_about_desc =
-                create_static(hwnd, hinst, cx, 118.0, cw, 64.0, dpi_scale, h.font_body);
-            h.btn_check_update = create_button(
+
+            // Group 2 (y=200..356): Updates card
+            h.btn_check_update = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_BTN_CHECK_UPDATE,
-                "Cek Update",
-                cx,
-                196.0,
-                210.0,
-                34.0,
-                dpi_scale,
-                h.font_body,
+                s(CONTENT_X + CONTENT_W - 14.0 - 134.0),
+                s(213.0),
+                s(134.0),
+                s(30.0),
+                h.font_body_semi,
             );
-            h.lbl_update_status =
-                create_static(hwnd, hinst, cx, 240.0, cw, 64.0, dpi_scale, h.font_small);
-            h.chk_auto_update = create_checkbox(
+            h.chk_auto_update = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_CHK_AUTO_UPDATE,
-                cx,
-                312.0,
-                cw,
-                24.0,
-                dpi_scale,
+                s(toggle_x),
+                s(272.0),
+                s(toggle_w),
+                s(toggle_h),
                 h.font_body,
             );
+            h.lbl_update_status = create_static(
+                hwnd,
+                hinst,
+                inner_x,
+                314.0,
+                inner_w,
+                34.0,
+                dpi_scale,
+                h.font_small,
+            );
 
-            // Footer buttons
-            h.btn_reset = create_button(
+            // Footer buttons (owner-drawn modern pills)
+            h.btn_reset = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_BTN_RESET,
-                "Reset Default",
-                cx,
-                LOGICAL_HEIGHT - 48.0,
-                124.0,
-                32.0,
-                dpi_scale,
+                s(CONTENT_X),
+                s(FOOTER_Y + 12.0),
+                s(124.0),
+                s(32.0),
                 h.font_body,
             );
-            h.btn_close = create_button(
+            h.btn_close = create_owner_btn(
                 hwnd,
                 hinst,
                 ID_BTN_CLOSE,
-                "Tutup",
-                LOGICAL_WIDTH - 24.0 - 96.0,
-                LOGICAL_HEIGHT - 48.0,
-                96.0,
-                32.0,
-                dpi_scale,
-                h.font_body,
+                s(LOGICAL_WIDTH - 20.0 - 94.0),
+                s(FOOTER_Y + 12.0),
+                s(94.0),
+                s(32.0),
+                h.font_body_semi,
             );
         }
 
@@ -1377,23 +1308,6 @@ fn set_text(hwnd: HWND, text: &str) {
     }
 }
 
-fn set_checked(hwnd: HWND, checked: bool) {
-    unsafe {
-        let _ = SendMessageW(
-            hwnd,
-            BM_SETCHECK,
-            Some(WPARAM(if checked { BST_CHECKED } else { BST_UNCHECKED })),
-            Some(LPARAM(0)),
-        );
-    }
-}
-
-fn is_checked(hwnd: HWND) -> bool {
-    unsafe {
-        SendMessageW(hwnd, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))).0 as usize == BST_CHECKED
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn create_static(
     parent: HWND,
@@ -1418,76 +1332,6 @@ fn create_static(
             s(h_dip),
             Some(parent),
             None,
-            Some(hinst),
-            None,
-        )
-    }
-    .unwrap_or_default();
-    set_font(hwnd, font);
-    hwnd
-}
-
-#[allow(clippy::too_many_arguments)]
-fn create_checkbox(
-    parent: HWND,
-    hinst: HINSTANCE,
-    id: i32,
-    x: f32,
-    y: f32,
-    w_dip: f32,
-    h_dip: f32,
-    dpi_scale: f32,
-    font: HFONT,
-) -> HWND {
-    let s = |v: f32| (v * dpi_scale).round() as i32;
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            WC_BUTTONW,
-            w!(""),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
-            s(x),
-            s(y),
-            s(w_dip),
-            s(h_dip),
-            Some(parent),
-            Some(HMENU(id as isize as *mut _)),
-            Some(hinst),
-            None,
-        )
-    }
-    .unwrap_or_default();
-    set_font(hwnd, font);
-    hwnd
-}
-
-#[allow(clippy::too_many_arguments)]
-fn create_button(
-    parent: HWND,
-    hinst: HINSTANCE,
-    id: i32,
-    label: &str,
-    x: f32,
-    y: f32,
-    w_dip: f32,
-    h_dip: f32,
-    dpi_scale: f32,
-    font: HFONT,
-) -> HWND {
-    let s = |v: f32| (v * dpi_scale).round() as i32;
-    let text = HSTRING::from(label);
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            WC_BUTTONW,
-            &text,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-            s(x),
-            s(y),
-            s(w_dip),
-            s(h_dip),
-            Some(parent),
-            Some(HMENU(id as isize as *mut _)),
             Some(hinst),
             None,
         )
@@ -1569,7 +1413,89 @@ unsafe fn draw_text_in_rect(
     SelectObject(hdc, old_f);
 }
 
-unsafe fn draw_segmented_pill(
+unsafe fn draw_hline(hdc: HDC, left: i32, right: i32, y: i32, color: COLORREF) {
+    let b = CreateSolidBrush(color);
+    let rc = RECT {
+        left,
+        top: y,
+        right,
+        bottom: y + 1,
+    };
+    let _ = FillRect(hdc, &rc, b);
+    let _ = DeleteObject(b.into());
+}
+
+unsafe fn draw_group_box(hdc: HDC, host: &WindowHost, top_dip: f32, bottom_dip: f32) {
+    let s = |v: f32| (v * host.dpi_scale).round() as i32;
+    let rc = RECT {
+        left: s(CONTENT_X),
+        top: s(top_dip),
+        right: s(CONTENT_X + CONTENT_W),
+        bottom: s(bottom_dip),
+    };
+    draw_rounded_card(hdc, rc, COLOR_GROUP_BG, COLOR_GROUP_BORDER, 1, s(12.0));
+}
+
+unsafe fn draw_row_label(
+    hdc: HDC,
+    host: &WindowHost,
+    y_dip: f32,
+    h_dip: f32,
+    right_reserve_dip: f32,
+    title: &str,
+    sub: Option<&str>,
+) {
+    let s = |v: f32| (v * host.dpi_scale).round() as i32;
+    let left = s(CONTENT_X + 14.0);
+    let right = s(CONTENT_X + CONTENT_W - 14.0 - right_reserve_dip);
+    if let Some(sub_text) = sub {
+        let title_rc = RECT {
+            left,
+            top: s(y_dip + 8.0),
+            right,
+            bottom: s(y_dip + h_dip * 0.54),
+        };
+        let sub_rc = RECT {
+            left,
+            top: s(y_dip + h_dip * 0.50),
+            right,
+            bottom: s(y_dip + h_dip - 6.0),
+        };
+        draw_text_in_rect(
+            hdc,
+            host.font_body_semi,
+            COLOR_TEXT_PRIMARY,
+            title,
+            title_rc,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+        );
+        draw_text_in_rect(
+            hdc,
+            host.font_small,
+            COLOR_TEXT_MUTED,
+            sub_text,
+            sub_rc,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+        );
+    } else {
+        let title_rc = RECT {
+            left,
+            top: s(y_dip),
+            right,
+            bottom: s(y_dip + h_dip),
+        };
+        draw_text_in_rect(
+            hdc,
+            host.font_body_semi,
+            COLOR_TEXT_PRIMARY,
+            title,
+            title_rc,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+        );
+    }
+}
+
+unsafe fn draw_segmented_chip(
     host: &WindowHost,
     hdc: HDC,
     rc: RECT,
@@ -1578,38 +1504,31 @@ unsafe fn draw_segmented_pill(
     pressed: bool,
 ) {
     let s = |v: f32| (v * host.dpi_scale).round() as i32;
+    let _ = FillRect(hdc, &rc, host.group_brush);
     let fill = if selected {
-        COLOR_ACCENT_SOFT
+        COLOR_CHIP_ACTIVE_BG
     } else if pressed {
-        COLOR_CARD_HOVER
+        COLOR_CHIP_PRESSED
     } else {
-        COLOR_CARD_BG
+        COLOR_CHIP_BG
     };
     let border = if selected {
-        COLOR_ACCENT_LAGUNA
+        COLOR_CHIP_ACTIVE_BG
     } else {
-        COLOR_CARD_BORDER
+        COLOR_CHIP_BORDER
     };
-    let _ = FillRect(hdc, &rc, host.bg_brush);
-    draw_rounded_card(
-        hdc,
-        rc,
-        fill,
-        border,
-        if selected { s(1.5).max(1) } else { 1 },
-        s(10.0),
-    );
+    draw_rounded_card(hdc, rc, fill, border, 1, s(8.0));
     draw_text_in_rect(
         hdc,
         if selected {
-            host.font_section
+            host.font_body_semi
         } else {
             host.font_body
         },
         if selected {
-            COLOR_TEXT_PRIMARY
+            COLOR_CHIP_ACTIVE_TEXT
         } else {
-            COLOR_TEXT_MUTED
+            COLOR_CHIP_TEXT_MUTED
         },
         label,
         rc,
@@ -1617,41 +1536,473 @@ unsafe fn draw_segmented_pill(
     );
 }
 
+unsafe fn draw_ios_toggle(host: &WindowHost, hdc: HDC, rc: RECT, checked: bool, pressed: bool) {
+    let s = |v: f32| (v * host.dpi_scale).round() as i32;
+    let _ = FillRect(hdc, &rc, host.group_brush);
+    let track_color = if checked {
+        COLOR_TOGGLE_ON
+    } else if pressed {
+        COLOR_CHIP_PRESSED
+    } else {
+        COLOR_TOGGLE_OFF
+    };
+    let h = rc.bottom - rc.top;
+    let track_b = CreateSolidBrush(track_color);
+    let old_b = SelectObject(hdc, track_b.into());
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN));
+    let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, h, h);
+
+    let inset = s(2.0).max(2);
+    let knob_d = (h - inset * 2).max(4);
+    let knob_x = if checked {
+        rc.right - inset - knob_d
+    } else {
+        rc.left + inset
+    };
+    let knob_y = rc.top + inset;
+    let knob_b = CreateSolidBrush(COLOR_TOGGLE_KNOB);
+    SelectObject(hdc, knob_b.into());
+    let _ = Ellipse(hdc, knob_x, knob_y, knob_x + knob_d, knob_y + knob_d);
+
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_p);
+    let _ = DeleteObject(track_b.into());
+    let _ = DeleteObject(knob_b.into());
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_action_button(
+    host: &WindowHost,
+    hdc: HDC,
+    rc: RECT,
+    bg_brush: HBRUSH,
+    label: &str,
+    primary: bool,
+    accent_blue: bool,
+    pressed: bool,
+    disabled: bool,
+) {
+    let s = |v: f32| (v * host.dpi_scale).round() as i32;
+    let _ = FillRect(hdc, &rc, bg_brush);
+    let (fill, border, text_col) = if disabled {
+        (COLOR_CHIP_BG, COLOR_GROUP_BORDER, COLOR_TEXT_MUTED)
+    } else if accent_blue {
+        let f = if pressed {
+            COLOR_ACCENT_BLUE_PRESSED
+        } else {
+            COLOR_ACCENT_BLUE
+        };
+        (f, f, COLOR_TEXT_PRIMARY)
+    } else if primary {
+        let f = if pressed {
+            COLOR_CHIP_TEXT_MUTED
+        } else {
+            COLOR_CHIP_ACTIVE_BG
+        };
+        (f, f, COLOR_CHIP_ACTIVE_TEXT)
+    } else {
+        let f = if pressed {
+            COLOR_CHIP_PRESSED
+        } else {
+            COLOR_CHIP_BG
+        };
+        (f, COLOR_CHIP_BORDER, COLOR_TEXT_PRIMARY)
+    };
+    draw_rounded_card(hdc, rc, fill, border, 1, s(8.0));
+    draw_text_in_rect(
+        hdc,
+        if primary || accent_blue {
+            host.font_body_semi
+        } else {
+            host.font_body
+        },
+        text_col,
+        label,
+        rc,
+        (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
+    );
+}
+
+unsafe fn paint_active_tab_chrome(hdc: HDC, host: &WindowHost) {
+    let s = |v: f32| (v * host.dpi_scale).round() as i32;
+    let state = host.state.borrow();
+    let l = &state.labels;
+    let en = state.language == 1;
+
+    // Topbar tab heading
+    let tab_title = match host.active_tab.get() {
+        SettingsTab::Appearance => &l.tab_appearance,
+        SettingsTab::Widget => &l.tab_widget,
+        SettingsTab::Behavior => &l.tab_behavior,
+        SettingsTab::About => &l.tab_about,
+    };
+    let head_rc = RECT {
+        left: s(CONTENT_X),
+        top: s(12.0),
+        right: s(CONTENT_X + CONTENT_W),
+        bottom: s(44.0),
+    };
+    draw_text_in_rect(
+        hdc,
+        host.font_title,
+        COLOR_TEXT_PRIMARY,
+        tab_title,
+        head_rc,
+        (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+    );
+    draw_hline(
+        hdc,
+        s(SIDEBAR_WIDTH) + 1,
+        s(LOGICAL_WIDTH),
+        s(46.0),
+        COLOR_DIVIDER,
+    );
+
+    let div_l = s(CONTENT_X + 14.0);
+    let div_r = s(CONTENT_X + CONTENT_W - 14.0);
+
+    match host.active_tab.get() {
+        SettingsTab::Appearance => {
+            // Group 1: Island Surface
+            draw_group_box(hdc, host, 58.0, 164.0);
+            draw_row_label(
+                hdc,
+                host,
+                60.0,
+                34.0,
+                0.0,
+                &l.sec_skin,
+                Some(if en {
+                    "Background surface material"
+                } else {
+                    "Material permukaan Dynamic Island"
+                }),
+            );
+
+            // Group 2: Island Shape
+            draw_group_box(hdc, host, 176.0, 290.0);
+            draw_row_label(
+                hdc,
+                host,
+                178.0,
+                32.0,
+                0.0,
+                &l.sec_shape,
+                Some(if en {
+                    "Top-edge Notch or floating Capsule"
+                } else {
+                    "Notch di tepi atas atau Capsule melayang"
+                }),
+            );
+
+            // Group 3: Scale, Language, Reduce Motion
+            draw_group_box(hdc, host, 302.0, 454.0);
+            draw_row_label(
+                hdc,
+                host,
+                302.0,
+                50.0,
+                198.0,
+                &l.row_scale,
+                Some(if en {
+                    "Overall panel size (90% default)"
+                } else {
+                    "Ukuran keseluruhan panel (default 90%)"
+                }),
+            );
+            draw_hline(hdc, div_l, div_r, s(352.0), COLOR_DIVIDER);
+            draw_row_label(
+                hdc,
+                host,
+                352.0,
+                50.0,
+                198.0,
+                &l.row_language,
+                Some(if en {
+                    "Interface & settings language"
+                } else {
+                    "Bahasa antarmuka & pengaturan"
+                }),
+            );
+            draw_hline(hdc, div_l, div_r, s(402.0), COLOR_DIVIDER);
+            draw_row_label(
+                hdc,
+                host,
+                402.0,
+                52.0,
+                48.0,
+                &l.row_reduced_motion,
+                Some(if en {
+                    "Disable spring bounce & smooth transitions"
+                } else {
+                    "Matikan efek pegas & transisi halus"
+                }),
+            );
+        }
+        SettingsTab::Widget => {
+            // Group 1: Widget Order
+            draw_group_box(hdc, host, 58.0, 214.0);
+            draw_row_label(
+                hdc,
+                host,
+                60.0,
+                38.0,
+                0.0,
+                &l.sec_widget_order,
+                Some(&l.widget_order_hint),
+            );
+            for (i, &tab) in state.widget_order.iter().enumerate().take(2) {
+                let row_y = 104.0 + i as f32 * 52.0;
+                let row_rc = RECT {
+                    left: s(CONTENT_X + 14.0),
+                    top: s(row_y),
+                    right: s(CONTENT_X + CONTENT_W - 14.0),
+                    bottom: s(row_y + 44.0),
+                };
+                draw_rounded_card(
+                    hdc,
+                    row_rc,
+                    COLOR_ORDER_ROW_BG,
+                    COLOR_GROUP_BORDER,
+                    1,
+                    s(9.0),
+                );
+
+                // Mini app icon badge
+                let badge_col = match tab {
+                    PanelTab::Music => COLOR_BADGE_WIDGET,
+                    PanelTab::Time => COLOR_BADGE_POMODORO,
+                    PanelTab::Device => COLOR_BADGE_APPEARANCE,
+                };
+                let badge_rc = RECT {
+                    left: row_rc.left + s(10.0),
+                    top: row_rc.top + s(10.0),
+                    right: row_rc.left + s(34.0),
+                    bottom: row_rc.top + s(34.0),
+                };
+                draw_rounded_card(hdc, badge_rc, badge_col, badge_col, 1, s(7.0));
+                let glyph = match tab {
+                    PanelTab::Music => "♪",
+                    PanelTab::Time => "◷",
+                    PanelTab::Device => "⚙",
+                };
+                draw_text_in_rect(
+                    hdc,
+                    host.font_body_semi,
+                    COLOR_TEXT_PRIMARY,
+                    glyph,
+                    badge_rc,
+                    (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
+                );
+
+                let name = widget_display_name(tab, en);
+                let lbl_rc = RECT {
+                    left: row_rc.left + s(44.0),
+                    top: row_rc.top,
+                    right: row_rc.right - s(86.0),
+                    bottom: row_rc.bottom,
+                };
+                draw_text_in_rect(
+                    hdc,
+                    host.font_body_semi,
+                    COLOR_TEXT_PRIMARY,
+                    &format!("{}.  {name}", i + 1),
+                    lbl_rc,
+                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+                );
+            }
+
+            // Group 2: Music Lyrics
+            draw_group_box(hdc, host, 226.0, 330.0);
+            draw_row_label(
+                hdc,
+                host,
+                226.0,
+                52.0,
+                48.0,
+                &l.row_lyrics_default,
+                Some(if en {
+                    "Show synced lyrics panel when Expanded"
+                } else {
+                    "Tampilkan panel lirik otomatis saat Expanded"
+                }),
+            );
+            draw_hline(hdc, div_l, div_r, s(278.0), COLOR_DIVIDER);
+            draw_row_label(
+                hdc,
+                host,
+                278.0,
+                52.0,
+                48.0,
+                &l.row_lyrics_online,
+                Some(if en {
+                    "Fetch synced lyrics from lrclib.net"
+                } else {
+                    "Ambil lirik tersinkron dari lrclib.net"
+                }),
+            );
+        }
+        SettingsTab::Behavior => {
+            // Group 1: Target Monitor + Hover Open Speed
+            draw_group_box(hdc, host, 58.0, 162.0);
+            draw_row_label(
+                hdc,
+                host,
+                58.0,
+                52.0,
+                214.0,
+                &l.sec_monitor,
+                Some(if en {
+                    "Display where the island appears"
+                } else {
+                    "Layar tempat Island ditampilkan"
+                }),
+            );
+            draw_hline(hdc, div_l, div_r, s(110.0), COLOR_DIVIDER);
+            draw_row_label(
+                hdc,
+                host,
+                110.0,
+                52.0,
+                214.0,
+                &l.sec_hover_speed,
+                Some(if en {
+                    "Delay before expanding on hover"
+                } else {
+                    "Jeda sebelum panel terbuka"
+                }),
+            );
+
+            // Group 2: Fullscreen
+            draw_group_box(hdc, host, 174.0, 304.0);
+            draw_row_label(
+                hdc,
+                host,
+                174.0,
+                50.0,
+                48.0,
+                &l.row_auto_hide_fs,
+                Some(if en {
+                    "Step aside during games or fullscreen video"
+                } else {
+                    "Menyingkir otomatis saat game atau video penuh"
+                }),
+            );
+
+            // Group 3: System toggles
+            draw_group_box(hdc, host, 316.0, 460.0);
+            draw_row_label(hdc, host, 316.0, 48.0, 48.0, &l.row_startup, None);
+            draw_hline(hdc, div_l, div_r, s(364.0), COLOR_DIVIDER);
+            draw_row_label(hdc, host, 364.0, 48.0, 48.0, &l.row_hide_idle, None);
+            draw_hline(hdc, div_l, div_r, s(412.0), COLOR_DIVIDER);
+            draw_row_label(hdc, host, 412.0, 48.0, 48.0, &l.row_hotkey, None);
+        }
+        SettingsTab::About => {
+            // Group 1: Hero card
+            draw_group_box(hdc, host, 58.0, 188.0);
+            let title_rc = RECT {
+                left: s(CONTENT_X + 92.0),
+                top: s(78.0),
+                right: s(CONTENT_X + CONTENT_W - 14.0),
+                bottom: s(106.0),
+            };
+            draw_text_in_rect(
+                hdc,
+                host.font_title,
+                COLOR_TEXT_PRIMARY,
+                "GogoIsland",
+                title_rc,
+                (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+            );
+            let ver_rc = RECT {
+                left: s(CONTENT_X + 92.0),
+                top: s(106.0),
+                right: s(CONTENT_X + CONTENT_W - 14.0),
+                bottom: s(130.0),
+            };
+            draw_text_in_rect(
+                hdc,
+                host.font_small,
+                COLOR_TEXT_MUTED,
+                &format!("v{APP_VERSION} · Native Windows"),
+                ver_rc,
+                (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+            );
+
+            // Group 2: Updates
+            draw_group_box(hdc, host, 200.0, 356.0);
+            draw_row_label(
+                hdc,
+                host,
+                202.0,
+                52.0,
+                148.0,
+                &l.about_update_title,
+                Some(if en {
+                    "Zero telemetry · GitHub Releases"
+                } else {
+                    "Tanpa telemetri · Rilis GitHub resmi"
+                }),
+            );
+            draw_hline(hdc, div_l, div_r, s(256.0), COLOR_DIVIDER);
+            draw_row_label(
+                hdc,
+                host,
+                256.0,
+                52.0,
+                48.0,
+                &l.about_auto_check_update,
+                Some(if en {
+                    "Automatic while active · up to once daily"
+                } else {
+                    "Otomatis saat aktif · maks. 1× sehari"
+                }),
+            );
+        }
+    }
+}
+
 unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
     let hdc = dis.hDC;
     let rc = dis.rcItem;
     let id = dis.CtlID as i32;
     let pressed = (dis.itemState.0 & ODS_SELECTED.0) != 0;
+    let disabled = (dis.itemState.0 & ODS_DISABLED.0) != 0;
     let state = host.state.borrow();
     let d = host.dpi_scale;
     let s = |v: f32| (v * d).round() as i32;
 
     match id {
         ID_TAB_APPEARANCE | ID_TAB_WIDGET | ID_TAB_BEHAVIOR | ID_TAB_ABOUT => {
-            let tab = match id {
-                ID_TAB_APPEARANCE => SettingsTab::Appearance,
-                ID_TAB_WIDGET => SettingsTab::Widget,
-                ID_TAB_BEHAVIOR => SettingsTab::Behavior,
-                _ => SettingsTab::About,
+            let (tab, badge_col) = match id {
+                ID_TAB_APPEARANCE => (SettingsTab::Appearance, COLOR_BADGE_APPEARANCE),
+                ID_TAB_WIDGET => (SettingsTab::Widget, COLOR_BADGE_WIDGET),
+                ID_TAB_BEHAVIOR => (SettingsTab::Behavior, COLOR_BADGE_BEHAVIOR),
+                _ => (SettingsTab::About, COLOR_BADGE_ABOUT),
             };
             let active = host.active_tab.get() == tab;
             let fill = if active {
-                COLOR_ACCENT_SOFT
+                COLOR_NAV_ACTIVE
             } else if pressed {
-                COLOR_CARD_HOVER
+                COLOR_NAV_PRESSED
             } else {
                 COLOR_SIDEBAR_BG
             };
-            let border = if active { COLOR_ACCENT_LAGUNA } else { fill };
             let _ = FillRect(hdc, &rc, host.sidebar_brush);
-            draw_rounded_card(
-                hdc,
-                rc,
-                fill,
-                border,
-                if active { s(1.5).max(1) } else { 1 },
-                s(10.0),
-            );
+            draw_rounded_card(hdc, rc, fill, fill, 1, s(8.0));
+
+            // Mini colored indicator dot
+            let dot_sz = s(8.0);
+            let dot_x = rc.left + s(11.0);
+            let dot_y = (rc.top + rc.bottom - dot_sz) / 2;
+            let dot_b = CreateSolidBrush(badge_col);
+            let old_b = SelectObject(hdc, dot_b.into());
+            let old_p = SelectObject(hdc, GetStockObject(NULL_PEN));
+            let _ = Ellipse(hdc, dot_x, dot_y, dot_x + dot_sz, dot_y + dot_sz);
+            SelectObject(hdc, old_b);
+            SelectObject(hdc, old_p);
+            let _ = DeleteObject(dot_b.into());
+
             let label = match tab {
                 SettingsTab::Appearance => &state.labels.tab_appearance,
                 SettingsTab::Widget => &state.labels.tab_widget,
@@ -1659,7 +2010,7 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 SettingsTab::About => &state.labels.tab_about,
             };
             let text_rc = RECT {
-                left: rc.left + s(14.0),
+                left: rc.left + s(27.0),
                 top: rc.top,
                 right: rc.right - s(8.0),
                 bottom: rc.bottom,
@@ -1667,7 +2018,7 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
             draw_text_in_rect(
                 hdc,
                 if active {
-                    host.font_section
+                    host.font_body_semi
                 } else {
                     host.font_body
                 },
@@ -1684,35 +2035,38 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
         ID_SKIN_OLED | ID_SKIN_GLASS | ID_SKIN_PAPER | ID_SKIN_LIGHT => {
             let idx = (id - ID_SKIN_OLED).clamp(0, 3);
             let selected = state.skin == idx;
-            let fill = if pressed {
-                COLOR_CARD_HOVER
+            let fill = if selected {
+                COLOR_ACCENT_SOFT
+            } else if pressed {
+                COLOR_CHIP_PRESSED
             } else {
-                COLOR_CARD_BG
+                COLOR_CHIP_BG
             };
             let border = if selected {
-                COLOR_ACCENT_LAGUNA
+                COLOR_ACCENT_BLUE
             } else {
-                COLOR_CARD_BORDER
+                COLOR_CHIP_BORDER
             };
-            let _ = FillRect(hdc, &rc, host.bg_brush);
+            let _ = FillRect(hdc, &rc, host.group_brush);
             draw_rounded_card(
                 hdc,
                 rc,
                 fill,
                 border,
-                if selected { s(2.0).max(2) } else { 1 },
-                s(12.0),
+                if selected { s(1.5).max(2) } else { 1 },
+                s(10.0),
             );
             let dot_color = match idx {
                 0 => COLOR_DOT_OLED,
                 1 => COLOR_DOT_GLASS,
-                _ => COLOR_DOT_PAPER,
+                2 => COLOR_DOT_PAPER,
+                _ => COLOR_DOT_LIGHT,
             };
             let cx = (rc.left + rc.right) / 2;
-            let cy = rc.top + s(24.0);
-            let r = s(10.0);
+            let cy = rc.top + s(20.0);
+            let r = s(9.0);
             let dot_b = CreateSolidBrush(dot_color);
-            let dot_p = CreatePen(PS_SOLID, 1, COLOR_CARD_BORDER);
+            let dot_p = CreatePen(PS_SOLID, 1, COLOR_CHIP_BORDER);
             let old_b = SelectObject(hdc, dot_b.into());
             let old_p = SelectObject(hdc, dot_p.into());
             let _ = Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
@@ -1728,22 +2082,22 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 _ => "Frost Light",
             };
             let text_rc = RECT {
-                left: rc.left + s(6.0),
-                top: rc.top + s(40.0),
-                right: rc.right - s(6.0),
+                left: rc.left + s(4.0),
+                top: rc.top + s(33.0),
+                right: rc.right - s(4.0),
                 bottom: rc.bottom - s(4.0),
             };
             draw_text_in_rect(
                 hdc,
                 if selected {
-                    host.font_section
+                    host.font_body_semi
                 } else {
                     host.font_small
                 },
                 if selected {
                     COLOR_TEXT_PRIMARY
                 } else {
-                    COLOR_TEXT_MUTED
+                    COLOR_CHIP_TEXT_MUTED
                 },
                 label,
                 text_rc,
@@ -1753,38 +2107,40 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
         ID_CARD_NOTCH | ID_CARD_CAPSULE => {
             let is_capsule = id == ID_CARD_CAPSULE;
             let selected = (state.shape == 1) == is_capsule;
-            let fill = if pressed {
-                COLOR_CARD_HOVER
+            let fill = if selected {
+                COLOR_ACCENT_SOFT
+            } else if pressed {
+                COLOR_CHIP_PRESSED
             } else {
-                COLOR_CARD_BG
+                COLOR_CHIP_BG
             };
             let border = if selected {
-                COLOR_ACCENT_LAGUNA
+                COLOR_ACCENT_BLUE
             } else {
-                COLOR_CARD_BORDER
+                COLOR_CHIP_BORDER
             };
-            let _ = FillRect(hdc, &rc, host.bg_brush);
+            let _ = FillRect(hdc, &rc, host.group_brush);
             draw_rounded_card(
                 hdc,
                 rc,
                 fill,
                 border,
-                if selected { s(2.0).max(2) } else { 1 },
-                s(12.0),
+                if selected { s(1.5).max(2) } else { 1 },
+                s(10.0),
             );
             let pad = s(14.0);
             let scr = RECT {
                 left: rc.left + pad,
-                top: rc.top + s(12.0),
+                top: rc.top + s(9.0),
                 right: rc.right - pad,
-                bottom: rc.top + s(54.0),
+                bottom: rc.top + s(41.0),
             };
-            draw_rounded_card(hdc, scr, COLOR_PREVIEW_SCREEN, COLOR_CARD_BORDER, 1, s(8.0));
-            let island_w = s(56.0);
-            let island_h = s(14.0);
+            draw_rounded_card(hdc, scr, COLOR_PREVIEW_SCREEN, COLOR_CHIP_BORDER, 1, s(7.0));
+            let island_w = s(52.0);
+            let island_h = s(12.0);
             let ix = (scr.left + scr.right - island_w) / 2;
             let iy = if is_capsule {
-                scr.top + s(5.0)
+                scr.top + s(4.0)
             } else {
                 scr.top
             };
@@ -1803,7 +2159,7 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 );
             } else {
                 let _ = Rectangle(hdc, ix, iy, ix + island_w, iy + island_h / 2);
-                let _ = RoundRect(hdc, ix, iy, ix + island_w, iy + island_h, s(10.0), s(10.0));
+                let _ = RoundRect(hdc, ix, iy, ix + island_w, iy + island_h, s(9.0), s(9.0));
             }
             SelectObject(hdc, old_b);
             SelectObject(hdc, old_p);
@@ -1815,22 +2171,22 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 &state.labels.shape_notch
             };
             let text_rc = RECT {
-                left: rc.left + s(8.0),
-                top: rc.top + s(58.0),
-                right: rc.right - s(8.0),
-                bottom: rc.bottom - s(6.0),
+                left: rc.left + s(6.0),
+                top: rc.top + s(44.0),
+                right: rc.right - s(6.0),
+                bottom: rc.bottom - s(4.0),
             };
             draw_text_in_rect(
                 hdc,
                 if selected {
-                    host.font_section
+                    host.font_body_semi
                 } else {
                     host.font_body
                 },
                 if selected {
                     COLOR_TEXT_PRIMARY
                 } else {
-                    COLOR_TEXT_MUTED
+                    COLOR_CHIP_TEXT_MUTED
                 },
                 label,
                 text_rc,
@@ -1844,7 +2200,7 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 1 => &state.labels.scale_100,
                 _ => &state.labels.scale_115,
             };
-            draw_segmented_pill(host, hdc, rc, label, state.scale == idx, pressed);
+            draw_segmented_chip(host, hdc, rc, label, state.scale == idx, pressed);
         }
         ID_LANG_ID | ID_LANG_EN => {
             let idx = (id - ID_LANG_ID).clamp(0, 1);
@@ -1853,27 +2209,63 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
             } else {
                 &state.labels.lang_id
             };
-            draw_segmented_pill(host, hdc, rc, label, state.language == idx, pressed);
+            draw_segmented_chip(host, hdc, rc, label, state.language == idx, pressed);
+        }
+        ID_CHK_REDUCED => draw_ios_toggle(host, hdc, rc, state.reduced_motion, pressed),
+        ID_CHK_LYRICS => draw_ios_toggle(host, hdc, rc, state.lyrics_enabled, pressed),
+        ID_CHK_LYRICS_ONLINE => {
+            draw_ios_toggle(host, hdc, rc, state.lyrics_online_enabled, pressed)
+        }
+        ID_CHK_AUTO_HIDE_FS => draw_ios_toggle(host, hdc, rc, state.auto_hide_fullscreen, pressed),
+        ID_CHK_STARTUP => draw_ios_toggle(host, hdc, rc, state.startup_enabled, pressed),
+        ID_CHK_HIDE_IDLE => draw_ios_toggle(host, hdc, rc, state.hide_when_idle, pressed),
+        ID_CHK_HOTKEY => draw_ios_toggle(host, hdc, rc, state.hotkey_enabled, pressed),
+        ID_CHK_AUTO_UPDATE => draw_ios_toggle(host, hdc, rc, state.auto_check_updates, pressed),
+        ID_WROW_0_UP | ID_WROW_1_UP => {
+            draw_action_button(
+                host,
+                hdc,
+                rc,
+                host.order_row_brush,
+                "↑",
+                false,
+                false,
+                pressed,
+                disabled,
+            );
+        }
+        ID_WROW_0_DN | ID_WROW_1_DN => {
+            draw_action_button(
+                host,
+                hdc,
+                rc,
+                host.order_row_brush,
+                "↓",
+                false,
+                false,
+                pressed,
+                disabled,
+            );
         }
         ID_BTN_MONITOR => {
             let fill = if pressed {
-                COLOR_CARD_HOVER
+                COLOR_CHIP_PRESSED
             } else {
-                COLOR_CARD_BG
+                COLOR_CHIP_BG
             };
-            let _ = FillRect(hdc, &rc, host.bg_brush);
-            draw_rounded_card(hdc, rc, fill, COLOR_CARD_BORDER, 1, s(10.0));
+            let _ = FillRect(hdc, &rc, host.group_brush);
+            draw_rounded_card(hdc, rc, fill, COLOR_CHIP_BORDER, 1, s(8.0));
             let label = current_monitor_label(&state);
             let left_rc = RECT {
-                left: rc.left + s(12.0),
+                left: rc.left + s(10.0),
                 top: rc.top,
-                right: rc.right - s(36.0),
+                right: rc.right - s(26.0),
                 bottom: rc.bottom,
             };
             let right_rc = RECT {
-                left: rc.right - s(32.0),
+                left: rc.right - s(24.0),
                 top: rc.top,
-                right: rc.right - s(12.0),
+                right: rc.right - s(10.0),
                 bottom: rc.bottom,
             };
             draw_text_in_rect(
@@ -1893,10 +2285,10 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
             );
         }
-        ID_HOVER_100 | ID_HOVER_170 | ID_HOVER_280 => {
-            let idx = (id - ID_HOVER_100).clamp(0, 2) as usize;
+        ID_HOVER_60 | ID_HOVER_100 | ID_HOVER_200 => {
+            let idx = (id - ID_HOVER_60).clamp(0, 2) as usize;
             let ms = HOVER_DELAY_PRESETS_MS[idx];
-            draw_segmented_pill(
+            draw_segmented_chip(
                 host,
                 hdc,
                 rc,
@@ -1914,27 +2306,27 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
             } else if selected {
                 COLOR_ACCENT_SOFT
             } else if pressed {
-                COLOR_CARD_HOVER
+                COLOR_CHIP_PRESSED
             } else {
-                COLOR_CARD_BG
+                COLOR_CHIP_BG
             };
             let border = if selected && enabled {
-                COLOR_ACCENT_LAGUNA
+                COLOR_ACCENT_BLUE
             } else {
-                COLOR_CARD_BORDER
+                COLOR_CHIP_BORDER
             };
-            let _ = FillRect(hdc, &rc, host.bg_brush);
+            let _ = FillRect(hdc, &rc, host.group_brush);
             draw_rounded_card(
                 hdc,
                 rc,
                 fill,
                 border,
                 if selected && enabled {
-                    s(1.5).max(1)
+                    s(1.5).max(2)
                 } else {
                     1
                 },
-                s(12.0),
+                s(10.0),
             );
             let title = if is_total {
                 &state.labels.fs_total_hide
@@ -1947,20 +2339,20 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 &state.labels.fs_smart_peek_sub
             };
             let title_rc = RECT {
-                left: rc.left + s(12.0),
-                top: rc.top + s(10.0),
+                left: rc.left + s(11.0),
+                top: rc.top + s(8.0),
                 right: rc.right - s(10.0),
-                bottom: rc.top + s(30.0),
+                bottom: rc.top + s(27.0),
             };
             let sub_rc = RECT {
-                left: rc.left + s(12.0),
-                top: rc.top + s(32.0),
+                left: rc.left + s(11.0),
+                top: rc.top + s(28.0),
                 right: rc.right - s(10.0),
-                bottom: rc.bottom - s(6.0),
+                bottom: rc.bottom - s(5.0),
             };
             draw_text_in_rect(
                 hdc,
-                host.font_section,
+                host.font_body_semi,
                 if enabled {
                     COLOR_TEXT_PRIMARY
                 } else {
@@ -1980,10 +2372,10 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
             );
         }
         ID_ABOUT_LOGO => {
-            let _ = FillRect(hdc, &rc, host.bg_brush);
-            draw_rounded_card(hdc, rc, COLOR_CARD_BG, COLOR_CARD_BORDER, 1, s(16.0));
+            let _ = FillRect(hdc, &rc, host.group_brush);
+            draw_rounded_card(hdc, rc, COLOR_CHIP_BG, COLOR_CHIP_BORDER, 1, s(14.0));
             if !host.app_icon.0.is_null() {
-                let icon_sz = s(48.0);
+                let icon_sz = s(46.0);
                 let ix = rc.left + (rc.right - rc.left - icon_sz) / 2;
                 let iy = rc.top + (rc.bottom - rc.top - icon_sz) / 2;
                 let _ = DrawIconEx(
@@ -1999,31 +2391,75 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 );
             } else {
                 let pill = RECT {
-                    left: rc.left + s(12.0),
-                    top: rc.top + s(20.0),
-                    right: rc.right - s(12.0),
-                    bottom: rc.bottom - s(20.0),
+                    left: rc.left + s(11.0),
+                    top: rc.top + s(19.0),
+                    right: rc.right - s(11.0),
+                    bottom: rc.bottom - s(19.0),
                 };
                 draw_rounded_card(
                     hdc,
                     pill,
                     COLORREF(0x0009_0909),
-                    COLOR_ACCENT_LAGUNA,
+                    COLOR_ACCENT_BLUE,
                     1,
-                    s(14.0),
+                    s(13.0),
                 );
-                let eye_b = CreateSolidBrush(COLOR_ACCENT_LAGUNA);
+                let eye_b = CreateSolidBrush(COLOR_ACCENT_BLUE);
                 let old_b = SelectObject(hdc, eye_b.into());
                 let old_p = SelectObject(hdc, GetStockObject(NULL_PEN));
                 let cy = (pill.top + pill.bottom) / 2;
                 let cx = (pill.left + pill.right) / 2;
-                let er = s(4.0);
-                let _ = Ellipse(hdc, cx - s(9.0) - er, cy - er, cx - s(9.0) + er, cy + er);
-                let _ = Ellipse(hdc, cx + s(9.0) - er, cy - er, cx + s(9.0) + er, cy + er);
+                let er = s(3.5);
+                let _ = Ellipse(hdc, cx - s(8.0) - er, cy - er, cx - s(8.0) + er, cy + er);
+                let _ = Ellipse(hdc, cx + s(8.0) - er, cy - er, cx + s(8.0) + er, cy + er);
                 SelectObject(hdc, old_b);
                 SelectObject(hdc, old_p);
                 let _ = DeleteObject(eye_b.into());
             }
+        }
+        ID_BTN_CHECK_UPDATE => {
+            let label = if state.update_button_text.is_empty() {
+                state.labels.about_check_update.as_str()
+            } else {
+                state.update_button_text.as_str()
+            };
+            draw_action_button(
+                host,
+                hdc,
+                rc,
+                host.group_brush,
+                label,
+                false,
+                true,
+                pressed,
+                disabled,
+            );
+        }
+        ID_BTN_RESET => {
+            draw_action_button(
+                host,
+                hdc,
+                rc,
+                host.bg_brush,
+                &state.labels.reset_button,
+                false,
+                false,
+                pressed,
+                disabled,
+            );
+        }
+        ID_BTN_CLOSE => {
+            draw_action_button(
+                host,
+                hdc,
+                rc,
+                host.bg_brush,
+                &state.labels.close_button,
+                true,
+                false,
+                pressed,
+                disabled,
+            );
         }
         _ => {}
     }
@@ -2051,13 +2487,22 @@ unsafe extern "system" fn settings_wnd_proc(
 
     match msg {
         WM_PAINT => {
-            use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             let s = |v: f32| (v * host.dpi_scale).round() as i32;
             let sb_w = s(SIDEBAR_WIDTH);
             let full_h = s(LOGICAL_HEIGHT);
             let full_w = s(LOGICAL_WIDTH);
+
+            // Main canvas + Sidebar backgrounds
+            let main_rc = RECT {
+                left: sb_w,
+                top: 0,
+                right: full_w,
+                bottom: full_h,
+            };
+            let _ = FillRect(hdc, &main_rc, host.bg_brush);
+
             let sb_rc = RECT {
                 left: 0,
                 top: 0,
@@ -2065,6 +2510,69 @@ unsafe extern "system" fn settings_wnd_proc(
                 bottom: full_h,
             };
             let _ = FillRect(hdc, &sb_rc, host.sidebar_brush);
+
+            // Sidebar brand header
+            if !host.app_icon_small.0.is_null() {
+                let icon_sz = s(20.0);
+                let _ = DrawIconEx(
+                    hdc,
+                    s(14.0),
+                    s(16.0),
+                    host.app_icon_small,
+                    icon_sz,
+                    icon_sz,
+                    0,
+                    None,
+                    DI_NORMAL,
+                );
+            } else {
+                let pill = RECT {
+                    left: s(14.0),
+                    top: s(20.0),
+                    right: s(34.0),
+                    bottom: s(32.0),
+                };
+                draw_rounded_card(
+                    hdc,
+                    pill,
+                    COLORREF(0x0000_0000),
+                    COLOR_ACCENT_BLUE,
+                    1,
+                    s(10.0),
+                );
+            }
+            let brand_rc = RECT {
+                left: s(40.0),
+                top: s(12.0),
+                right: sb_w - s(10.0),
+                bottom: s(40.0),
+            };
+            draw_text_in_rect(
+                hdc,
+                host.font_brand,
+                COLOR_TEXT_PRIMARY,
+                "GogoIsland",
+                brand_rc,
+                (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+            );
+
+            // Sidebar bottom version stamp
+            let ver_rc = RECT {
+                left: s(14.0),
+                top: full_h - s(32.0),
+                right: sb_w - s(10.0),
+                bottom: full_h - s(12.0),
+            };
+            draw_text_in_rect(
+                hdc,
+                host.font_small,
+                COLOR_TEXT_MUTED,
+                &format!("v{APP_VERSION}"),
+                ver_rc,
+                (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+            );
+
+            // Sidebar vertical divider & footer horizontal divider
             let div_brush = CreateSolidBrush(COLOR_DIVIDER);
             let div_rc = RECT {
                 left: sb_w,
@@ -2075,29 +2583,27 @@ unsafe extern "system" fn settings_wnd_proc(
             let _ = FillRect(hdc, &div_rc, div_brush);
             let foot_rc = RECT {
                 left: sb_w + 1,
-                top: full_h - s(60.0),
+                top: s(FOOTER_Y),
                 right: full_w,
-                bottom: full_h - s(60.0) + 1,
+                bottom: s(FOOTER_Y) + 1,
             };
             let _ = FillRect(hdc, &foot_rc, div_brush);
             let _ = DeleteObject(div_brush.into());
+
+            // Active tab grouped inset cards & labels
+            paint_active_tab_chrome(hdc, host);
+
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+        WM_CTLCOLORSTATIC => {
             let hdc = HDC(wparam.0 as *mut _);
             let ctrl = HWND(lparam.0 as *mut _);
-            let is_muted = ctrl == host.lbl_widget_hint || ctrl == host.lbl_about_version;
-            SetTextColor(
-                hdc,
-                if is_muted {
-                    COLOR_TEXT_MUTED
-                } else {
-                    COLOR_TEXT_PRIMARY
-                },
-            );
-            SetBkColor(hdc, COLOR_BG);
-            SetDCBrushColor(hdc, COLOR_BG);
+            let in_group = ctrl == host.lbl_about_desc || ctrl == host.lbl_update_status;
+            let bg = if in_group { COLOR_GROUP_BG } else { COLOR_BG };
+            SetTextColor(hdc, COLOR_TEXT_MUTED);
+            SetBkColor(hdc, bg);
+            SetDCBrushColor(hdc, bg);
             LRESULT(GetStockObject(DC_BRUSH).0 as isize)
         }
         WM_DRAWITEM => {
@@ -2116,8 +2622,8 @@ unsafe extern "system" fn settings_wnd_proc(
                     ID_TAB_ABOUT => host.set_active_tab(hwnd, SettingsTab::About),
                     ID_SKIN_OLED => host.emit(SettingsAction::SetSkin(0)),
                     ID_SKIN_GLASS => host.emit(SettingsAction::SetSkin(1)),
-                    ID_SKIN_LIGHT => host.emit(SettingsAction::SetSkin(3)),
                     ID_SKIN_PAPER => host.emit(SettingsAction::SetSkin(2)),
+                    ID_SKIN_LIGHT => host.emit(SettingsAction::SetSkin(3)),
                     ID_CARD_NOTCH => host.emit(SettingsAction::SetShape(0)),
                     ID_CARD_CAPSULE => host.emit(SettingsAction::SetShape(1)),
                     ID_SCALE_90 => host.emit(SettingsAction::SetScale(0)),
@@ -2125,9 +2631,10 @@ unsafe extern "system" fn settings_wnd_proc(
                     ID_SCALE_115 => host.emit(SettingsAction::SetScale(2)),
                     ID_LANG_ID => host.emit(SettingsAction::SetLanguage(0)),
                     ID_LANG_EN => host.emit(SettingsAction::SetLanguage(1)),
-                    ID_CHK_REDUCED => host.emit(SettingsAction::SetReducedMotion(is_checked(
-                        host.chk_reduced,
-                    ))),
+                    ID_CHK_REDUCED => {
+                        let next = !host.state.borrow().reduced_motion;
+                        host.emit(SettingsAction::SetReducedMotion(next));
+                    }
                     ID_WROW_0_UP | ID_WROW_1_UP => {
                         let idx = ((id - ID_WROW_0_UP) / 2) as usize;
                         let cur = host.state.borrow().widget_order;
@@ -2142,12 +2649,14 @@ unsafe extern "system" fn settings_wnd_proc(
                             host.emit(SettingsAction::SetWidgetOrder(next));
                         }
                     }
-                    ID_CHK_LYRICS => host.emit(SettingsAction::SetLyricsEnabled(is_checked(
-                        host.chk_lyrics,
-                    ))),
-                    ID_CHK_LYRICS_ONLINE => host.emit(SettingsAction::SetLyricsOnlineEnabled(
-                        is_checked(host.chk_lyrics_online),
-                    )),
+                    ID_CHK_LYRICS => {
+                        let next = !host.state.borrow().lyrics_enabled;
+                        host.emit(SettingsAction::SetLyricsEnabled(next));
+                    }
+                    ID_CHK_LYRICS_ONLINE => {
+                        let next = !host.state.borrow().lyrics_online_enabled;
+                        host.emit(SettingsAction::SetLyricsOnlineEnabled(next));
+                    }
                     ID_BTN_MONITOR => {
                         let next = {
                             let st = host.state.borrow();
@@ -2155,37 +2664,42 @@ unsafe extern "system" fn settings_wnd_proc(
                         };
                         host.emit(SettingsAction::SetMonitorDevice(next));
                     }
-                    ID_HOVER_100 => host.emit(SettingsAction::SetHoverOpenDelayMs(
+                    ID_HOVER_60 => host.emit(SettingsAction::SetHoverOpenDelayMs(
                         HOVER_DELAY_PRESETS_MS[0],
                     )),
-                    ID_HOVER_170 => host.emit(SettingsAction::SetHoverOpenDelayMs(
+                    ID_HOVER_100 => host.emit(SettingsAction::SetHoverOpenDelayMs(
                         HOVER_DELAY_PRESETS_MS[1],
                     )),
-                    ID_HOVER_280 => host.emit(SettingsAction::SetHoverOpenDelayMs(
+                    ID_HOVER_200 => host.emit(SettingsAction::SetHoverOpenDelayMs(
                         HOVER_DELAY_PRESETS_MS[2],
                     )),
-                    ID_CHK_AUTO_HIDE_FS => host.emit(SettingsAction::SetAutoHideFullscreen(
-                        is_checked(host.chk_auto_hide_fs),
-                    )),
+                    ID_CHK_AUTO_HIDE_FS => {
+                        let next = !host.state.borrow().auto_hide_fullscreen;
+                        host.emit(SettingsAction::SetAutoHideFullscreen(next));
+                    }
                     ID_FS_SMART_PEEK => host.emit(SettingsAction::SetFullscreenStyle(
                         FullscreenStyle::SmartPeek,
                     )),
                     ID_FS_TOTAL_HIDE => host.emit(SettingsAction::SetFullscreenStyle(
                         FullscreenStyle::TotalHide,
                     )),
-                    ID_CHK_STARTUP => host.emit(SettingsAction::SetStartupEnabled(is_checked(
-                        host.chk_startup,
-                    ))),
-                    ID_CHK_HIDE_IDLE => host.emit(SettingsAction::SetHideWhenIdle(is_checked(
-                        host.chk_hide_idle,
-                    ))),
-                    ID_CHK_HOTKEY => host.emit(SettingsAction::SetHotkeyEnabled(is_checked(
-                        host.chk_hotkey,
-                    ))),
+                    ID_CHK_STARTUP => {
+                        let next = !host.state.borrow().startup_enabled;
+                        host.emit(SettingsAction::SetStartupEnabled(next));
+                    }
+                    ID_CHK_HIDE_IDLE => {
+                        let next = !host.state.borrow().hide_when_idle;
+                        host.emit(SettingsAction::SetHideWhenIdle(next));
+                    }
+                    ID_CHK_HOTKEY => {
+                        let next = !host.state.borrow().hotkey_enabled;
+                        host.emit(SettingsAction::SetHotkeyEnabled(next));
+                    }
                     ID_BTN_CHECK_UPDATE => host.emit(SettingsAction::CheckUpdate),
-                    ID_CHK_AUTO_UPDATE => host.emit(SettingsAction::SetAutoCheckUpdates(
-                        is_checked(host.chk_auto_update),
-                    )),
+                    ID_CHK_AUTO_UPDATE => {
+                        let next = !host.state.borrow().auto_check_updates;
+                        host.emit(SettingsAction::SetAutoCheckUpdates(next));
+                    }
                     ID_BTN_RESET => host.emit(SettingsAction::ResetDefaults),
                     ID_BTN_CLOSE => host.emit(SettingsAction::Close),
                     _ => {}
@@ -2217,6 +2731,8 @@ mod tests {
             assert!(!l.tab_widget.is_empty());
             assert!(!l.tab_behavior.is_empty());
             assert!(!l.tab_about.is_empty());
+            assert_eq!(l.skin_oled, "OLED");
+            assert!(!l.skin_oled.to_ascii_lowercase().contains("apple"));
             let lower_desc = l.about_desc.to_ascii_lowercase();
             assert!(!lower_desc.contains("vram"));
             assert!(!lower_desc.contains("direct2d"));
@@ -2255,11 +2771,12 @@ mod tests {
     #[test]
     fn default_settings_state_matches_fase4_defaults() {
         let s = SettingsState::default();
+        assert_eq!(s.scale, 0);
         assert_eq!(
             s.widget_order,
             [PanelTab::Music, PanelTab::Time, PanelTab::Device]
         );
-        assert_eq!(s.hover_open_delay_ms, 170);
+        assert_eq!(s.hover_open_delay_ms, 100);
         assert!(s.auto_hide_fullscreen);
         assert_eq!(s.fullscreen_style, FullscreenStyle::SmartPeek);
         assert!(!s.lyrics_enabled);

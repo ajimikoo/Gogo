@@ -43,6 +43,8 @@ fn default_release_html_url() -> String {
 pub struct ReleaseInfo {
     pub version: String,
     pub html_url: String,
+    pub asset_name: String,
+    pub is_zip: bool,
     pub download_url: String,
     pub sha256: Option<String>,
     pub sha256_url: Option<String>,
@@ -214,14 +216,14 @@ fn download_and_install(info: &ReleaseInfo) -> UpdateStatus {
         match https_get_url(sum_url, "text/plain", MAX_JSON_BYTES) {
             Ok(bytes) => String::from_utf8(bytes)
                 .ok()
-                .and_then(|s| parse_sha256sums(&s, ASSET_EXE_NAME)),
+                .and_then(|s| parse_sha256sums(&s, &info.asset_name)),
             Err(e) => return UpdateStatus::Error(format!("Gagal mengunduh checksum SHA-256: {e}")),
         }
     } else {
         None
     };
 
-    let exe_bytes = match https_get_url(
+    let payload = match https_get_url(
         &info.download_url,
         "application/octet-stream",
         MAX_EXE_BYTES,
@@ -230,9 +232,24 @@ fn download_and_install(info: &ReleaseInfo) -> UpdateStatus {
         Err(e) => return UpdateStatus::Error(format!("Gagal mengunduh pembaruan: {e}")),
     };
 
-    if let Err(e) = validate_pe_binary(&exe_bytes, expected_sha256.as_deref()) {
-        return UpdateStatus::Error(e);
-    }
+    let exe_bytes = if info.is_zip {
+        if let Err(e) = verify_sha256(&payload, expected_sha256.as_deref()) {
+            return UpdateStatus::Error(e);
+        }
+        let extracted = match extract_exe_from_zip(&payload) {
+            Ok(b) => b,
+            Err(e) => return UpdateStatus::Error(e),
+        };
+        if let Err(e) = validate_pe_binary(&extracted, None) {
+            return UpdateStatus::Error(e);
+        }
+        extracted
+    } else {
+        if let Err(e) = validate_pe_binary(&payload, expected_sha256.as_deref()) {
+            return UpdateStatus::Error(e);
+        }
+        payload
+    };
 
     match atomic_swap_and_restart(&exe_path, &exe_bytes) {
         Ok(()) => UpdateStatus::ReadyToRestart {
@@ -294,6 +311,57 @@ fn move_file_replace(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|e| format!("MoveFileExW: {e}"))
 }
 
+fn verify_sha256(bytes: &[u8], expected_sha256: Option<&str>) -> Result<(), String> {
+    if let Some(expected) = expected_sha256 {
+        let actual = sha256_hex(bytes);
+        if !actual.eq_ignore_ascii_case(expected.trim()) {
+            return Err("Verifikasi SHA-256 gagal — file pembaruan ditolak.".into());
+        }
+    }
+    Ok(())
+}
+
+fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if zip_bytes.len() < 64 || &zip_bytes[..4] != b"PK\x03\x04" {
+        return Err("Arsip pembaruan bukan file ZIP yang valid.".into());
+    }
+    let stage = std::env::temp_dir().join(format!("gogoisland-upd-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage)
+        .map_err(|e| format!("Gagal membuat folder sementara pembaruan: {e}"))?;
+
+    let zip_path = stage.join("update.zip");
+    let write_res = fs::write(&zip_path, zip_bytes);
+    let result = if let Err(e) = write_res {
+        Err(format!("Gagal menyimpan arsip pembaruan sementara: {e}"))
+    } else {
+        let status = Command::new("tar.exe")
+            .args(["-xf"])
+            .arg(&zip_path)
+            .arg("-C")
+            .arg(&stage)
+            .arg(ASSET_EXE_NAME)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        match status {
+            Ok(s) if s.success() => fs::read(stage.join(ASSET_EXE_NAME))
+                .map_err(|e| format!("Gagal membaca {ASSET_EXE_NAME} dari arsip pembaruan: {e}")),
+            Ok(s) => Err(format!(
+                "Gagal mengekstrak arsip pembaruan (exit code {}).",
+                s.code().unwrap_or(-1)
+            )),
+            Err(e) => Err(format!(
+                "Gagal menjalankan ekstraktor ZIP bawaan Windows: {e}"
+            )),
+        }
+    };
+    let _ = fs::remove_dir_all(&stage);
+    result
+}
+
 /// Validate that the downloaded payload is a plausible Windows PE executable
 /// and matches the expected SHA-256 digest (when provided).
 pub fn validate_pe_binary(bytes: &[u8], expected_sha256: Option<&str>) -> Result<(), String> {
@@ -306,13 +374,7 @@ pub fn validate_pe_binary(bytes: &[u8], expected_sha256: Option<&str>) -> Result
     if &bytes[..2] != b"MZ" {
         return Err("File pembaruan bukan executable Windows (.exe) yang valid.".into());
     }
-    if let Some(expected) = expected_sha256 {
-        let actual = sha256_hex(bytes);
-        if !actual.eq_ignore_ascii_case(expected.trim()) {
-            return Err("Verifikasi SHA-256 gagal — file pembaruan ditolak.".into());
-        }
-    }
-    Ok(())
+    verify_sha256(bytes, expected_sha256)
 }
 
 /// Check whether a host is an allowed GitHub release endpoint.
@@ -526,8 +588,17 @@ pub fn parse_release_json(
         .and_then(|a| a.as_array())
         .ok_or_else(|| "Daftar asset rilis tidak ditemukan.".to_string())?;
 
-    let mut exe_url: Option<String> = None;
-    let mut exe_digest: Option<String> = None;
+    let parse_digest = |asset: &serde_json::Value| -> Option<String> {
+        let hex = asset
+            .get("digest")
+            .and_then(|x| x.as_str())?
+            .strip_prefix("sha256:")?;
+        (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| hex.to_ascii_lowercase())
+    };
+
+    let mut zip_asset: Option<(String, String, Option<String>)> = None;
+    let mut exe_asset: Option<(String, String, Option<String>)> = None;
     let mut sha256_url: Option<String> = None;
 
     for asset in assets {
@@ -537,16 +608,13 @@ pub fn parse_release_json(
         let Some(url) = asset.get("browser_download_url").and_then(|u| u.as_str()) else {
             continue;
         };
-        if name.eq_ignore_ascii_case(ASSET_EXE_NAME) {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("gogoisland") && lower.ends_with(".zip") {
             parse_https_url(url)?;
-            exe_url = Some(url.to_string());
-            if let Some(d) = asset.get("digest").and_then(|x| x.as_str()) {
-                if let Some(hex) = d.strip_prefix("sha256:") {
-                    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                        exe_digest = Some(hex.to_ascii_lowercase());
-                    }
-                }
-            }
+            zip_asset = Some((name.to_string(), url.to_string(), parse_digest(asset)));
+        } else if name.eq_ignore_ascii_case(ASSET_EXE_NAME) {
+            parse_https_url(url)?;
+            exe_asset = Some((name.to_string(), url.to_string(), parse_digest(asset)));
         } else if (name.eq_ignore_ascii_case("SHA256SUMS.txt")
             || name.eq_ignore_ascii_case("GogoIsland.exe.sha256")
             || name.eq_ignore_ascii_case("checksums.txt"))
@@ -556,15 +624,23 @@ pub fn parse_release_json(
         }
     }
 
-    let download_url = exe_url.ok_or_else(|| {
-        format!("Asset {ASSET_EXE_NAME} tidak ditemukan pada rilis v{latest_version}.")
-    })?;
+    let (asset_name, download_url, sha256, is_zip) = if let Some((n, u, d)) = zip_asset {
+        (n, u, d, true)
+    } else if let Some((n, u, d)) = exe_asset {
+        (n, u, d, false)
+    } else {
+        return Err(format!(
+            "Paket rilis portable ZIP atau {ASSET_EXE_NAME} tidak ditemukan pada rilis v{latest_version}."
+        ));
+    };
 
     Ok(Some(ReleaseInfo {
         version: latest_version,
         html_url,
+        asset_name,
+        is_zip,
         download_url,
-        sha256: exe_digest,
+        sha256,
         sha256_url,
     }))
 }
@@ -841,12 +917,49 @@ mod tests {
             .unwrap()
             .expect("v0.4.0 must be newer than 0.3.1");
         assert_eq!(info.version, "0.4.0");
+        assert_eq!(info.asset_name, "GogoIsland.exe");
+        assert!(!info.is_zip);
         assert_eq!(
             info.sha256.as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
         assert!(info.sha256_url.is_some());
         assert!(parse_release_json(&sample, "0.4.0").unwrap().is_none());
+    }
+
+    #[test]
+    fn parse_release_json_prefers_portable_zip_over_legacy_exe() {
+        let base = format!("https://{WEB_HOST}/{REPO_SLUG}/releases");
+        let sample = format!(
+            r#"{{
+            "tag_name": "v0.4.0",
+            "html_url": "{base}/tag/v0.4.0",
+            "assets": [
+                {{
+                    "name": "GogoIsland-v0.4.0-Setup.exe",
+                    "browser_download_url": "{base}/download/v0.4.0/GogoIsland-v0.4.0-Setup.exe"
+                }},
+                {{
+                    "name": "GogoIsland-v0.4.0-win-x64.zip",
+                    "browser_download_url": "{base}/download/v0.4.0/GogoIsland-v0.4.0-win-x64.zip",
+                    "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                }},
+                {{
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "{base}/download/v0.4.0/SHA256SUMS.txt"
+                }}
+            ]
+        }}"#
+        );
+        let info = parse_release_json(&sample, "0.3.3")
+            .unwrap()
+            .expect("v0.4.0 must be newer than 0.3.3");
+        assert_eq!(info.asset_name, "GogoIsland-v0.4.0-win-x64.zip");
+        assert!(info.is_zip);
+        assert_eq!(
+            info.sha256.as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
     }
 
     #[test]

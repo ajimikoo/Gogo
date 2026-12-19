@@ -975,15 +975,9 @@ impl ContentScene {
                                 )?;
                             }
                         } else {
-                            let groove = mood(ui) == Mood::Music;
-                            let ms = if groove { 1100 } else { 4800 };
-                            span.duration = ms * TICKS_PER_MS;
+                            span.duration = 4800 * TICKS_PER_MS;
                             anim.SetDuration(span)?;
-                            let frames = if groove {
-                                [(0., 1.), (0.4, 0.8), (0.6, 1.06), (1., 1.)]
-                            } else {
-                                [(0., 1.), (0.95, 1.), (0.975, 0.12), (1., 1.)]
-                            };
+                            let frames = [(0., 1.), (0.95, 1.), (0.975, 0.12), (1., 1.)];
                             for (t, y) in frames {
                                 anim.InsertKeyFrame(t, Vector3 { x: 1., y, z: 1. })?;
                             }

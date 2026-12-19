@@ -17,9 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
     GetSystemMetrics, LoadIconW, LoadImageW, PostMessageW, RegisterWindowMessageW,
     SetForegroundWindow, TrackPopupMenu, HICON, HMENU, ICONINFO, IDI_APPLICATION, IMAGE_ICON,
-    LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MF_CHECKED, MF_SEPARATOR, MF_STRING, SM_CXSMICON,
-    SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_CONTEXTMENU,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 use crate::core::i18n::ui_strings;
@@ -31,10 +31,8 @@ pub const WM_TRAY_ICON: u32 = WM_APP + 10;
 
 const TRAY_ICON_ID: u32 = 1;
 
-const CMD_TOGGLE_PANEL: u32 = 2001;
 const CMD_OPEN_SETTINGS: u32 = 2002;
-const CMD_PAUSE_DISPLAY: u32 = 2012;
-const CMD_OPEN_UPDATE: u32 = 2020;
+const CMD_CHECK_UPDATE: u32 = 2020;
 const CMD_QUIT: u32 = 2099;
 
 const NIN_SELECT: u32 = 1024; // WM_USER + 0
@@ -43,9 +41,8 @@ const NIN_KEYSELECT: u32 = 1025; // WM_USER + 1
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
     ShowPanel,
-    TogglePauseDisplay,
     Settings,
-    OpenUpdate,
+    CheckUpdate,
     Quit,
 }
 
@@ -70,6 +67,7 @@ pub struct TrayManager {
 impl TrayManager {
     /// Register the tray icon (`uID = 1`) with callback message `callback_msg`.
     pub fn new(hwnd: HWND, callback_msg: u32) -> Self {
+        sync_windows_menu_theme();
         let (icon, owns_icon) = match load_resource_icon().or_else(create_app_icon) {
             Some(icon) => (icon, true),
             None => match unsafe { LoadIconW(None, IDI_APPLICATION) } {
@@ -265,33 +263,19 @@ impl TrayManager {
         let lang = *self.language.lock().unwrap_or_else(|e| e.into_inner());
         let s = ui_strings(lang);
 
-        let check = |on: bool| {
-            if on {
-                MF_STRING | MF_CHECKED
-            } else {
-                MF_STRING
-            }
-        };
+        sync_windows_menu_theme();
 
         unsafe {
             let menu = CreatePopupMenu().ok()?;
 
-            append_item(menu, MF_STRING, CMD_TOGGLE_PANEL, s.tray_show_panel);
-            append_item(
-                menu,
-                check(state.tray_paused),
-                CMD_PAUSE_DISPLAY,
-                s.tray_pause_display,
-            );
-            append_item(menu, MF_SEPARATOR, 0, "");
             append_item(menu, MF_STRING, CMD_OPEN_SETTINGS, s.tray_settings);
-            if let Some(ver) = &state.update_available_version {
-                let label = match lang {
-                    Language::En => format!("Update available (v{ver})"),
-                    Language::Id => format!("Update tersedia (v{ver})"),
-                };
-                append_item(menu, MF_STRING, CMD_OPEN_UPDATE, &label);
-            }
+            let update_label = match (&state.update_available_version, lang) {
+                (Some(ver), Language::En) => format!("Update available (v{ver})"),
+                (Some(ver), Language::Id) => format!("Update tersedia (v{ver})"),
+                (None, Language::En) => "Check for Updates".to_string(),
+                (None, Language::Id) => "Cek Update".to_string(),
+            };
+            append_item(menu, MF_STRING, CMD_CHECK_UPDATE, &update_label);
             append_item(menu, MF_SEPARATOR, 0, "");
             append_item(menu, MF_STRING, CMD_QUIT, s.tray_quit);
 
@@ -329,12 +313,39 @@ impl Drop for TrayManager {
     }
 }
 
+/// Sync Win32 popup menus with the current Windows Light/Dark app theme
+/// via `uxtheme.dll` ordinals 135 (`SetPreferredAppMode(AllowDark)`) and
+/// 136 (`FlushMenuThemes`). Safe no-op on older Windows builds.
+fn sync_windows_menu_theme() {
+    use windows::core::PCSTR;
+    use windows::Win32::Foundation::FreeLibrary;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    const PREFERRED_APP_MODE_ALLOW_DARK: i32 = 1;
+    const ORD_SET_PREFERRED_APP_MODE: usize = 135;
+    const ORD_FLUSH_MENU_THEMES: usize = 136;
+
+    unsafe {
+        let Ok(uxtheme) = LoadLibraryW(w!("uxtheme.dll")) else {
+            return;
+        };
+        if let Some(proc) = GetProcAddress(uxtheme, PCSTR(ORD_SET_PREFERRED_APP_MODE as *const u8))
+        {
+            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(proc);
+            let _ = set_mode(PREFERRED_APP_MODE_ALLOW_DARK);
+        }
+        if let Some(proc) = GetProcAddress(uxtheme, PCSTR(ORD_FLUSH_MENU_THEMES as *const u8)) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(proc);
+            flush();
+        }
+        let _ = FreeLibrary(uxtheme);
+    }
+}
+
 fn command_from_id(id: u32) -> Option<TrayCommand> {
     match id {
-        CMD_TOGGLE_PANEL => Some(TrayCommand::ShowPanel),
-        CMD_PAUSE_DISPLAY => Some(TrayCommand::TogglePauseDisplay),
         CMD_OPEN_SETTINGS => Some(TrayCommand::Settings),
-        CMD_OPEN_UPDATE => Some(TrayCommand::OpenUpdate),
+        CMD_CHECK_UPDATE => Some(TrayCommand::CheckUpdate),
         CMD_QUIT => Some(TrayCommand::Quit),
         _ => None,
     }
@@ -487,20 +498,12 @@ mod tests {
     #[test]
     fn menu_ids_map_to_commands() {
         assert_eq!(
-            command_from_id(CMD_TOGGLE_PANEL),
-            Some(TrayCommand::ShowPanel)
-        );
-        assert_eq!(
-            command_from_id(CMD_PAUSE_DISPLAY),
-            Some(TrayCommand::TogglePauseDisplay)
-        );
-        assert_eq!(
             command_from_id(CMD_OPEN_SETTINGS),
             Some(TrayCommand::Settings)
         );
         assert_eq!(
-            command_from_id(CMD_OPEN_UPDATE),
-            Some(TrayCommand::OpenUpdate)
+            command_from_id(CMD_CHECK_UPDATE),
+            Some(TrayCommand::CheckUpdate)
         );
         assert_eq!(command_from_id(CMD_QUIT), Some(TrayCommand::Quit));
         assert_eq!(command_from_id(0), None);

@@ -610,6 +610,7 @@ fn geometry_from_app_state_matches_flags() {
         panel_open: true,
         ..Default::default()
     };
+    st.config.scale = PanelScale::Standard;
     st.config.lyrics_enabled = true;
     st.media = Some(real_track("a", "T", "A"));
     st.active_mode = PanelMode::Music;
@@ -990,6 +991,7 @@ fn hud_shows_volume_mute_brightness_and_expires_without_interrupting_panel() {
 #[test]
 fn simulated_playlist_play_pause_prev_next_seek_and_clear() {
     let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SetScale(PanelScale::Standard), 0);
     let fx = sm.handle_event(&AppEvent::ToggleSimulatedMedia, 100);
     assert!(fx.track_changed && fx.visual_changed);
     assert!(sm.state().media.as_ref().unwrap().simulated);
@@ -1325,7 +1327,7 @@ fn config_setters_and_reset_defaults_keep_language() {
     );
     assert!(fx.save_config && fx.sync_tray && fx.immediate);
     assert_eq!(sm.state().config.shape, OverlayShape::Notch);
-    assert_eq!(sm.state().config.scale, PanelScale::Standard);
+    assert_eq!(sm.state().config.scale, PanelScale::Small);
     assert_eq!(sm.state().config.language, Language::En);
     assert!(!sm.state().config.hide_when_idle);
     assert!(!sm.state().config.lyrics_enabled);
@@ -2541,6 +2543,7 @@ fn playing_youtube_replaces_preferred_paused_spotify_and_returns_when_paused() {
 #[test]
 fn pomodoro_completion_persists_and_counts_only_focus() {
     let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SetScale(PanelScale::Standard), 0);
     sm.handle_event(&AppEvent::TimerSetMinutes(15), 0);
     sm.handle_event(&AppEvent::TimerToggle, 1);
     for session in 1..=4 {
@@ -2587,6 +2590,7 @@ fn pomodoro_completion_persists_and_counts_only_focus() {
 #[test]
 fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SetScale(PanelScale::Standard), 0);
     let mut d = DeviceStatus {
         has_battery: true,
         battery_pct: 16,
@@ -2656,6 +2660,7 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
 #[test]
 fn laptop_is_read_only_and_only_empty_slots_offer_connect() {
     let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SetScale(PanelScale::Standard), 0);
     sm.handle_event(&AppEvent::PointerHoverChanged(true), 0);
     sm.handle_event(&AppEvent::SelectMode(PanelMode::Device), 1);
     assert_eq!(sm.state().active_tab, PanelTab::Music); // Exercise the legacy device hit map in isolation.

@@ -157,12 +157,14 @@ pub(super) struct RetainedShell {
     pub(super) body_visual: ShapeVisual,
     pub(super) body_geom: CompositionRoundedRectangleGeometry,
     pub(super) body_brush: CompositionColorBrush,
+    body_stroke_brush: CompositionColorBrush,
     pub(super) left_shoulder: SpriteVisual,
     pub(super) right_shoulder: SpriteVisual,
     pub(super) content_clip: InsetClip,
     shoulder_surfaces: Option<(CompositionDrawingSurface, CompositionDrawingSurface)>,
     shoulder_cache_key: Option<(u32, SurfaceSkin)>,
     body_shape: CompositionSpriteShape,
+    current_stroke: Option<((u8, u8, u8, u8), u32)>,
     smart_peek_visual: bool,
     track: Option<ShellAnimTrack>,
     current_target: Option<ShellTarget>,
@@ -192,14 +194,15 @@ impl RetainedShell {
             G: 3,
             B: 5,
         })?;
-        let body_shape = c.CreateSpriteShapeWithGeometry(&body_geom)?;
-        body_shape.SetFillBrush(&body_brush)?;
-        body_shape.SetStrokeBrush(&c.CreateColorBrushWithColor(Color {
-            A: 31,
+        let body_stroke_brush = c.CreateColorBrushWithColor(Color {
+            A: 38,
             R: 255,
             G: 255,
             B: 255,
-        })?)?;
+        })?;
+        let body_shape = c.CreateSpriteShapeWithGeometry(&body_geom)?;
+        body_shape.SetFillBrush(&body_brush)?;
+        body_shape.SetStrokeBrush(&body_stroke_brush)?;
         body_shape.SetStrokeThickness(0.)?;
         let body_visual = c.CreateShapeVisual()?;
         body_visual.Shapes()?.Append(&body_shape)?;
@@ -218,12 +221,14 @@ impl RetainedShell {
             body_visual,
             body_geom,
             body_brush,
+            body_stroke_brush,
             left_shoulder,
             right_shoulder,
             content_clip,
             shoulder_surfaces: None,
             shoulder_cache_key: None,
             body_shape,
+            current_stroke: None,
             smart_peek_visual: false,
             track: None,
             current_target: None,
@@ -340,13 +345,8 @@ impl RetainedShell {
             G: g,
             B: b,
         })?;
-        self.body_shape.SetStrokeThickness(
-            if matches!(skin, SurfaceSkin::FrostedGlass | SurfaceSkin::FrostLight) {
-                0.75
-            } else {
-                0.
-            },
-        )?;
+        // Invalidate cached key-line stroke so `set_key_line` re-applies for the new skin.
+        self.current_stroke = None;
         let dim = (32.0 * dpi).round().clamp(32.0, 128.0);
         let surface = graphics.CreateDrawingSurface(
             Size {
@@ -420,6 +420,29 @@ impl RetainedShell {
         Ok(())
     }
 
+    pub(super) fn set_key_line(
+        &mut self,
+        skin: SurfaceSkin,
+        accent: Option<(u8, u8, u8)>,
+        smart_peek: bool,
+    ) -> Result<()> {
+        let (rgba, thickness) = key_line_style(skin, accent, smart_peek);
+        let key = (rgba, (thickness * 100.0).round() as u32);
+        if self.current_stroke == Some(key) {
+            return Ok(());
+        }
+        let (r, g, b, a) = rgba;
+        self.body_stroke_brush.SetColor(Color {
+            A: a,
+            R: r,
+            G: g,
+            B: b,
+        })?;
+        self.body_shape.SetStrokeThickness(thickness)?;
+        self.current_stroke = Some(key);
+        Ok(())
+    }
+
     pub(super) fn set_smart_peek_visual(
         &mut self,
         c: &Compositor,
@@ -436,6 +459,7 @@ impl RetainedShell {
                 B: 218,
             })?;
             self.body_shape.SetStrokeThickness(0.0)?;
+            self.current_stroke = Some(((0, 0, 0, 0), 0));
             self.body_visual.StopAnimation(&opacity_prop)?;
             if duration_ms > 0 && !self.smart_peek_visual {
                 let anim = c.CreateScalarKeyFrameAnimation()?;
@@ -457,13 +481,7 @@ impl RetainedShell {
                 G: g,
                 B: b,
             })?;
-            self.body_shape.SetStrokeThickness(
-                if matches!(skin, SurfaceSkin::FrostedGlass | SurfaceSkin::FrostLight) {
-                    0.75
-                } else {
-                    0.0
-                },
-            )?;
+            self.current_stroke = None;
             self.body_visual.StopAnimation(&opacity_prop)?;
             if duration_ms > 0 {
                 let anim = c.CreateScalarKeyFrameAnimation()?;
@@ -658,9 +676,53 @@ fn build_shoulder_surface(
     Ok(surface)
 }
 
+/// Apple HIG Dynamic Island key-line style: subtle tinted 1 DIP outline on dark
+/// surfaces so the island stays cleanly separated from dark desktop windows.
+pub(super) fn key_line_style(
+    skin: SurfaceSkin,
+    accent: Option<(u8, u8, u8)>,
+    smart_peek: bool,
+) -> ((u8, u8, u8, u8), f32) {
+    if smart_peek {
+        return ((0, 0, 0, 0), 0.0);
+    }
+    match skin {
+        SurfaceSkin::AppleOled => match accent {
+            Some((r, g, b)) => ((r, g, b, 56), 1.0),
+            None => ((255, 255, 255, 38), 1.0),
+        },
+        SurfaceSkin::FrostedGlass => match accent {
+            Some((r, g, b)) => ((r, g, b, 52), 1.0),
+            None => ((255, 255, 255, 36), 0.75),
+        },
+        SurfaceSkin::FrostLight => ((29, 29, 31, 28), 0.75),
+        SurfaceSkin::WarmPaper => ((0, 0, 0, 0), 0.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_line_tints_dark_skins_and_disables_in_smart_peek() {
+        assert_eq!(
+            key_line_style(SurfaceSkin::AppleOled, Some((250, 92, 124)), false),
+            ((250, 92, 124, 56), 1.0)
+        );
+        assert_eq!(
+            key_line_style(SurfaceSkin::AppleOled, None, false),
+            ((255, 255, 255, 38), 1.0)
+        );
+        assert_eq!(
+            key_line_style(SurfaceSkin::AppleOled, Some((250, 92, 124)), true),
+            ((0, 0, 0, 0), 0.0)
+        );
+        assert_eq!(
+            key_line_style(SurfaceSkin::WarmPaper, Some((250, 92, 124)), false),
+            ((0, 0, 0, 0), 0.0)
+        );
+    }
 
     #[test]
     fn ease_out_is_monotonic_and_bounded() {

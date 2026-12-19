@@ -172,9 +172,9 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
     if !lyric && !u.timer_running {
         let (hh, mm) = u.clock_text.split_once(':').unwrap_or(("00", "00"));
         for (id, dx, w, text) in [
-            (ElementId::ClockDigits(true), -18., 16., hh),
-            (ElementId::CompactClock, -2., 4., ":"),
-            (ElementId::ClockDigits(false), 2., 16., mm),
+            (ElementId::ClockDigits(true), -22.5, 20., hh),
+            (ElementId::CompactClock, -2.5, 5., ":"),
+            (ElementId::ClockDigits(false), 2.5, 20., mm),
         ] {
             b.text(
                 id,
@@ -185,8 +185,8 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
                     h: u.body_h,
                 },
                 text,
-                12. * f,
-                600,
+                14.5 * f,
+                700,
                 WHITE,
                 TextAlign::Center,
                 false,
@@ -243,7 +243,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         Signal::Pause => (GlyphKind::Pause, 14., FG_SECONDARY),
         Signal::Idle => return,
         Signal::Wave => {
-            waveform(b, u, u.body_w - 24. * f, u.body_h / 2., f);
+            waveform(b, u, u.body_w - 24. * f, u.body_h / 2., f, 1.0);
             return;
         }
     };
@@ -264,7 +264,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         RevealGroup::Chrome,
     );
 }
-fn waveform(b: &mut SceneBuilder, u: &UiState, cx: f32, cy: f32, f: f32) {
+fn waveform(b: &mut SceneBuilder, u: &UiState, cx: f32, cy: f32, f: f32, scale: f32) {
     let light = matches!(
         u.skin,
         crate::core::model::SurfaceSkin::WarmPaper | crate::core::model::SurfaceSkin::FrostLight
@@ -273,21 +273,22 @@ fn waveform(b: &mut SceneBuilder, u: &UiState, cx: f32, cy: f32, f: f32) {
     if light {
         let lum = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * bl as f32) / 255.0;
         if lum > 0.52 {
-            let scale = (0.50 / lum).clamp(0.55, 0.85);
-            r = (r as f32 * scale).round() as u8;
-            g = (g as f32 * scale).round() as u8;
-            bl = (bl as f32 * scale).round() as u8;
+            let dim = (0.50 / lum).clamp(0.55, 0.85);
+            r = (r as f32 * dim).round() as u8;
+            g = (g as f32 * dim).round() as u8;
+            bl = (bl as f32 * dim).round() as u8;
         }
     }
-    let bar_w = 2.0 * f;
-    let bar_gap = 2.5 * f;
-    let max_h = 12.0 * f;
+    let s = f * scale;
+    let bar_w = 2.0 * s;
+    let bar_gap = 2.5 * s;
+    let max_h = 12.0 * s;
     let bar_col = (r, g, bl, 238);
     let total_w = 4.0 * bar_w + 3.0 * bar_gap;
     let base_x = cx - total_w * 0.5;
     let heights = [0.55f32, 0.9, 1.0, 0.7];
     for (i, h_frac) in heights.iter().enumerate() {
-        let bh = (max_h * h_frac).max(3.0 * f);
+        let bh = (max_h * h_frac).max(2.5 * s);
         b.pill(
             ElementId::VisualizerBar(i as u8),
             UiRect {
@@ -1068,7 +1069,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
         let icon_sz = 36. * f;
         let gap = 16. * f;
         let total_w = icon_sz + gap + text_w;
-        let start_x = ((u.body_w - total_w) * 0.5).max(24. * f);
+        let start_x = ((u.body_w - total_w) * 0.5).max(16. * f);
         let text_x = start_x + icon_sz + gap;
         let top_y = u.layout.cover.y + 10.45 * f;
         b.glyph(
@@ -1109,7 +1110,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
             },
             hint,
             14. * f,
-            400,
+            500,
             FG_SECONDARY,
             TextAlign::Left,
             false,
@@ -1118,13 +1119,18 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
     }
     if u.has_media {
         // Shared album cover
+        let cover_radius = if u.layout.cover_radius > 0.0 {
+            u.layout.cover_radius
+        } else {
+            12.0 * f
+        };
         b.cover(
             ElementId::Cover,
             u.layout.cover,
             u.cover.clone(),
             u.accent,
             u.cover_seed,
-            18.0 * f,
+            cover_radius,
         );
 
         // Track title & artist (extra 2.5 DIP left clip padding prevents glyph overhang clipping)
@@ -1154,12 +1160,22 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
             },
             &u.artist,
             14. * f,
-            400,
+            500,
             FG_SECONDARY,
             TextAlign::Left,
             false,
             RevealGroup::Primary,
         );
+        if u.playing && !u.is_music_lyrics_open() {
+            waveform(
+                b,
+                u,
+                u.body_w - 22.5 * f,
+                u.layout.cover.y + u.layout.cover.h * 0.5,
+                f,
+                0.82,
+            );
+        }
     } // Expanded Lyrics panel
     if u.is_music_lyrics_open() && u.layout.lyric_box.h > 10.0 {
         let lb = u.layout.lyric_box;
@@ -1233,7 +1249,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 },
                 &u.lyrics_prev_line,
                 12. * f,
-                400,
+                500,
                 FG_SECONDARY,
                 align,
                 false,
@@ -1265,7 +1281,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 },
                 &u.lyrics_next_line,
                 12. * f,
-                400,
+                500,
                 FG_SECONDARY,
                 align,
                 false,
@@ -1905,13 +1921,14 @@ mod tests {
             panel_open: true,
             ..Default::default()
         };
+        state.config.scale = PanelScale::Standard;
         let scene = |s: &AppState| {
             let g = compute_geometry_for_state(s, WorkAreaDip::default(), 1.);
             let ui = crate::app::widgets::snapshot(s, &g, 0);
             (g, build_full_scene(&ui))
         };
         let (g, items) = scene(&state);
-        assert_eq!((g.metrics.width, g.metrics.height), (412., 208.));
+        assert_eq!((g.metrics.width, g.metrics.height), (412., 190.));
         assert!(items
             .iter()
             .any(|i| matches!(&i.ink,Ink::Text{text,..}if text=="Tidak Ada Media")));
@@ -1971,9 +1988,11 @@ mod tests {
             };
         }
         let (_, expanded_playing) = scene(&state);
-        assert!(!expanded_playing
+        let exp_bar = expanded_playing
             .iter()
-            .any(|i| matches!(i.id, ElementId::VisualizerBar(_))));
+            .find(|i| i.id == ElementId::VisualizerBar(2))
+            .expect("expanded playing must include VisualizerBar(2)");
+        assert!(exp_bar.rect.h < 11.0);
         // Compact Music wave uses the dynamic dominant color from cover art.
         state.visual_state = VisualState::CompactMusic;
         state.panel_open = false;
