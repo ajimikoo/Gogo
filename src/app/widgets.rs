@@ -154,6 +154,16 @@ fn music(ui: &mut UiState, s: &AppState, m: &MediaTrack, now: u64) {
     ui.source_app = m.source_app.clone();
     ui.source_badge_kind = classify_source_badge(&m.source_app);
     ui.cover_seed = m.cover_seed;
+    let cover_accent = if m.accent.r == 0 && m.accent.g == 0 && m.accent.b == 0 {
+        if m.cover_w > 0 && m.cover_h > 0 && !m.cover_rgba.is_empty() {
+            crate::core::color::accent_from_rgba(&m.cover_rgba, m.cover_w, m.cover_h)
+        } else {
+            crate::core::color::FALLBACK_ACCENT
+        }
+    } else {
+        m.accent
+    };
+    ui.cover_accent = (cover_accent.r, cover_accent.g, cover_accent.b);
     ui.playing = m.playing;
     ui.duration_sec = m.duration_sec;
     ui.position_sec = if m.simulated {
@@ -216,7 +226,11 @@ fn time(ui: &mut UiState, s: &AppState, now: u64) {
     ui.stopwatch_running = s.stopwatch.running;
 }
 
-pub fn settings(c: &AppConfig) -> SettingsState {
+pub fn settings_with_update(
+    c: &AppConfig,
+    update: &crate::platform::updater::UpdateStatus,
+) -> SettingsState {
+    use crate::platform::updater::UpdateStatus;
     let monitors = refresh_monitors()
         .into_iter()
         .map(|m| {
@@ -224,6 +238,88 @@ pub fn settings(c: &AppConfig) -> SettingsState {
             (m.device_name, label)
         })
         .collect();
+    let en = c.language as i32 == 1;
+    let labels = SettingsLabels::from_language(c.language as i32);
+    let (update_button_text, update_status_text, update_button_enabled) = match update {
+        UpdateStatus::Idle => (labels.about_check_update.clone(), String::new(), true),
+        UpdateStatus::Checking => (
+            if en {
+                "Checking...".into()
+            } else {
+                "Memeriksa...".into()
+            },
+            if en {
+                "Checking GitHub Releases for updates...".into()
+            } else {
+                "Memeriksa pembaruan di GitHub Releases...".into()
+            },
+            false,
+        ),
+        UpdateStatus::UpToDate { version } => (
+            labels.about_check_update.clone(),
+            if en {
+                format!("GogoIsland is up to date (v{version}).")
+            } else {
+                format!("GogoIsland sudah versi terbaru (v{version}).")
+            },
+            true,
+        ),
+        UpdateStatus::Available(info) => {
+            (
+                if en {
+                    format!("Install v{}", info.version)
+                } else {
+                    format!("Pasang v{}", info.version)
+                },
+                if en {
+                    format!("New version v{} is available! Click to download, verify SHA-256, and restart.", info.version)
+                } else {
+                    format!("Versi baru v{} tersedia! Klik untuk mengunduh, verifikasi SHA-256, dan mulai ulang.", info.version)
+                },
+                true,
+            )
+        }
+        UpdateStatus::Downloading { version } => (
+            if en {
+                "Installing...".into()
+            } else {
+                "Memasang...".into()
+            },
+            if en {
+                format!("Downloading & verifying v{version}...")
+            } else {
+                format!("Mengunduh & memverifikasi v{version}...")
+            },
+            false,
+        ),
+        UpdateStatus::ReadyToRestart { version } => (
+            if en {
+                "Restarting...".into()
+            } else {
+                "Memulai ulang...".into()
+            },
+            if en {
+                format!("v{version} installed. Restarting GogoIsland...")
+            } else {
+                format!("v{version} terpasang. Memulai ulang GogoIsland...")
+            },
+            false,
+        ),
+        UpdateStatus::ReadOnlyDir { version, .. } => (
+            if en {
+                "Open Release Page".into()
+            } else {
+                "Buka Halaman Rilis".into()
+            },
+            if en {
+                format!("v{version} is available, but this folder is read-only. Click to open GitHub Releases.")
+            } else {
+                format!("v{version} tersedia, namun folder aplikasi tidak bisa ditulis. Klik untuk buka GitHub Releases.")
+            },
+            true,
+        ),
+        UpdateStatus::Error(msg) => (labels.about_check_update.clone(), msg.clone(), true),
+    };
     SettingsState {
         shape: c.shape as i32,
         skin: c.surface_skin as i32,
@@ -241,7 +337,10 @@ pub fn settings(c: &AppConfig) -> SettingsState {
         auto_hide_fullscreen: c.auto_hide_fullscreen,
         fullscreen_style: c.fullscreen_style,
         startup_enabled: is_startup_enabled(),
-        labels: SettingsLabels::from_language(c.language as i32),
+        update_status_text,
+        update_button_text,
+        update_button_enabled,
+        labels,
     }
 }
 

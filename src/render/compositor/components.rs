@@ -19,9 +19,11 @@ use windows::{
 use windows_numerics::Vector2;
 
 // Laguna palette constants for the retained compositor scene.
-pub(super) const WHITE: Rgba = (255, 255, 255, 255);
-pub(super) const FG_SECONDARY: Rgba = (184, 182, 194, 255);
+pub(super) const WHITE: Rgba = (245, 245, 247, 255);
+pub(super) const FG_SECONDARY: Rgba = (152, 152, 160, 255);
 pub(super) const FG_DIM: Rgba = (138, 137, 146, 255);
+pub(super) const SLIDER_TRACK: Rgba = (36, 36, 41, 255);
+pub(super) const RIM_DARK: Rgba = (255, 255, 255, 28);
 
 pub(super) const CARD_BG_HC: Rgba = (18, 18, 18, 255);
 pub(super) const TRACK_BG: Rgba = (255, 255, 255, 36);
@@ -29,6 +31,8 @@ pub(super) const TRACK_BG_HC: Rgba = (64, 64, 64, 255);
 pub(super) const FOCUS_BLUE: Rgba = (10, 132, 255, 255);
 pub(super) const HUD_CYAN: Rgba = FOCUS_BLUE;
 pub(super) const FOCUS_AMBER: Rgba = (255, 159, 10, 255);
+pub(super) const POMO_AMBER: Rgba = (255, 170, 51, 255);
+pub(super) const POMO_GREEN: Rgba = (50, 213, 131, 255);
 pub(super) const BATTERY_GREEN: Rgba = (48, 209, 88, 255);
 pub(super) const BATTERY_LOW: Rgba = (255, 69, 58, 255);
 
@@ -82,6 +86,7 @@ pub(super) enum ElementId {
 
     // Lyrics
     LyricsBoxBg,
+    LyricsDivider,
     LyricsPrev,
     LyricsActive,
     LyricsNext,
@@ -134,6 +139,7 @@ pub(super) enum ElementId {
     ModeGridLabel(u8),
 
     // HUD (Volume / Mute / Brightness)
+    HudAvatar,
     HudIcon,
 
     HudValue,
@@ -819,15 +825,17 @@ pub(super) fn paint_glyph_dc(
             GlyphKind::Ring(pct) => {
                 let large = s >= 60. * dpi;
                 let ring_sw = if large {
-                    6.0 * dpi
+                    6.5 * dpi
                 } else {
                     (s * 0.095).clamp(2.0 * dpi, 3.0 * dpi)
                 };
                 let r = if large { 0.43 * s } else { 0.41 * s };
-                let track_rgba = if color.0 == 28 && color.1 == 28 && color.2 == 30 {
+                let track_rgba = if large {
+                    (color.0, color.1, color.2, 46)
+                } else if color.0 == 28 && color.1 == 28 && color.2 == 30 {
                     (0, 0, 0, 26)
                 } else {
-                    (255, 255, 255, 26)
+                    (255, 255, 255, 36)
                 };
                 let track_brush = dc.CreateSolidColorBrush(&d2d_color(track_rgba), None)?;
                 dc.DrawEllipse(

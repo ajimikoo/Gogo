@@ -424,7 +424,7 @@ impl Default for AppConfig {
             hotkey_enabled: false,
             first_run_hint_shown: false,
             lyrics_enabled: false,
-            lyrics_online_enabled: false,
+            lyrics_online_enabled: true,
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
             hover_open_delay_ms: 170,

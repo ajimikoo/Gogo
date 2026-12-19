@@ -928,24 +928,65 @@ impl ContentScene {
                     if !ui.reduced_motion {
                         let anim = c.CreateVector3KeyFrameAnimation()?;
                         let mut span = anim.Duration()?;
-                        let wave = matches!(item.id, ElementId::VisualizerBar(_));
-                        let groove = mood(ui) == Mood::Music;
-                        let ms = match item.id {
-                            ElementId::VisualizerBar(i) => 490 + 61 * i as i64,
-                            _ if groove => 1100,
-                            _ => 4800,
-                        };
-                        span.duration = ms * TICKS_PER_MS;
-                        anim.SetDuration(span)?;
-                        let frames = if wave {
-                            [(0., 1.), (0.45, 0.35), (0.7, 0.8), (1., 1.)]
-                        } else if groove {
-                            [(0., 1.), (0.4, 0.8), (0.6, 1.06), (1., 1.)]
+                        if let ElementId::VisualizerBar(i) = item.id {
+                            const WAVE_MS: [i64; 4] = [1150, 1380, 1020, 1260];
+                            const WAVE_CURVES: [[(f32, f32); 5]; 4] = [
+                                [
+                                    (0.0, 0.44),
+                                    (0.30, 0.96),
+                                    (0.60, 0.36),
+                                    (0.84, 0.72),
+                                    (1.0, 0.44),
+                                ],
+                                [
+                                    (0.0, 0.80),
+                                    (0.28, 0.38),
+                                    (0.58, 1.00),
+                                    (0.82, 0.48),
+                                    (1.0, 0.80),
+                                ],
+                                [
+                                    (0.0, 0.56),
+                                    (0.26, 1.00),
+                                    (0.56, 0.40),
+                                    (0.80, 0.84),
+                                    (1.0, 0.56),
+                                ],
+                                [
+                                    (0.0, 0.38),
+                                    (0.34, 0.88),
+                                    (0.66, 0.42),
+                                    (0.86, 0.74),
+                                    (1.0, 0.38),
+                                ],
+                            ];
+                            let idx = (i as usize) % WAVE_MS.len();
+                            span.duration = WAVE_MS[idx] * TICKS_PER_MS;
+                            anim.SetDuration(span)?;
+                            let smooth_ease = c.CreateCubicBezierEasingFunction(
+                                Vector2 { x: 0.45, y: 0.0 },
+                                Vector2 { x: 0.55, y: 1.0 },
+                            )?;
+                            for (t, y) in WAVE_CURVES[idx] {
+                                anim.InsertKeyFrameWithEasingFunction(
+                                    t,
+                                    Vector3 { x: 1., y, z: 1. },
+                                    &smooth_ease,
+                                )?;
+                            }
                         } else {
-                            [(0., 1.), (0.95, 1.), (0.975, 0.12), (1., 1.)]
-                        };
-                        for (t, y) in frames {
-                            anim.InsertKeyFrame(t, Vector3 { x: 1., y, z: 1. })?;
+                            let groove = mood(ui) == Mood::Music;
+                            let ms = if groove { 1100 } else { 4800 };
+                            span.duration = ms * TICKS_PER_MS;
+                            anim.SetDuration(span)?;
+                            let frames = if groove {
+                                [(0., 1.), (0.4, 0.8), (0.6, 1.06), (1., 1.)]
+                            } else {
+                                [(0., 1.), (0.95, 1.), (0.975, 0.12), (1., 1.)]
+                            };
+                            for (t, y) in frames {
+                                anim.InsertKeyFrame(t, Vector3 { x: 1., y, z: 1. })?;
+                            }
                         }
                         anim.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
                         sprite.StartAnimation(&scale, &anim)?;

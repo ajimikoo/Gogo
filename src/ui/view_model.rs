@@ -428,6 +428,7 @@ pub struct UiState {
     /// 0 = audio note, 1 = Spotify, 2 = video/browser
     pub source_badge_kind: i32,
     pub cover_seed: u32,
+    pub cover_accent: (u8, u8, u8),
     pub playing: bool,
     pub position_sec: u32,
     pub duration_sec: u32,
@@ -516,6 +517,7 @@ impl Default for UiState {
             source_app: String::new(),
             source_badge_kind: 0,
             cover_seed: 1,
+            cover_accent: (0x05, 0xCE, 0xEC),
             playing: false,
             position_sec: 0,
             duration_sec: 0,
