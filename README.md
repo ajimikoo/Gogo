@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 <img src="assets/logo.svg" alt="GogoIsland Logo" width="84" height="84" />
 
@@ -9,11 +9,26 @@
 A lightweight, pure-native **Windows 10/11 Dynamic Island** utility built in **Rust** with **Win32** and **Windows.UI.Composition**.
 
 <p>
-  <a href="#download--install">Download</a> •
-  <a href="#highlights">Highlights</a> •
-  <a href="#built-in-widgets">Widgets</a> •
-  <a href="#quick-start-build-from-source">Build from Source</a> •
-  <a href="#diagnostic--verification-cli-flags">CLI Flags</a> •
+  <a href="https://github.com/ajimikoo/GogoIsland/releases/latest">
+    <img src="https://img.shields.io/github/v/release/ajimikoo/GogoIsland?style=for-the-badge&logo=github&label=Release&color=0A84FF" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/ajimikoo/GogoIsland/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/ajimikoo/GogoIsland/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
+  </a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584?style=for-the-badge&logo=rust&logoColor=black" alt="Pure Native Rust" />
+  <img src="https://img.shields.io/badge/Binary-~1.0%20MiB-30D158?style=for-the-badge" alt="Binary Size ~1.0 MiB" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/ajimikoo/GogoIsland?style=for-the-badge&color=5E5CE6" alt="GPL-3.0 License" />
+  </a>
+</p>
+
+<p>
+  <a href="#download--install">Download</a> â€¢
+  <a href="#highlights">Highlights</a> â€¢
+  <a href="#built-in-widgets">Widgets</a> â€¢
+  <a href="#quick-start-build-from-source">Build from Source</a> â€¢
+  <a href="#diagnostic--verification-cli-flags">CLI Flags</a> â€¢
   <a href="#documentation">Docs</a>
 </p>
 
@@ -25,8 +40,8 @@ A lightweight, pure-native **Windows 10/11 Dynamic Island** utility built in **R
 
 | Metric | Value |
 | --- | --- |
-| **Standalone Binary** | `~0.99 MiB` (`GogoIsland.exe`) · `~0.55 MiB` portable ZIP |
-| **Idle Overhead** | **0 idle timer wakeups** · 0 per-frame CPU shell rasterization |
+| **Standalone Binary** | `~0.99 MiB` (`GogoIsland.exe`) Â· `~0.55 MiB` portable ZIP |
+| **Idle Overhead** | **0 idle timer wakeups** Â· 0 per-frame CPU shell rasterization |
 | **Rendering Stack** | Rust + `windows-rs` + `Windows.UI.Composition` + D3D11 + Direct2D + DirectWrite |
 | **External Runtimes** | None (zero Electron, zero WebView2, zero .NET, zero Slint) |
 | **Privacy** | Offline-first, zero telemetry, zero microphone access, opt-in online lyrics |
@@ -37,19 +52,19 @@ A lightweight, pure-native **Windows 10/11 Dynamic Island** utility built in **R
 
 Grab the latest build from the **Releases** page on GitHub:
 
-- **Per-User Installer** (`GogoIsland-v*-Setup.exe`) — recommended for new installs; installs under `%LOCALAPPDATA%\GogoIsland` with no administrator/UAC prompt required.
-- **Portable Archive** (`GogoIsland-v*-win-x64.zip`) — extract and run `GogoIsland.exe` directly from any folder.
+- **Per-User Installer** (`GogoIsland-v*-Setup.exe`) â€” recommended for new installs; installs under `%LOCALAPPDATA%\GogoIsland` with no administrator/UAC prompt required.
+- **Portable Archive** (`GogoIsland-v*-win-x64.zip`) â€” extract and run `GogoIsland.exe` directly from any folder.
 
-GogoIsland includes an optional, passive update check once every 24 hours on startup (toggleable anytime in **Settings → About**).
+GogoIsland includes an optional, passive update check once every 24 hours on startup (toggleable anytime in **Settings â†’ About**).
 
 ---
 
 ## Highlights
 
 - **Retained Compositor Motion**: Interruptible spring/easing morphs driven natively by `Windows.UI.Composition` with smooth mid-flight reversals and zero per-frame shell rasterization.
-- **Apple HIG–Inspired Visual Polish**: Dynamic content-tinted key line on dark surfaces (`AppleOled`, `FrostedGlass`), concentric corner geometry across Compact and Expanded states, Medium-weight glanceable typography, and light skins (`FrostLight`, `WarmPaper`).
+- **Apple HIGâ€“Inspired Visual Polish**: Dynamic content-tinted key line on dark surfaces (`AppleOled`, `FrostedGlass`), concentric corner geometry across Compact and Expanded states, Medium-weight glanceable typography, and light skins (`FrostLight`, `WarmPaper`).
 - **Non-Intrusive Input & Smart Peek**: Pixel-accurate `SetWindowRgn` + `WM_NCHITTEST` click-through around rounded corners and concave notch shoulders without stealing window focus, plus unobtrusive Smart Peek behavior in fullscreen apps.
-- **Zero-Bloat System Tray**: Streamlined Windows Light/Dark–aware tray menu with Settings, Check for Updates, and Quit.
+- **Zero-Bloat System Tray**: Streamlined Windows Light/Darkâ€“aware tray menu with Settings, Check for Updates, and Quit.
 
 ---
 
@@ -110,9 +125,9 @@ cargo run --release
 
 | Area | Guides |
 | --- | --- |
-| **Architecture** | [Overview](docs/architecture/ARCHITECTURE.md) · [ADR-001 Renderer](docs/architecture/ADR-001-renderer.md) · [Motion](docs/architecture/MOTION.md) · [Resource Lifecycle](docs/architecture/RESOURCE_LIFECYCLE.md) · [Build & Release](docs/architecture/BUILD_AND_RELEASE.md) · [Migration Guide](docs/architecture/MIGRATION.md) · [Sprint R05 Report](docs/architecture/SPRINT_R05_REPORT.md) |
-| **Product & Design** | [Roadmap](docs/product/ROADMAP.md) · [Features](docs/product/FEATURES.md) · [Design System](docs/design/DESIGN_SYSTEM.md) · [Motion Guidelines](docs/design/MOTION_GUIDELINES.md) |
-| **Development** | [Build from Source](BUILD_FROM_SOURCE.md) · [Contributing](CONTRIBUTING.md) |
+| **Architecture** | [Overview](docs/architecture/ARCHITECTURE.md) Â· [ADR-001 Renderer](docs/architecture/ADR-001-renderer.md) Â· [Motion](docs/architecture/MOTION.md) Â· [Resource Lifecycle](docs/architecture/RESOURCE_LIFECYCLE.md) Â· [Build & Release](docs/architecture/BUILD_AND_RELEASE.md) Â· [Migration Guide](docs/architecture/MIGRATION.md) Â· [Sprint R05 Report](docs/architecture/SPRINT_R05_REPORT.md) |
+| **Product & Design** | [Roadmap](docs/product/ROADMAP.md) Â· [Features](docs/product/FEATURES.md) Â· [Design System](docs/design/DESIGN_SYSTEM.md) Â· [Motion Guidelines](docs/design/MOTION_GUIDELINES.md) |
+| **Development** | [Build from Source](BUILD_FROM_SOURCE.md) Â· [Contributing](CONTRIBUTING.md) |
 
 ---
 
