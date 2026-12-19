@@ -14,8 +14,8 @@ pub enum OverlayShape {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PanelScale {
-    #[default]
     Small,
+    #[default]
     Standard,
     Large,
 }
@@ -413,7 +413,7 @@ impl Default for AppConfig {
             surface_skin: SurfaceSkin::default(),
             widget_order: DEFAULT_WIDGET_ORDER,
             shape: OverlayShape::Notch,
-            scale: PanelScale::Small,
+            scale: PanelScale::Standard,
             hide_when_idle: false,
             language: Language::Id,
             reduced_motion: false,
@@ -596,6 +596,7 @@ pub struct AppState {
     pub screen_off: bool,
     pub system_reduced_motion: bool,
     pub hover_inside: bool,
+    pub hovered_zone: crate::core::layout::HitZone,
     pub panel_open: bool,
     pub panel_pinned: bool,
     pub music_volume_open: bool,
@@ -645,6 +646,7 @@ impl Default for AppState {
             screen_off: false,
             system_reduced_motion: false,
             hover_inside: false,
+            hovered_zone: crate::core::layout::HitZone::Outside,
             panel_open: false,
             panel_pinned: false,
             music_volume_open: false,
@@ -718,6 +720,7 @@ pub enum AppEvent {
         text: String,
     },
     PointerHoverChanged(bool),
+    PointerZoneChanged(crate::core::layout::HitZone),
     SummonFromKeyboard,
     EscapePressed,
     ClickedOutside,

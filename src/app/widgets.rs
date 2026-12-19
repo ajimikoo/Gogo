@@ -64,6 +64,7 @@ pub fn snapshot_with_target(
             c.surface_skin
         },
         hover: s.hover_inside,
+        hovered_zone: s.hovered_zone,
         active_mode_accent: (10, 132, 255),
         grid_items,
         music_volume_open: s.inline_volume(),

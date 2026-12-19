@@ -593,8 +593,11 @@ impl ContentScene {
             let px_dim = (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32);
             // Snap settled text & glyph sprites to integer physical pixels so fractional DPI
             // (125%, 150%) renders 1:1 without bilinear resampling blur.
-            let snap_px =
-                !item.id.animates_size() && matches!(item.ink, Ink::Text { .. } | Ink::Glyph(_, _));
+            let snap_px = !item.id.animates_size()
+                && matches!(
+                    item.ink,
+                    Ink::Text { .. } | Ink::Glyph(_, _) | Ink::Pill { .. }
+                );
             let target_off = Vector3 {
                 x: if snap_px { ox.round() } else { ox },
                 y: if snap_px { oy.round() } else { oy },

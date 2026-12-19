@@ -105,6 +105,11 @@ impl App {
             s.media.is_some(),
         );
         self.hand = zone.is_control();
+        let hovered_changed = id == WM_MOUSEMOVE && zone != s.hovered_zone;
+        if hovered_changed {
+            self.dispatch(PointerZoneChanged(zone));
+        }
+        let s = self.sm.state();
         match id {
             WM_MOUSEWHEEL => {
                 let delta = (w.0 >> 16) as i16 as i32;

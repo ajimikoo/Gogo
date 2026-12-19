@@ -386,6 +386,7 @@ pub mod visual_state {
 pub struct UiState {
     pub skin: crate::core::model::SurfaceSkin,
     pub hover: bool,
+    pub hovered_zone: crate::core::layout::HitZone,
     pub break_mode: bool,
     pub sessions_done: u8,
     pub indonesian: bool,
@@ -488,6 +489,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            hovered_zone: crate::core::layout::HitZone::Outside,
             reduced_motion: false,
             layout: UiLayout::default(),
             visible: false,
