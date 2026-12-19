@@ -40,8 +40,10 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       is_latest: ${{ steps.meta.outputs.is_latest }}
       zip_name: ${{ steps.pack.outputs.zip_name }}
+      setup_name: ${{ steps.pack.outputs.setup_name }}
       exe_sha256: ${{ steps.pack.outputs.exe_sha256 }}
       zip_sha256: ${{ steps.pack.outputs.zip_sha256 }}
+      setup_sha256: ${{ steps.pack.outputs.setup_sha256 }}
     steps:
       - name: Enforce dispatch from main
         shell: pwsh
@@ -82,7 +84,7 @@ jobs:
           cargo test --locked --lib --test core_tests
           pwsh -File .\build.ps1 -Config Release -SkipTests
 
-      - name: Package portable bundle & SHA256SUMS
+      - name: Package portable bundle, Inno Setup installer & SHA256SUMS
         id: pack
         shell: pwsh
         run: |
@@ -90,12 +92,29 @@ jobs:
           pwsh -File .\tools\release.ps1 -Action package-portable -Version $ver -ExePath .\build\GogoIsland.exe -OutDir .\dist
           pwsh -File .\tools\release.ps1 -Action validate-release -Version $ver -DistDir .\dist
           Copy-Item .\build\GogoIsland.exe .\dist\GogoIsland.exe -Force
+
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=$ver" "/DExePath=..\build\GogoIsland.exe" "/DOutputDir=..\dist" ".\installer\gogoisland.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
+
           $zipName = "GogoIsland-v$ver-win-x64.zip"
+          $setupName = "GogoIsland-v$ver-Setup.exe"
           $exeSha = (Get-FileHash .\dist\GogoIsland.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $zipSha = (Get-FileHash ".\dist\$zipName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupSha = (Get-FileHash ".\dist\$setupName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Add-Content -Path .\dist\SHA256SUMS.txt -Value "$setupSha  $setupName" -Encoding ascii
           "exe_sha256=$exeSha" >> $env:GITHUB_OUTPUT
           "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+          "setup_name=$setupName" >> $env:GITHUB_OUTPUT
           "zip_sha256=$zipSha" >> $env:GITHUB_OUTPUT
+          "setup_sha256=$setupSha" >> $env:GITHUB_OUTPUT
 
       - name: Validate release metadata & generate notes
         id: meta
@@ -119,19 +138,22 @@ jobs:
           $exeSha = "${{ steps.pack.outputs.exe_sha256 }}"
           $zipName = "${{ steps.pack.outputs.zip_name }}"
           $zipSha = "${{ steps.pack.outputs.zip_sha256 }}"
+          $setupName = "${{ steps.pack.outputs.setup_name }}"
+          $setupSha = "${{ steps.pack.outputs.setup_sha256 }}"
           $notesLines = @(
             "## GogoIsland $tag ($kindLabel)",
             "",
             "Commit sumber terverifikasi: ``$sha``",
             "",
             "### Windows x64 (Rust Native)",
-            "Unduh **GogoIsland.exe** untuk menjalankan langsung atau gunakan paket ZIP portabel. Build belum ditandatangani secara digital.",
+            "Pengguna versi sebelumnya dapat memperbarui langsung 1 klik lewat **Settings -> Tentang -> Cek Update** (verifikasi SHA-256 otomatis). Untuk pemasangan baru, pilih **Installer per-user tanpa UAC** (``$setupName``) atau **Portable** (``GogoIsland.exe`` / ``$zipName``). Build belum ditandatangani secara digital.",
+            "- SHA-256 Installer: ``$setupSha``",
             "- SHA-256 EXE: ``$exeSha``",
             "- SHA-256 ZIP: ``$zipSha``",
             "",
-            "1. Unduh ``$zipName`` dan ``SHA256SUMS.txt``.",
+            "1. Unduh ``$setupName`` (direkomendasikan untuk pemasangan baru) atau ``GogoIsland.exe`` (portable) beserta ``SHA256SUMS.txt``.",
             "2. Verifikasi checksum SHA-256.",
-            "3. Ekstrak seluruh isi ZIP lalu jalankan ``GogoIsland.exe``."
+            "3. Jalankan installer atau ``GogoIsland.exe``."
           )
           Set-Content -Path "dist\RELEASE_NOTES.md" -Value ($notesLines -join "`n") -Encoding utf8
 
@@ -166,7 +188,9 @@ jobs:
         shell: pwsh
         run: |
           $zip = "dist\${{ needs.validate-and-package.outputs.zip_name }}"
+          $setup = "dist\${{ needs.validate-and-package.outputs.setup_name }}"
           if ((Get-FileHash dist\GogoIsland.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${{ needs.validate-and-package.outputs.exe_sha256 }}") { throw "EXE berubah" }
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${{ needs.validate-and-package.outputs.setup_sha256 }}") { throw "Installer berubah" }
           $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
           if ($actual -ne "${{ needs.validate-and-package.outputs.zip_sha256 }}") {
             Write-Error "Checksum artefak berubah sebelum unggah."
@@ -181,6 +205,7 @@ jobs:
           $tag = "${{ needs.validate-and-package.outputs.tag }}"
           $sha = "${{ needs.validate-and-package.outputs.sha }}"
           $zip = "dist\${{ needs.validate-and-package.outputs.zip_name }}"
+          $setup = "dist\${{ needs.validate-and-package.outputs.setup_name }}"
           $sums = "dist\SHA256SUMS.txt"
           $isPre = "${{ needs.validate-and-package.outputs.is_prerelease }}" -eq "true"
           $isLat = "${{ needs.validate-and-package.outputs.is_latest }}" -eq "true"
@@ -205,13 +230,13 @@ jobs:
               Write-Error "Release publik $tag sudah ada; batalkan tanpa menimpa."
               exit 1
             }
-            gh release upload $tag dist\GogoIsland.exe $zip $sums --clobber
+            gh release upload $tag dist\GogoIsland.exe $setup $zip $sums --clobber
           } else {
             $createArgs = @("release", "create", $tag, "--draft", "--verify-tag", "--title", "GogoIsland $tag", "--notes-file", "dist\RELEASE_NOTES.md")
             if ($isPre) { $createArgs += "--prerelease" }
             gh @createArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release upload $tag dist\GogoIsland.exe $zip $sums --clobber
+            gh release upload $tag dist\GogoIsland.exe $setup $zip $sums --clobber
           }
           if ($LASTEXITCODE -ne 0) {
             Write-Error "Unggah aset gagal; draft tetap dipertahankan untuk inspeksi/resume."
@@ -222,6 +247,7 @@ jobs:
           gh release download $tag --dir "verify_dl" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Gagal mengunduh draft" }
           if ((Get-FileHash verify_dl\GogoIsland.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${{ needs.validate-and-package.outputs.exe_sha256 }}") { throw "Hash EXE berbeda" }
+          if ((Get-FileHash "verify_dl\${{ needs.validate-and-package.outputs.setup_name }}" -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${{ needs.validate-and-package.outputs.setup_sha256 }}") { throw "Hash Installer berbeda" }
           if ((Get-FileHash verify_dl\SHA256SUMS.txt -Algorithm SHA256).Hash -ne (Get-FileHash $sums -Algorithm SHA256).Hash) { throw "Checksum berbeda" }
           $dlHash = (Get-FileHash -Algorithm SHA256 "verify_dl\${{ needs.validate-and-package.outputs.zip_name }}").Hash.ToLowerInvariant()
           if ($dlHash -ne "${{ needs.validate-and-package.outputs.zip_sha256 }}") {

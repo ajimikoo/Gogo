@@ -95,6 +95,7 @@ const ID_CHK_HOTKEY: i32 = 3410;
 // Tab 3: Tentang
 const ID_ABOUT_LOGO: i32 = 3501;
 const ID_BTN_CHECK_UPDATE: i32 = 3502;
+const ID_CHK_AUTO_UPDATE: i32 = 3503;
 
 // Footer
 const ID_BTN_RESET: i32 = 3601;
@@ -151,6 +152,7 @@ pub enum SettingsAction {
     SetAutoHideFullscreen(bool),
     SetFullscreenStyle(FullscreenStyle),
     SetStartupEnabled(bool),
+    SetAutoCheckUpdates(bool),
     CheckUpdate,
     ResetDefaults,
     Close,
@@ -199,6 +201,7 @@ pub struct SettingsLabels {
     pub row_hotkey: String,
     pub about_desc: String,
     pub about_check_update: String,
+    pub about_auto_check_update: String,
     pub about_update_title: String,
     pub about_update_body: String,
     pub reset_button: String,
@@ -249,6 +252,7 @@ impl SettingsLabels {
                 row_hotkey: "Global shortcut (Ctrl + Alt + I)".into(),
                 about_desc: "A focus companion & quick controls on top of Windows for daily study and productivity.".into(),
                 about_check_update: "Check for Updates".into(),
+                about_auto_check_update: "Check for updates automatically (once daily on launch)".into(),
                 about_update_title: "GogoIsland Updates".into(),
                 about_update_body: format!(
                     "You are running GogoIsland v{APP_VERSION}.\n\nGogoIsland has zero telemetry and does not phone home automatically. Visit the GitHub Releases page (ajimikoo/GogoIsland) to check for newer releases."
@@ -298,6 +302,7 @@ impl SettingsLabels {
                 row_hotkey: "Pintasan global (Ctrl + Alt + I)".into(),
                 about_desc: "Teman fokus & kontrol cepat di atas layar Windows untuk belajar dan produktivitas harian.".into(),
                 about_check_update: "Cek Update".into(),
+                about_auto_check_update: "Cek update otomatis (1× sehari saat dibuka)".into(),
                 about_update_title: "Pembaruan GogoIsland".into(),
                 about_update_body: format!(
                     "Versi terpasang: GogoIsland v{APP_VERSION}.\n\nGogoIsland tidak mengirim telemetri dan tidak mengecek jaringan otomatis. Kunjungi halaman Releases GitHub (ajimikoo/GogoIsland) untuk melihat versi terbaru."
@@ -328,6 +333,7 @@ pub struct SettingsState {
     pub auto_hide_fullscreen: bool,
     pub fullscreen_style: FullscreenStyle,
     pub startup_enabled: bool,
+    pub auto_check_updates: bool,
     pub update_status_text: String,
     pub update_button_text: String,
     pub update_button_enabled: bool,
@@ -353,6 +359,7 @@ impl Default for SettingsState {
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
             startup_enabled: false,
+            auto_check_updates: true,
             update_status_text: String::new(),
             update_button_text: String::new(),
             update_button_enabled: true,
@@ -483,6 +490,7 @@ struct WindowHost {
     lbl_about_desc: HWND,
     btn_check_update: HWND,
     lbl_update_status: HWND,
+    chk_auto_update: HWND,
 
     // Footer
     btn_reset: HWND,
@@ -552,6 +560,7 @@ impl WindowHost {
                 self.lbl_about_desc,
                 self.btn_check_update,
                 self.lbl_update_status,
+                self.chk_auto_update,
             ],
         }
     }
@@ -654,6 +663,8 @@ impl WindowHost {
             let _ = EnableWindow(self.btn_check_update, state.update_button_enabled);
         }
         set_text(self.lbl_update_status, &state.update_status_text);
+        set_text(self.chk_auto_update, &l.about_auto_check_update);
+        set_checked(self.chk_auto_update, state.auto_check_updates);
 
         // Footer
         set_text(self.btn_reset, &l.reset_button);
@@ -823,6 +834,7 @@ impl SettingsHost {
             lbl_about_desc: HWND::default(),
             btn_check_update: HWND::default(),
             lbl_update_status: HWND::default(),
+            chk_auto_update: HWND::default(),
             btn_reset: HWND::default(),
             btn_close: HWND::default(),
         });
@@ -1191,7 +1203,18 @@ impl SettingsHost {
                 h.font_body,
             );
             h.lbl_update_status =
-                create_static(hwnd, hinst, cx, 240.0, cw, 72.0, dpi_scale, h.font_small);
+                create_static(hwnd, hinst, cx, 240.0, cw, 64.0, dpi_scale, h.font_small);
+            h.chk_auto_update = create_checkbox(
+                hwnd,
+                hinst,
+                ID_CHK_AUTO_UPDATE,
+                cx,
+                312.0,
+                cw,
+                24.0,
+                dpi_scale,
+                h.font_body,
+            );
 
             // Footer buttons
             h.btn_reset = create_button(
@@ -1242,6 +1265,11 @@ impl SettingsHost {
             let _ = UpdateWindow(self.hwnd);
             let _ = SetForegroundWindow(self.hwnd);
         }
+    }
+
+    pub fn show_tab(&mut self, tab: SettingsTab) {
+        self.host.set_active_tab(self.hwnd, tab);
+        self.show();
     }
 
     pub fn hide(&mut self) {
@@ -2155,6 +2183,9 @@ unsafe extern "system" fn settings_wnd_proc(
                         host.chk_hotkey,
                     ))),
                     ID_BTN_CHECK_UPDATE => host.emit(SettingsAction::CheckUpdate),
+                    ID_CHK_AUTO_UPDATE => host.emit(SettingsAction::SetAutoCheckUpdates(
+                        is_checked(host.chk_auto_update),
+                    )),
                     ID_BTN_RESET => host.emit(SettingsAction::ResetDefaults),
                     ID_BTN_CLOSE => host.emit(SettingsAction::Close),
                     _ => {}

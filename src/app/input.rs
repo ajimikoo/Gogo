@@ -474,7 +474,10 @@ impl App {
                                         );
                                     }
                                 }
-                                _ => self.updater.check_now(),
+                                _ => {
+                                    self.updater.check_now();
+                                    self.dispatch(RecordUpdateCheck(unix_now_sec()));
+                                }
                             }
                             if let Some(win) = &mut self.settings {
                                 win.apply(&widgets::settings_with_update(
@@ -494,6 +497,7 @@ impl App {
             }
             UPDATE => {
                 let status = self.updater.status();
+                self.sync_tray();
                 if let Some(win) = &mut self.settings {
                     win.apply(&widgets::settings_with_update(
                         &self.sm.state().config,
@@ -570,21 +574,14 @@ impl App {
                 }
                 if let Some(cmd) = tray.handle_message(id, w, l) {
                     use TrayCommand as C;
-                    let s = self.sm.state();
-                    self.dispatch(match cmd {
-                        C::ShowPanel => SummonFromKeyboard,
-                        C::Settings => SettingsClicked,
-                        C::ToggleSimulated => ToggleSimulatedMedia,
-                        C::PlayPause => PlayPauseClicked,
-                        C::NextTrack => NextTrackClicked,
-                        C::ShapeNotch => SetShape(OverlayShape::Notch),
-                        C::ShapeCapsule => SetShape(OverlayShape::Capsule),
-                        C::ToggleHideWhenIdle => SetHideWhenIdle(!s.config.hide_when_idle),
-                        C::TogglePauseDisplay => SetTrayPaused(!s.tray_paused),
-                        C::ToggleSlowMotion => SetSlowMotion(!s.config.slow_motion),
-                        C::ToggleLyrics => ToggleLyricsClicked,
-                        C::Quit => TrayQuit,
-                    });
+                    let tray_paused = self.sm.state().tray_paused;
+                    match cmd {
+                        C::ShowPanel => self.dispatch(SummonFromKeyboard),
+                        C::TogglePauseDisplay => self.dispatch(SetTrayPaused(!tray_paused)),
+                        C::Settings => self.dispatch(SettingsClicked),
+                        C::OpenUpdate => self.open_settings_tab(SettingsTab::About),
+                        C::Quit => self.dispatch(TrayQuit),
+                    }
                 }
             }
         }

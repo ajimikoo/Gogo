@@ -822,12 +822,13 @@ impl Worker {
         } else {
             0
         };
-        if playing && dur_sec > 0 && last_updated_100ns > 0 {
+        if playing && last_updated_100ns > 0 && (dur_sec > 0 || pos_sec > 0) {
             let ft = unsafe { GetSystemTimeAsFileTime() };
             let now_100ns = (((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)) as i64;
             if now_100ns > last_updated_100ns {
                 let age_sec = (now_100ns - last_updated_100ns) / 10_000_000;
-                if age_sec >= 0 && age_sec <= dur_sec {
+                let max_age = if dur_sec > 0 { dur_sec } else { 86400 };
+                if age_sec >= 0 && age_sec <= max_age {
                     pos_sec = pos_sec.saturating_add(age_sec);
                 }
             }
@@ -839,6 +840,8 @@ impl Worker {
         };
         let position_sec = if duration_sec > 0 {
             pos_sec.clamp(0, duration_sec as i64) as u32
+        } else if pos_sec > 0 {
+            pos_sec.min(86400) as u32
         } else {
             0u32
         };

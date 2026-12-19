@@ -2,6 +2,12 @@
 
 Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
+<!-- release-pr:29 -->
+## [v0.3.3] (Pre-release · Prototipe)
+
+- codex/laguna native patch (#29)
+<!-- /release-pr -->
+
 <!-- release-pr:28 -->
 ## [v0.3.2] (Pre-release · Prototipe)
 

@@ -15,10 +15,11 @@ pub fn make_track_key(session_id: &str, title: &str, artist: &str) -> String {
 }
 
 /// Project playback position in milliseconds from the stored anchor.
-/// Non-playing tracks and streams without a duration return their stored
-/// position (clamped to duration when known).
+/// Non-playing tracks return their stored position (clamped to duration when known).
+/// Playing tracks without a reported duration (common on Spotify Desktop SMTC)
+/// still advance from their monotonic anchor so synced lyrics stay live.
 pub fn project_position_ms(track: &MediaTrack, now_mono_ms: u64) -> u64 {
-    if !track.playing || track.duration_sec == 0 {
+    if !track.playing || (track.anchor_mono_ms == 0 && track.duration_sec == 0) {
         let pos = if track.duration_sec > 0 {
             track.position_sec.min(track.duration_sec)
         } else {
@@ -28,8 +29,12 @@ pub fn project_position_ms(track: &MediaTrack, now_mono_ms: u64) -> u64 {
     }
     let elapsed_ms = now_mono_ms.saturating_sub(track.anchor_mono_ms);
     let base_ms = track.anchor_position_sec as u64 * 1000 + elapsed_ms;
-    let dur_ms = track.duration_sec as u64 * 1000;
-    base_ms.min(dur_ms)
+    if track.duration_sec > 0 {
+        let dur_ms = track.duration_sec as u64 * 1000;
+        base_ms.min(dur_ms)
+    } else {
+        base_ms
+    }
 }
 
 pub fn project_position_sec(track: &MediaTrack, now_mono_ms: u64) -> u32 {

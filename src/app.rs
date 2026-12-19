@@ -21,7 +21,7 @@ use crate::{
         point_in_surface_contour, HitZone, OverlayGeometry, RectDip,
     },
     shell::interaction::{focus_rect, slider_event, step_focus, zone_activation_event},
-    ui::*,
+    ui::{settings_window::SettingsTab, *},
     widgets::{
         is_widget_panel_visible, shell_task_priority, ScheduleContext, ShellTaskId, TaskKey,
         WidgetRuntime, WidgetTaskAction, SCHEDULER_TIMER_ID,
@@ -392,6 +392,15 @@ pub fn run() -> Result<(), String> {
         drop(app);
         return r;
     } else {
+        if !headless {
+            let now_sec = unix_now_sec();
+            let cfg = &app.sm.state().config;
+            if should_auto_check_updates(cfg.auto_check_updates, cfg.last_update_check_sec, now_sec)
+            {
+                app.updater.check_now();
+                app.dispatch(RecordUpdateCheck(now_sec));
+            }
+        }
         APP.with(|a| a.replace(Some(app)));
         unsafe { pump(hwnd) }
     };
@@ -718,16 +727,40 @@ impl App {
         let Some(sys) = &self.services else { return };
         let s = self.sm.state();
         let c = &s.config;
+        let update_available_version = match self.updater.status() {
+            UpdateStatus::Available(info) => Some(info.version),
+            UpdateStatus::ReadOnlyDir { version, .. } => Some(version),
+            _ => None,
+        };
         sys.tray.set_language(c.language);
-        sys.tray.set_tooltip(ui_strings(c.language).tray_tooltip);
+        let tooltip = match &update_available_version {
+            Some(ver) => match c.language {
+                Language::En => format!("GogoIsland · Update available (v{ver})"),
+                Language::Id => format!("GogoIsland · Update tersedia (v{ver})"),
+            },
+            None => ui_strings(c.language).tray_tooltip.to_string(),
+        };
+        sys.tray.set_tooltip(&tooltip);
         sys.tray.set_menu_state(TrayMenuState {
-            shape_notch: c.shape == OverlayShape::Notch,
-            hide_when_idle: c.hide_when_idle,
             tray_paused: s.tray_paused,
-            slow_motion: c.slow_motion,
-            simulated_active: s.media.as_ref().is_some_and(|m| m.simulated),
-            lyrics_enabled: c.lyrics_enabled,
+            update_available_version,
         });
+    }
+    fn open_settings_tab(&mut self, tab: SettingsTab) {
+        if self.settings.is_none() {
+            self.settings = SettingsHost::new(|a| {
+                ACTIONS.with(|q| q.borrow_mut().push(a));
+                post(SETTINGS);
+            })
+            .ok();
+        }
+        if let Some(win) = &mut self.settings {
+            win.apply(&widgets::settings_with_update(
+                &self.sm.state().config,
+                &self.updater.status(),
+            ));
+            win.show_tab(tab);
+        }
     }
     fn dispatch(&mut self, event: AppEvent) {
         let t = now();
@@ -897,5 +930,40 @@ impl App {
             }
         }
         self.schedule();
+    }
+}
+
+const UPDATE_CHECK_INTERVAL_SEC: u64 = 86_400;
+
+pub(crate) fn unix_now_sec() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub(crate) fn should_auto_check_updates(enabled: bool, last_check_sec: u64, now_sec: u64) -> bool {
+    enabled && now_sec.saturating_sub(last_check_sec) >= UPDATE_CHECK_INTERVAL_SEC
+}
+
+#[cfg(test)]
+mod update_schedule_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_never_checks() {
+        assert!(!should_auto_check_updates(false, 0, 1_700_000_000));
+    }
+
+    #[test]
+    fn first_run_checks_once() {
+        assert!(should_auto_check_updates(true, 0, 1_700_000_000));
+    }
+
+    #[test]
+    fn skips_within_24_hours_and_checks_after() {
+        let last = 1_700_000_000;
+        assert!(!should_auto_check_updates(true, last, last + 86_399));
+        assert!(should_auto_check_updates(true, last, last + 86_400));
     }
 }

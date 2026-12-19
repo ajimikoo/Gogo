@@ -33,15 +33,8 @@ const TRAY_ICON_ID: u32 = 1;
 
 const CMD_TOGGLE_PANEL: u32 = 2001;
 const CMD_OPEN_SETTINGS: u32 = 2002;
-const CMD_TOGGLE_SIM: u32 = 2003;
-const CMD_PLAY_PAUSE: u32 = 2004;
-const CMD_NEXT_TRACK: u32 = 2005;
-const CMD_SHAPE_NOTCH: u32 = 2006;
-const CMD_SHAPE_CAPSULE: u32 = 2007;
-const CMD_HIDE_IDLE: u32 = 2008;
 const CMD_PAUSE_DISPLAY: u32 = 2012;
-const CMD_SLOW_MOTION: u32 = 2013;
-const CMD_LYRICS: u32 = 2014;
+const CMD_OPEN_UPDATE: u32 = 2020;
 const CMD_QUIT: u32 = 2099;
 
 const NIN_SELECT: u32 = 1024; // WM_USER + 0
@@ -50,40 +43,16 @@ const NIN_KEYSELECT: u32 = 1025; // WM_USER + 1
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
     ShowPanel,
-    Settings,
-    ToggleSimulated,
-    PlayPause,
-    NextTrack,
-    ShapeNotch,
-    ShapeCapsule,
-    ToggleHideWhenIdle,
     TogglePauseDisplay,
-    ToggleSlowMotion,
-    ToggleLyrics,
+    Settings,
+    OpenUpdate,
     Quit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrayMenuState {
-    pub shape_notch: bool,
-    pub hide_when_idle: bool,
     pub tray_paused: bool,
-    pub slow_motion: bool,
-    pub simulated_active: bool,
-    pub lyrics_enabled: bool,
-}
-
-impl Default for TrayMenuState {
-    fn default() -> Self {
-        Self {
-            shape_notch: true,
-            hide_when_idle: false,
-            tray_paused: false,
-            slow_motion: false,
-            simulated_active: false,
-            lyrics_enabled: false,
-        }
-    }
+    pub update_available_version: Option<String>,
 }
 
 pub struct TrayManager {
@@ -288,7 +257,11 @@ impl TrayManager {
     }
 
     fn show_popup_menu(&self) -> Option<TrayCommand> {
-        let state = *self.menu_state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .menu_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let lang = *self.language.lock().unwrap_or_else(|e| e.into_inner());
         let s = ui_strings(lang);
 
@@ -304,54 +277,21 @@ impl TrayManager {
             let menu = CreatePopupMenu().ok()?;
 
             append_item(menu, MF_STRING, CMD_TOGGLE_PANEL, s.tray_show_panel);
-            append_item(menu, MF_STRING, CMD_OPEN_SETTINGS, s.tray_settings);
-            append_item(menu, MF_SEPARATOR, 0, "");
-            append_item(
-                menu,
-                check(state.simulated_active),
-                CMD_TOGGLE_SIM,
-                s.tray_toggle_sim,
-            );
-            append_item(menu, MF_STRING, CMD_PLAY_PAUSE, s.tray_play_pause);
-            append_item(menu, MF_STRING, CMD_NEXT_TRACK, s.tray_next_track);
-            append_item(menu, MF_SEPARATOR, 0, "");
-            append_item(
-                menu,
-                check(state.shape_notch),
-                CMD_SHAPE_NOTCH,
-                s.tray_shape_notch,
-            );
-            append_item(
-                menu,
-                check(!state.shape_notch),
-                CMD_SHAPE_CAPSULE,
-                s.tray_shape_capsule,
-            );
-            append_item(
-                menu,
-                check(state.hide_when_idle),
-                CMD_HIDE_IDLE,
-                s.tray_hide_when_idle,
-            );
-            append_item(menu, MF_SEPARATOR, 0, "");
             append_item(
                 menu,
                 check(state.tray_paused),
                 CMD_PAUSE_DISPLAY,
                 s.tray_pause_display,
             );
-            append_item(
-                menu,
-                check(state.slow_motion),
-                CMD_SLOW_MOTION,
-                s.tray_slow_motion,
-            );
-            append_item(
-                menu,
-                check(state.lyrics_enabled),
-                CMD_LYRICS,
-                s.tray_lyrics_toggle,
-            );
+            append_item(menu, MF_SEPARATOR, 0, "");
+            append_item(menu, MF_STRING, CMD_OPEN_SETTINGS, s.tray_settings);
+            if let Some(ver) = &state.update_available_version {
+                let label = match lang {
+                    Language::En => format!("Update available (v{ver})"),
+                    Language::Id => format!("Update tersedia (v{ver})"),
+                };
+                append_item(menu, MF_STRING, CMD_OPEN_UPDATE, &label);
+            }
             append_item(menu, MF_SEPARATOR, 0, "");
             append_item(menu, MF_STRING, CMD_QUIT, s.tray_quit);
 
@@ -392,16 +332,9 @@ impl Drop for TrayManager {
 fn command_from_id(id: u32) -> Option<TrayCommand> {
     match id {
         CMD_TOGGLE_PANEL => Some(TrayCommand::ShowPanel),
-        CMD_OPEN_SETTINGS => Some(TrayCommand::Settings),
-        CMD_TOGGLE_SIM => Some(TrayCommand::ToggleSimulated),
-        CMD_PLAY_PAUSE => Some(TrayCommand::PlayPause),
-        CMD_NEXT_TRACK => Some(TrayCommand::NextTrack),
-        CMD_SHAPE_NOTCH => Some(TrayCommand::ShapeNotch),
-        CMD_SHAPE_CAPSULE => Some(TrayCommand::ShapeCapsule),
-        CMD_HIDE_IDLE => Some(TrayCommand::ToggleHideWhenIdle),
         CMD_PAUSE_DISPLAY => Some(TrayCommand::TogglePauseDisplay),
-        CMD_SLOW_MOTION => Some(TrayCommand::ToggleSlowMotion),
-        CMD_LYRICS => Some(TrayCommand::ToggleLyrics),
+        CMD_OPEN_SETTINGS => Some(TrayCommand::Settings),
+        CMD_OPEN_UPDATE => Some(TrayCommand::OpenUpdate),
         CMD_QUIT => Some(TrayCommand::Quit),
         _ => None,
     }
@@ -558,42 +491,17 @@ mod tests {
             Some(TrayCommand::ShowPanel)
         );
         assert_eq!(
-            command_from_id(CMD_OPEN_SETTINGS),
-            Some(TrayCommand::Settings)
-        );
-        assert_eq!(
-            command_from_id(CMD_TOGGLE_SIM),
-            Some(TrayCommand::ToggleSimulated)
-        );
-        assert_eq!(
-            command_from_id(CMD_PLAY_PAUSE),
-            Some(TrayCommand::PlayPause)
-        );
-        assert_eq!(
-            command_from_id(CMD_NEXT_TRACK),
-            Some(TrayCommand::NextTrack)
-        );
-        assert_eq!(
-            command_from_id(CMD_SHAPE_NOTCH),
-            Some(TrayCommand::ShapeNotch)
-        );
-        assert_eq!(
-            command_from_id(CMD_SHAPE_CAPSULE),
-            Some(TrayCommand::ShapeCapsule)
-        );
-        assert_eq!(
-            command_from_id(CMD_HIDE_IDLE),
-            Some(TrayCommand::ToggleHideWhenIdle)
-        );
-        assert_eq!(
             command_from_id(CMD_PAUSE_DISPLAY),
             Some(TrayCommand::TogglePauseDisplay)
         );
         assert_eq!(
-            command_from_id(CMD_SLOW_MOTION),
-            Some(TrayCommand::ToggleSlowMotion)
+            command_from_id(CMD_OPEN_SETTINGS),
+            Some(TrayCommand::Settings)
         );
-        assert_eq!(command_from_id(CMD_LYRICS), Some(TrayCommand::ToggleLyrics));
+        assert_eq!(
+            command_from_id(CMD_OPEN_UPDATE),
+            Some(TrayCommand::OpenUpdate)
+        );
         assert_eq!(command_from_id(CMD_QUIT), Some(TrayCommand::Quit));
         assert_eq!(command_from_id(0), None);
         assert_eq!(command_from_id(9999), None);
@@ -602,12 +510,8 @@ mod tests {
     #[test]
     fn menu_state_default_and_copy_helpers() {
         let state = TrayMenuState::default();
-        assert!(state.shape_notch);
-        assert!(!state.hide_when_idle);
         assert!(!state.tray_paused);
-        assert!(!state.slow_motion);
-        assert!(!state.simulated_active);
-        assert!(!state.lyrics_enabled);
+        assert!(state.update_available_version.is_none());
 
         let mut buf = [7u16; 4];
         copy_wide_fixed(&mut buf, "abcdef");

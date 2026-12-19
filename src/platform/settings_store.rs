@@ -68,6 +68,8 @@ struct ConfigDto<'a> {
     auto_hide_fullscreen: bool,
     fullscreen_style: FullscreenStyle,
     hover_open_delay_ms: u32,
+    auto_check_updates: bool,
+    last_update_check_sec: u64,
 }
 
 impl<'a> ConfigDto<'a> {
@@ -107,6 +109,8 @@ impl<'a> ConfigDto<'a> {
             auto_hide_fullscreen: cfg.auto_hide_fullscreen,
             fullscreen_style: cfg.fullscreen_style,
             hover_open_delay_ms: cfg.hover_open_delay_ms,
+            auto_check_updates: cfg.auto_check_updates,
+            last_update_check_sec: cfg.last_update_check_sec,
         }
     }
 }
@@ -312,6 +316,12 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
         if matches!(ms, 100 | 170 | 280) {
             cfg.hover_open_delay_ms = ms as u32;
         }
+    }
+    if let Some(b) = obj.get("auto_check_updates").and_then(|v| v.as_bool()) {
+        cfg.auto_check_updates = b;
+    }
+    if let Some(ts) = obj.get("last_update_check_sec").and_then(|v| v.as_u64()) {
+        cfg.last_update_check_sec = ts;
     }
 
     LoadedSettings {
@@ -585,6 +595,8 @@ mod tests {
             auto_hide_fullscreen: false,
             fullscreen_style: FullscreenStyle::TotalHide,
             hover_open_delay_ms: 280,
+            auto_check_updates: false,
+            last_update_check_sec: 1_700_000_123,
         }
     }
 
