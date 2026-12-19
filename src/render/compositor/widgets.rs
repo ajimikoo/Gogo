@@ -172,9 +172,9 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
     if !lyric && !u.timer_running {
         let (hh, mm) = u.clock_text.split_once(':').unwrap_or(("00", "00"));
         for (id, dx, w, text) in [
-            (ElementId::ClockDigits(true), -18., 16., hh),
-            (ElementId::CompactClock, -2., 4., ":"),
-            (ElementId::ClockDigits(false), 2., 16., mm),
+            (ElementId::ClockDigits(true), -22.5, 20., hh),
+            (ElementId::CompactClock, -2.5, 5., ":"),
+            (ElementId::ClockDigits(false), 2.5, 20., mm),
         ] {
             b.text(
                 id,
@@ -185,8 +185,8 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
                     h: u.body_h,
                 },
                 text,
-                12. * f,
-                600,
+                14.5 * f,
+                700,
                 WHITE,
                 TextAlign::Center,
                 false,
