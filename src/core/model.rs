@@ -366,7 +366,7 @@ pub enum FullscreenStyle {
     TotalHide,
 }
 
-pub const HOVER_DELAY_PRESETS_MS: [u32; 3] = [100, 170, 280];
+pub const HOVER_DELAY_PRESETS_MS: [u32; 3] = [60, 100, 200];
 
 pub const WIDGET_ORDERS: [[PanelTab; 3]; 6] = {
     use PanelTab::*;
@@ -429,7 +429,7 @@ impl Default for AppConfig {
             lyrics_online_enabled: true,
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
-            hover_open_delay_ms: 170,
+            hover_open_delay_ms: 100,
             auto_check_updates: true,
             last_update_check_sec: 0,
         }

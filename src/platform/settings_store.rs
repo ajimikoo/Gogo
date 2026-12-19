@@ -313,8 +313,10 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
         }
     }
     if let Some(ms) = obj.get("hover_open_delay_ms").and_then(|v| v.as_u64()) {
-        if matches!(ms, 100 | 170 | 280) {
-            cfg.hover_open_delay_ms = ms as u32;
+        match ms {
+            60 | 100 | 200 => cfg.hover_open_delay_ms = ms as u32,
+            280 => cfg.hover_open_delay_ms = 200,
+            _ => {}
         }
     }
     if let Some(b) = obj.get("auto_check_updates").and_then(|v| v.as_bool()) {
@@ -594,7 +596,7 @@ mod tests {
             lyrics_online_enabled: true,
             auto_hide_fullscreen: false,
             fullscreen_style: FullscreenStyle::TotalHide,
-            hover_open_delay_ms: 280,
+            hover_open_delay_ms: 200,
             auto_check_updates: false,
             last_update_check_sec: 1_700_000_123,
         }
