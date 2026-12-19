@@ -384,9 +384,7 @@ pub fn base_metrics_dip(
                 PanelLayoutVariant::Grid
             }
         } else if active_tab == PanelTab::Music {
-            if !has_media {
-                PanelLayoutVariant::General
-            } else if lyrics_open {
+            if lyrics_open && has_media {
                 PanelLayoutVariant::MusicWideLyrics
             } else {
                 PanelLayoutVariant::Music
@@ -763,6 +761,14 @@ fn geometry_with_status(
         g.title_y = ly + (body_h - g.title_h) / 2.;
         g.wave_x = g.compact_wave_x;
         g.wave_y = ly + body_h * 0.5 - 7.0;
+        if state == VisualState::CompactMusic && has_media {
+            g.play_hit = RectDip {
+                x: lx + body_w - 37. * f,
+                y: ly + (body_h - 26. * f) * 0.5,
+                width: 26. * f,
+                height: 26. * f,
+            };
+        }
     }
 
     if state == VisualState::Expanded {
@@ -840,10 +846,12 @@ fn geometry_with_status(
             };
         }
 
-        // Music content (Activity-First: 80x80 art r=18, scrubber & times inside #details)
-        let music_top = ly + 47. * f;
-        g.cover_size = COVER_EXPANDED_DIP * f;
-        g.cover_radius = 18. * f;
+        // Activity-First scales 80 DIP artwork to 66 DIP below 400 DIP width.
+        let narrow = work_area.width <= 400.;
+        let music_top = ly + if narrow { 54. } else { 47. } * f;
+        let cover_scale = if narrow { 0.825 } else { 1. };
+        g.cover_size = COVER_EXPANDED_DIP * cover_scale * f;
+        g.cover_radius = 18. * cover_scale * f;
         g.cover_y = music_top;
 
         let _ = has_multi_sessions;
@@ -882,7 +890,14 @@ fn geometry_with_status(
             };
             g.lyric_rect = RectDip {
                 x,
-                y: ly + if wide { 44. } else if missing_lyrics { 181. } else { 197. } * f,
+                y: ly
+                    + if wide {
+                        44.
+                    } else if missing_lyrics {
+                        181.
+                    } else {
+                        197.
+                    } * f,
                 width: if wide {
                     (200. * f).min((lx + body_w - head_pad - x).max(80. * f))
                 } else {
@@ -1126,7 +1141,7 @@ pub fn point_in_surface_contour(g: &OverlayGeometry, px: f32, py: f32) -> bool {
     let y = py - b.y;
     let e = g.metrics.shoulder.min(b.height * 0.42);
     if x > 0. {
-        return e > 0. && x <= e && y <= e * corner_y(1. - x / e);
+        return e > 0. && x <= e && y <= e * shoulder_y(1. - x / e);
     }
     let r = (g.metrics.corner_radius * 1.35)
         .min(b.width / 2.)
@@ -1138,6 +1153,38 @@ pub const CORNER: [[(f32, f32); 3]; 2] = [
     [(0.29, 0.), (0.54, 0.), (0.77, 0.23)],
     [(1., 0.46), (1., 0.71), (1., 1.)],
 ];
+/// Normalized concave shoulder curve matching Laguna's mockup clipPath:
+/// reversed `C a u+a*.45 a*.55 u 0 u`, from `(0,0)` (top-outer) to `(1,1)` (body edge).
+/// Its control polygon is symmetric about the anti-diagonal, so `shoulder_y(1 - t)` also
+/// gives the wing width fraction at normalized top depth `t`.
+pub const SHOULDER_CURVE: [(f32, f32); 3] = [(0.55, 0.0), (1.0, 0.45), (1.0, 1.0)];
+
+pub fn shoulder_y(x: f32) -> f32 {
+    let x = x.clamp(0., 1.);
+    if x <= 0. {
+        return 0.;
+    }
+    if x >= 1. {
+        return 1.;
+    }
+    let [a, b, c] = SHOULDER_CURVE;
+    let point = |t: f32| {
+        let u = 1. - t;
+        let axis = |p: f32, q: f32, r: f32| 3. * u * u * t * p + 3. * u * t * t * q + t * t * t * r;
+        (axis(a.0, b.0, c.0), axis(a.1, b.1, c.1))
+    };
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..16 {
+        let m = (lo + hi) / 2.;
+        if point(m).0 < x {
+            lo = m
+        } else {
+            hi = m
+        }
+    }
+    point(hi).1
+}
+
 pub fn corner_y(x: f32) -> f32 {
     let i = usize::from(x > 0.77);
     let start = if i == 0 { (0., 0.) } else { CORNER[0][2] };
@@ -1207,6 +1254,9 @@ pub fn hit_test_local_dip_with(
                 return zone;
             }
         }
+    }
+    if g.state == VisualState::CompactMusic && g.play_hit.contains(px, py) {
+        return HitZone::PlayPause;
     }
     if g.state == VisualState::Expanded && controls_clickable {
         if g.header_mode_hit.contains(px, py) {
@@ -1302,6 +1352,9 @@ pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZo
     let mut out = Vec::new();
     if g.state == VisualState::Hud && g.done_actions[0].width > 0. {
         out.extend(done_controls(g));
+    }
+    if g.state == VisualState::CompactMusic && g.play_hit.width > 0. {
+        out.push((HitZone::PlayPause, g.play_hit));
     }
     if g.state != VisualState::Expanded {
         return out;
@@ -1457,10 +1510,52 @@ mod tests {
             PanelTab::Music,
             false,
         );
-        assert!((no_media.metrics.height - GENERAL_PANEL_HEIGHT_DIP).abs() < 1e-3);
-        assert!(no_media.metrics.height < music.metrics.height);
+        assert!((no_media.metrics.height - MUSIC_PANEL_HEIGHT_DIP).abs() < 1e-3);
+        assert_eq!(no_media.cover_size, music.cover_size);
         assert!(no_media.play_hit.bottom() <= no_media.local_body.bottom() - 10.0);
         assert!(no_media.music_vol_hit.bottom() <= no_media.local_body.bottom() - 10.0);
         assert!(no_media.lyric_hit.bottom() <= no_media.local_body.bottom() - 10.0);
+    }
+
+    #[test]
+    fn narrow_music_cover_and_compact_play_target_match_activity_first() {
+        let wa = WorkAreaDip {
+            width: 320.,
+            monitor_width: 320.,
+            ..WorkAreaDip::default()
+        };
+        let music = compute_geometry(
+            OverlayShape::Notch,
+            VisualState::Expanded,
+            PanelScale::Standard,
+            wa,
+            1.0,
+            false,
+            PanelTab::Music,
+            true,
+        );
+        assert_eq!(music.cover_size, 66.);
+        assert!((music.cover_y - 54.).abs() < 1e-3);
+        assert!((music.cover_radius - 14.85).abs() < 1e-3);
+
+        let compact = compute_geometry(
+            OverlayShape::Notch,
+            VisualState::CompactMusic,
+            PanelScale::Standard,
+            wa,
+            1.0,
+            false,
+            PanelTab::Music,
+            true,
+        );
+        assert_eq!(
+            hit_test_local_dip(
+                &compact,
+                compact.play_hit.center_x(),
+                compact.play_hit.center_y(),
+                PanelTab::Music
+            ),
+            HitZone::PlayPause
+        );
     }
 }

@@ -703,7 +703,11 @@ impl ContentScene {
                         };
                         let anim = &self.offset;
                         anim.InsertKeyFrame(0.0, start_off)?;
-                        anim.InsertKeyFrameWithEasingFunction(1.0, target_off, &self.reveals.easing)?;
+                        anim.InsertKeyFrameWithEasingFunction(
+                            1.0,
+                            target_off,
+                            &self.reveals.easing,
+                        )?;
                         let mut dur = anim.Duration()?;
                         dur.duration = 170 * TICKS_PER_MS;
                         anim.SetDuration(dur)?;
@@ -977,7 +981,9 @@ impl ContentScene {
                         y: h_px / 2.,
                         z: 0.,
                     })?;
-                    if !ui.reduced_motion {
+                    if !ui.reduced_motion
+                        && (!matches!(item.id, ElementId::VisualizerBar(_)) || ui.playing)
+                    {
                         let anim = c.CreateVector3KeyFrameAnimation()?;
                         let mut span = anim.Duration()?;
                         if let ElementId::VisualizerBar(i) = item.id {

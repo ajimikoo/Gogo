@@ -45,8 +45,10 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
             .as_ref()
             .is_some_and(|h| h.kind == crate::core::model::HudKind::IncomingCall);
         for item in &mut items {
-            if matches!(item.id, ElementId::TimeBtnLabel(2) | ElementId::DoneLabel(_))
-                || (incoming_call && item.id == ElementId::HudIcon)
+            if matches!(
+                item.id,
+                ElementId::TimeBtnLabel(2) | ElementId::DoneLabel(_)
+            ) || (incoming_call && item.id == ElementId::HudIcon)
             {
                 continue;
             }
@@ -300,10 +302,8 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
                 u.cover_seed,
                 radius,
             );
-            if signal == Signal::Wave {
-                waveform(b, u, u.body_w - 26. * f, u.body_h * 0.5, f, 1.0);
-            } else {
-                let sz = 14. * f;
+            if u.hovered_zone == crate::core::layout::HitZone::PlayPause {
+                let sz = 16. * f;
                 b.glyph(
                     ElementId::HudIcon,
                     UiRect {
@@ -312,15 +312,37 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
                         w: sz,
                         h: sz,
                     },
-                    GlyphKind::Pause,
+                    if signal == Signal::Wave {
+                        GlyphKind::Pause
+                    } else {
+                        GlyphKind::Play
+                    },
                     FG_SECONDARY,
                     RevealGroup::Chrome,
+                );
+            } else {
+                waveform(
+                    b,
+                    u,
+                    u.body_w - 26. * f,
+                    u.body_h * 0.5,
+                    f,
+                    1.0,
+                    signal == Signal::Wave,
                 );
             }
         }
     }
 }
-fn waveform(b: &mut SceneBuilder, u: &UiState, cx: f32, cy: f32, f: f32, scale: f32) {
+fn waveform(
+    b: &mut SceneBuilder,
+    u: &UiState,
+    cx: f32,
+    cy: f32,
+    f: f32,
+    scale: f32,
+    playing: bool,
+) {
     let light = matches!(
         u.skin,
         crate::core::model::SurfaceSkin::WarmPaper | crate::core::model::SurfaceSkin::FrostLight
@@ -336,15 +358,25 @@ fn waveform(b: &mut SceneBuilder, u: &UiState, cx: f32, cy: f32, f: f32, scale: 
         }
     }
     let s = f * scale;
-    let bar_w = 2.0 * s;
-    let bar_gap = 2.5 * s;
-    let max_h = 12.0 * s;
-    let bar_col = (r, g, bl, 238);
+    let bar_w = if playing { 2.6 } else { 3. } * s;
+    let bar_gap = 2.0 * s;
+    let heights = if playing {
+        [15., 19., 17., 12.]
+    } else {
+        [0., 11.2, 11.2, 0.]
+    };
+    let bar_col = if playing {
+        (r, g, bl, 238)
+    } else {
+        FG_SECONDARY
+    };
     let total_w = 4.0 * bar_w + 3.0 * bar_gap;
     let base_x = cx - total_w * 0.5;
-    let heights = [0.55f32, 0.9, 1.0, 0.7];
-    for (i, h_frac) in heights.iter().enumerate() {
-        let bh = (max_h * h_frac).max(2.5 * s);
+    for (i, height) in heights.iter().enumerate() {
+        let bh = height * s;
+        if bh == 0. {
+            continue;
+        }
         b.pill(
             ElementId::VisualizerBar(i as u8),
             UiRect {
@@ -714,7 +746,8 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         for (i, text) in [secondary, primary].into_iter().enumerate() {
             let r = u.layout.done_actions[i];
             let hovered = if low {
-                (i == 0 && u.hovered_zone == HitZone::Device(crate::core::model::DeviceAction::Dismiss))
+                (i == 0
+                    && u.hovered_zone == HitZone::Device(crate::core::model::DeviceAction::Dismiss))
                     || (i == 1
                         && u.hovered_zone
                             == HitZone::Device(crate::core::model::DeviceAction::SavePower))
@@ -735,20 +768,17 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                 WHITE
             };
             let text_col = if i == 0 {
-                if hovered { WHITE } else { FG_SECONDARY }
+                if hovered {
+                    WHITE
+                } else {
+                    FG_SECONDARY
+                }
             } else if light {
                 WHITE
             } else {
                 (20, 20, 25, 255)
             };
-            b.pill(
-                DoneAction(i as u8),
-                r,
-                pill_fill,
-                14. * f,
-                None,
-                Controls,
-            );
+            b.pill(DoneAction(i as u8), r, pill_fill, 14. * f, None, Controls);
             b.text(
                 DoneLabel(i as u8),
                 r,
@@ -766,7 +796,11 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
     if matches!(hud.kind, HudKind::MicMute | HudKind::CapsLock) {
         let mic = hud.kind == HudKind::MicMute;
         let icon_col = if mic {
-            if on { NEGATIVE } else { POSITIVE }
+            if on {
+                NEGATIVE
+            } else {
+                POSITIVE
+            }
         } else if on {
             POSITIVE
         } else {
@@ -947,13 +981,13 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
     let pin_hover = u.hovered_zone == HitZone::HeaderPin;
     let mode_hover = u.hovered_zone == HitZone::HeaderMode;
     let settings_hover = u.hovered_zone == HitZone::HeaderSettings;
-    let head_hover = pin_hover || mode_hover || settings_hover;
+    let width = |s, size| crate::shell::geometry::measure_line(s, size).unwrap_or(38.) * f;
     if pin_hover {
         b.pill(
             ElementId::HoverPill(0),
             l.header_pin,
             (153, 153, 153, 34),
-            l.header_pin.h * 0.5,
+            pill_radius(l.header_pin, f),
             None,
             RevealGroup::Shared,
         );
@@ -963,9 +997,13 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
         centered(l.header_pin, 15. * f),
         Ink::Glyph(
             GlyphKind::Lock(u.pinned),
-            if u.pinned || pin_hover { WHITE } else { FG_SECONDARY },
+            if u.pinned || pin_hover {
+                WHITE
+            } else {
+                FG_SECONDARY
+            },
         ),
-        if u.pinned || head_hover { 1.0 } else { 0.76 },
+        if u.pinned || pin_hover { 1.0 } else { 0.76 },
         RevealGroup::Shared,
     );
     if settings_hover {
@@ -973,7 +1011,7 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
             ElementId::HoverPill(2),
             l.header_settings,
             (153, 153, 153, 34),
-            l.header_settings.h * 0.5,
+            pill_radius(l.header_settings, f),
             None,
             RevealGroup::Shared,
         );
@@ -985,7 +1023,7 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
             GlyphKind::Settings,
             if settings_hover { WHITE } else { FG_SECONDARY },
         ),
-        if head_hover { 1.0 } else { 0.76 },
+        if settings_hover { 1.0 } else { 0.76 },
         RevealGroup::Shared,
     );
     if mode_hover {
@@ -993,14 +1031,13 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
             ElementId::HoverPill(1),
             l.header_mode,
             (153, 153, 153, 34),
-            l.header_mode.h * 0.5,
+            pill_radius(l.header_mode, f),
             None,
             RevealGroup::Shared,
         );
     }
     let mut clock = l.header_clock;
     let time = if let Some((date, time)) = u.clock_text.split_once("  ") {
-        let width = |s, size| crate::shell::geometry::measure_line(s, size).unwrap_or(38.) * f;
         let date_width = width(date, 12.);
         let time_width = width(time, 13.1);
         let gap = 7. * f;
@@ -1043,6 +1080,14 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
     if !u.mode_grid_open && !u.grid_items.is_empty() {
         let gap = 5. * f;
         let dot_h = 4. * f;
+        let mode_rect = crate::core::layout::RectDip {
+            x: u.body_x + l.header_mode.x,
+            y: u.body_y + l.header_mode.y,
+            width: l.header_mode.w,
+            height: l.header_mode.h,
+        };
+        let mode_focused =
+            u.focus.width > 0. && mode_rect.contains(u.focus.center_x(), u.focus.center_y());
         let total_w: f32 = u
             .grid_items
             .iter()
@@ -1050,11 +1095,12 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
             .sum::<f32>()
             + gap * (u.grid_items.len().saturating_sub(1) as f32);
         let mut x = (u.body_w - total_w) * 0.5;
-        let dots_op = if matches!(u.hovered_zone, HitZone::HeaderMode | HitZone::Footer(_)) {
-            0.95
-        } else {
-            0.45
-        };
+        let dots_op =
+            if mode_focused || matches!(u.hovered_zone, HitZone::HeaderMode | HitZone::Footer(_)) {
+                0.8
+            } else {
+                0.0
+            };
         for (i, item) in u.grid_items.iter().enumerate() {
             let w = if item.selected { 15. } else { 4. } * f;
             b.push(
@@ -1594,7 +1640,13 @@ fn transport(b: &mut SceneBuilder, u: &UiState) {
     let f = u.layout.ui_scale;
     let (ar, ag, ab) = u.cover_accent;
     let buttons = [
-        (0, u.layout.lyric_btn, GlyphKind::Lyrics, 1., HitZone::MusicLyric),
+        (
+            0,
+            u.layout.lyric_btn,
+            GlyphKind::Lyrics,
+            1.,
+            HitZone::MusicLyric,
+        ),
         (
             1,
             u.layout.prev_btn,
@@ -1641,7 +1693,7 @@ fn transport(b: &mut SceneBuilder, u: &UiState) {
                 ElementId::HoverPill(10 + idx),
                 rect,
                 (136, 136, 136, 51),
-                (20. * f).min(rect.h * 0.5),
+                pill_radius(rect, f),
                 None,
                 RevealGroup::Shared,
             );
@@ -1689,6 +1741,11 @@ fn centered(r: UiRect, size: f32) -> UiRect {
         w: side,
         h: side,
     }
+}
+
+/// Mockup buttons use a 20 DIP pill radius clamped to half the button's smallest side.
+fn pill_radius(rect: UiRect, ui_scale: f32) -> f32 {
+    (20. * ui_scale).min(rect.w * 0.5).min(rect.h * 0.5)
 }
 fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
     let f = u.layout.ui_scale;
@@ -1769,7 +1826,7 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
                 ElementId::HoverPill(20),
                 u.layout.timer_reset,
                 (136, 136, 136, 51),
-                u.layout.timer_reset.h * 0.5,
+                pill_radius(u.layout.timer_reset, f),
                 None,
                 RevealGroup::Shared,
             );
@@ -1904,12 +1961,7 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
             RevealGroup::Controls,
         );
     }
-    let toggle_sz = if u.hovered_zone == HitZone::TimerToggle {
-        41. * f
-    } else {
-        39. * f
-    };
-    let toggle_bg = centered(u.layout.timer_toggle, toggle_sz);
+    let toggle_bg = centered(u.layout.timer_toggle, 39. * f);
     b.pill(
         ElementId::TimeToggleBg,
         toggle_bg,
@@ -2016,6 +2068,23 @@ mod tests {
         assert!(matches!(ring.ink, Ink::Glyph(GlyphKind::Ring(_), _)));
         u.lyrics_enabled = false;
         assert!(!has(&u, ElementId::VisualizerBar(0)));
+        u.timer_running = false;
+        u.has_media = true;
+        u.playing = false;
+        let paused = build_full_scene(&u);
+        assert!(!paused
+            .iter()
+            .any(|i| i.id == ElementId::VisualizerBar(0) || i.id == ElementId::VisualizerBar(3)));
+        assert!(paused.iter().any(|i| {
+            matches!(
+                i.id,
+                ElementId::VisualizerBar(1) | ElementId::VisualizerBar(2)
+            )
+        }));
+        u.hovered_zone = crate::core::layout::HitZone::PlayPause;
+        assert!(build_full_scene(&u).iter().any(|item| {
+            item.id == ElementId::HudIcon && matches!(item.ink, Ink::Glyph(GlyphKind::Play, _))
+        }));
         u.visual_state = visual_state::HUD;
         u.hud = Some(HudView {
             kind: crate::core::model::HudKind::Volume,
@@ -2024,6 +2093,200 @@ mod tests {
         });
         assert!(has(&u, ElementId::HudIcon));
         assert!(!has(&u, ElementId::MiniRing));
+    }
+
+    #[test]
+    fn icon_hover_surfaces_match_button_footprints_without_scaling_controls() {
+        use crate::core::layout::HitZone;
+
+        let item = |items: &[SceneItem], id| {
+            items
+                .iter()
+                .find(|item| item.id == id)
+                .map(|item| {
+                    let radius = match item.ink {
+                        Ink::Pill { radius, .. } => radius,
+                        _ => panic!("expected pill"),
+                    };
+                    (item.rect.x, item.rect.y, item.rect.w, item.rect.h, radius)
+                })
+                .unwrap()
+        };
+
+        let mut header = base_ui(visual_state::EXPANDED);
+        header.layout.header_pin = UiRect {
+            x: 10.,
+            y: 12.,
+            w: 30.,
+            h: 30.,
+        };
+        header.hovered_zone = HitZone::HeaderPin;
+        let pill = item(&build_full_scene(&header), ElementId::HoverPill(0));
+        assert_eq!(pill, (10., 12., 30., 30., 15.));
+
+        let mut music = base_ui(visual_state::EXPANDED);
+        music.has_media = true;
+        music.layout.prev_btn = UiRect {
+            x: 40.,
+            y: 50.,
+            w: 38.,
+            h: 38.,
+        };
+        music.hovered_zone = HitZone::Prev;
+        let pill = item(&build_full_scene(&music), ElementId::HoverPill(11));
+        assert_eq!(pill, (40., 50., 38., 38., 19.));
+
+        let mut play = base_ui(visual_state::EXPANDED);
+        play.has_media = true;
+        play.layout.play_btn = UiRect {
+            x: 70.,
+            y: 80.,
+            w: 48.,
+            h: 46.,
+        };
+        play.hovered_zone = HitZone::PlayPause;
+        let pill = item(&build_full_scene(&play), ElementId::HoverPill(12));
+        assert_eq!(pill, (70., 80., 48., 46., 20.));
+
+        let mut timer = base_ui(visual_state::EXPANDED);
+        timer.active_tab = 1;
+        timer.layout.timer_reset = UiRect {
+            x: 120.,
+            y: 130.,
+            w: 36.,
+            h: 32.,
+        };
+        timer.layout.timer_toggle = UiRect {
+            x: 20.,
+            y: 30.,
+            w: 39.,
+            h: 39.,
+        };
+        timer.hovered_zone = HitZone::TimerReset;
+        let pill = item(&build_full_scene(&timer), ElementId::HoverPill(20));
+        assert_eq!(pill, (120., 130., 36., 32., 16.));
+
+        timer.hovered_zone = HitZone::TimerToggle;
+        let toggle = item(&build_full_scene(&timer), ElementId::TimeToggleBg);
+        assert_eq!((toggle.2, toggle.3), (39., 39.));
+    }
+
+    #[test]
+    fn date_time_hover_background_matches_full_header_button() {
+        let mut u = base_ui(visual_state::EXPANDED);
+        u.layout.header_mode = UiRect {
+            x: 100.,
+            y: 3.,
+            w: 128.,
+            h: 30.,
+        };
+        u.layout.header_clock = UiRect {
+            x: 88.,
+            y: 10.,
+            w: 152.,
+            h: 17.,
+        };
+        u.clock_text = "Rab, 19 Des  21:43".into();
+        u.hovered_zone = crate::core::layout::HitZone::HeaderMode;
+
+        let items = build_full_scene(&u);
+        let hover_item = items
+            .iter()
+            .find(|item| item.id == ElementId::HoverPill(1))
+            .unwrap();
+        let hover = hover_item.rect;
+        let radius = match hover_item.ink {
+            Ink::Pill { radius, .. } => radius,
+            _ => panic!("expected pill"),
+        };
+        assert_eq!((hover.x, hover.y, hover.w, hover.h), (100., 3., 128., 30.));
+        assert!((radius - 15.).abs() < 0.001);
+    }
+
+    #[test]
+    fn header_hover_brightens_only_the_hovered_icon() {
+        use crate::core::layout::HitZone;
+
+        let opacity =
+            |items: &[SceneItem], id| items.iter().find(|item| item.id == id).unwrap().opacity;
+        let mut u = base_ui(visual_state::EXPANDED);
+        u.layout.header_pin = UiRect {
+            x: 10.,
+            y: 3.,
+            w: 30.,
+            h: 30.,
+        };
+        u.layout.header_settings = UiRect {
+            x: 340.,
+            y: 3.,
+            w: 30.,
+            h: 30.,
+        };
+
+        u.hovered_zone = HitZone::HeaderPin;
+        let items = build_full_scene(&u);
+        assert!((opacity(&items, ElementId::HeaderPinIcon) - 1.0).abs() < 0.001);
+        assert!((opacity(&items, ElementId::HeaderSettingsIcon) - 0.76).abs() < 0.001);
+
+        u.hovered_zone = HitZone::HeaderSettings;
+        let items = build_full_scene(&u);
+        assert!((opacity(&items, ElementId::HeaderPinIcon) - 0.76).abs() < 0.001);
+        assert!((opacity(&items, ElementId::HeaderSettingsIcon) - 1.0).abs() < 0.001);
+
+        u.hovered_zone = HitZone::HeaderMode;
+        let items = build_full_scene(&u);
+        assert!((opacity(&items, ElementId::HeaderPinIcon) - 0.76).abs() < 0.001);
+        assert!((opacity(&items, ElementId::HeaderSettingsIcon) - 0.76).abs() < 0.001);
+    }
+
+    #[test]
+    fn page_indicators_are_hidden_until_the_activity_control_is_hovered() {
+        let mut u = base_ui(visual_state::EXPANDED);
+        u.grid_items = vec![
+            GridModeView {
+                kind: 0,
+                name: "Music".into(),
+                accent: (255, 170, 66),
+                selected: true,
+                focused: false,
+                rect: UiRect::default(),
+            },
+            GridModeView {
+                kind: 1,
+                name: "Pomodoro".into(),
+                accent: (53, 204, 128),
+                selected: false,
+                focused: false,
+                rect: UiRect::default(),
+            },
+        ];
+        let indicators = |ui: &UiState| {
+            build_full_scene(ui)
+                .into_iter()
+                .filter(|item| matches!(item.id, ElementId::HeaderModeDot(_)))
+                .collect::<Vec<_>>()
+        };
+        assert!(indicators(&u).iter().all(|item| item.opacity == 0.));
+        u.hovered_zone = crate::core::layout::HitZone::HeaderMode;
+        assert!(indicators(&u)
+            .iter()
+            .all(|item| (item.opacity - 0.8).abs() < 0.01));
+        u.hovered_zone = crate::core::layout::HitZone::Outside;
+        u.layout.header_mode = UiRect {
+            x: 100.,
+            y: 10.,
+            w: 128.,
+            h: 30.,
+        };
+        u.focus = crate::core::layout::RectDip {
+            x: 100.,
+            y: 10.,
+            width: 128.,
+            height: 30.,
+        };
+        assert!(indicators(&u)
+            .iter()
+            .all(|item| (item.opacity - 0.8).abs() < 0.01));
     }
 
     #[test]
@@ -2041,7 +2304,7 @@ mod tests {
             (g, build_full_scene(&ui))
         };
         let (g, items) = scene(&state);
-        assert_eq!((g.metrics.width, g.metrics.height), (412., 190.));
+        assert_eq!((g.metrics.width, g.metrics.height), (412., 208.));
         assert!(items
             .iter()
             .any(|i| matches!(&i.ink,Ink::Text{text,..}if text=="Tidak ada musik")));

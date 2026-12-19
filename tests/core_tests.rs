@@ -1715,6 +1715,21 @@ fn geometry_scales_across_dpi_ui_scales_and_negative_multimonitor_coords() {
 }
 
 #[test]
+fn shoulder_curve_matches_laguna_mockup_clip_path() {
+    use gogoisland::core::layout::{shoulder_y, SHOULDER_CURVE};
+    assert_eq!(SHOULDER_CURVE, [(0.55, 0.0), (1.0, 0.45), (1.0, 1.0)]);
+    let t = 0.5f32;
+    let mock_x = 3. * (1. - t) * (1. - t) * t * 0.55 + 3. * (1. - t) * t * t + t * t * t;
+    let mock_y = 3. * (1. - t) * t * t * 0.45 + t * t * t;
+    assert!((shoulder_y(mock_x) - mock_y).abs() < 0.005);
+    assert_eq!(shoulder_y(0.0), 0.0);
+    assert_eq!(shoulder_y(1.0), 1.0);
+    // The mockup curve is symmetric about the anti-diagonal, so the region
+    // builder's `shoulder_y(1 - depth)` wing width matches the visual sprite.
+    assert!((shoulder_y(1. - mock_y) - (1. - mock_x)).abs() < 0.005);
+}
+
+#[test]
 fn symmetric_notch_shoulders_and_capsule_contours() {
     for state in [
         VisualState::Idle,
@@ -2555,7 +2570,9 @@ fn pomodoro_completion_persists_and_counts_only_focus() {
         assert!(!sm.tick(done + 120000).timer_finished);
         assert_eq!(sm.state().visual_state, VisualState::Hud);
         let g = compute_geometry_for_state(sm.state(), wa(), 1.);
-        assert_eq!((g.metrics.width, g.metrics.height), (284., 94.));
+        let expected_width =
+            gogoisland::shell::geometry::hud_width(sm.state(), wa().width).unwrap();
+        assert_eq!((g.metrics.width, g.metrics.height), (expected_width, 94.));
         for (r, zone) in g
             .done_actions
             .iter()
@@ -2622,7 +2639,9 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     d.battery_pct = 15;
     sm.handle_event(&update(&d), 3030);
     sm.tick(90000);
-    check(&sm, HudKind::LowBattery, 264., 82., None);
+    let expected_low_width =
+        gogoisland::shell::geometry::hud_width(sm.state(), wa().width).unwrap();
+    check(&sm, HudKind::LowBattery, expected_low_width, 82., None);
     let g = compute_geometry_for_state(sm.state(), wa(), 1.);
     for (r, action) in g
         .done_actions
@@ -2646,7 +2665,9 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     check(&sm, HudKind::Charging, 219., 44., Some(92304));
     d.charging = false;
     sm.handle_event(&update(&d), 90005);
-    check(&sm, HudKind::LowBattery, 264., 82., None);
+    let expected_low_width =
+        gogoisland::shell::geometry::hud_width(sm.state(), wa().width).unwrap();
+    check(&sm, HudKind::LowBattery, expected_low_width, 82., None);
 }
 
 #[test]

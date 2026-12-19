@@ -660,13 +660,12 @@ fn build_shoulder_surface(
             y: oy + dim * y,
         };
         sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_FILLED);
-        for [(a, b), (c, d), (e, f)] in crate::core::layout::CORNER {
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: pt(a, b),
-                point2: pt(c, d),
-                point3: pt(e, f),
-            });
-        }
+        let [a, b, c] = crate::core::layout::SHOULDER_CURVE;
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(a.0, a.1),
+            point2: pt(b.0, b.1),
+            point3: pt(c.0, c.1),
+        });
         sink.AddLine(pt(1., 0.));
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         sink.Close()?;

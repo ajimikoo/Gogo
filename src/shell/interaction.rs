@@ -105,7 +105,10 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
             } else {
                 &crate::core::model::FOCUS_PRESETS
             };
-            presets.get(i as usize).copied().map(AppEvent::TimerSetMinutes)
+            presets
+                .get(i as usize)
+                .copied()
+                .map(AppEvent::TimerSetMinutes)
         }
         HitZone::FocusMode => Some(AppEvent::SelectPomodoroMode(
             crate::core::model::PomodoroMode::Focus,
@@ -141,6 +144,24 @@ mod tests {
             Some(AppEvent::SeekRatio(r)) => assert!((r - 0.5).abs() < 0.01),
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn compact_media_action_is_a_focusable_play_pause_control() {
+        let mut state = AppState {
+            visual_state: VisualState::CompactMusic,
+            ..Default::default()
+        };
+        state.media = Some(state.playlist[0].clone());
+        let geometry =
+            crate::shell::geometry::compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
+        assert!(focus_controls(&geometry, &state)
+            .iter()
+            .any(|(zone, _)| *zone == HitZone::PlayPause));
+        assert_eq!(
+            zone_activation_event(HitZone::PlayPause, &state),
+            Some(AppEvent::PlayPauseClicked)
+        );
     }
 
     #[test]

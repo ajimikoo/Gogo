@@ -31,11 +31,25 @@ pub fn compute_geometry_for_state_with_width(
     compact_width: f32,
 ) -> OverlayGeometry {
     let width = if state.visual_state == VisualState::Hud {
-        hud_width(state).unwrap_or_default() * state.config.scale.factor()
+        hud_width(state, area.width).unwrap_or_default() * state.config.scale.factor()
     } else {
         compact_width
     };
-    crate::core::layout::compute_geometry_for_state_with_width(state, area, dpi, width)
+    let mut geometry =
+        crate::core::layout::compute_geometry_for_state_with_width(state, area, dpi, width);
+    if state.caller.is_some() && state.visual_state == VisualState::CompactMusic {
+        geometry.play_hit = RectDip::default();
+    }
+    if state.visual_state == VisualState::Expanded
+        && state.active_tab == crate::core::model::PanelTab::Time
+        && area.width <= 400.
+    {
+        narrow_pomodoro_modes(&mut geometry, state);
+    }
+    if state.visual_state == VisualState::Hud {
+        decision_action_geometry(&mut geometry, state, area.width);
+    }
+    geometry
 }
 /// Measure only the current synchronized line. Clock mode uses the base width.
 pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
@@ -111,7 +125,7 @@ pub fn hud_detail(state: &AppState) -> Option<String> {
         _ => None,
     }
 }
-pub fn hud_width(state: &AppState) -> Option<f32> {
+pub fn hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
     use crate::core::model::{HudKind::*, Language};
     let h = state.hud.as_ref()?;
     let id = state.config.language == Language::Id;
@@ -126,6 +140,9 @@ pub fn hud_width(state: &AppState) -> Option<f32> {
         BatteryWarning => {
             let txt = if id { "Baterai lemah" } else { "Low battery" };
             w(txt) + 18. + measure_line(&format!("{}%", h.value_pct), 19.).unwrap_or(46.)
+        }
+        LowBattery | PomodoroDone => {
+            return decision_hud_width(state, work_area_width);
         }
         IncomingCall => {
             return Some((w(state.incoming.as_deref()?).max(detail_width) + 180.).max(280.))
@@ -148,6 +165,163 @@ pub fn hud_width(state: &AppState) -> Option<f32> {
         _ => return None,
     };
     Some((width.round() + 82.).max(144.))
+}
+
+fn decision_copy(state: &AppState) -> Option<(String, String, String, String)> {
+    use crate::core::model::{HudKind, Language};
+    let hud = state.hud.as_ref()?;
+    let id = state.config.language == Language::Id;
+    match hud.kind {
+        HudKind::LowBattery if id => Some((
+            "Nanti".into(),
+            "Hemat daya".into(),
+            "Baterai lemah".into(),
+            format!("{}%", hud.value_pct),
+        )),
+        HudKind::LowBattery => Some((
+            "Later".into(),
+            "Save Power".into(),
+            "Low battery".into(),
+            format!("{}%", hud.value_pct),
+        )),
+        HudKind::PomodoroDone => {
+            let (skip, primary, title, detail) = match (id, state.timer.mode) {
+                (true, crate::core::model::PomodoroMode::Focus) => (
+                    "Lewati",
+                    "Istirahat 5 menit",
+                    "Sesi fokus selesai",
+                    format!(
+                        "{} menit · Sesi {} dari 4",
+                        state.timer.configured_minutes(),
+                        state.timer.sessions_done.max(1)
+                    ),
+                ),
+                (true, crate::core::model::PomodoroMode::Break) => (
+                    "Lewati",
+                    "Mulai fokus",
+                    "Istirahat selesai",
+                    format!(
+                        "{} menit · Sesi {} dari 4",
+                        state.timer.configured_minutes(),
+                        state.timer.sessions_done.max(1)
+                    ),
+                ),
+                (false, crate::core::model::PomodoroMode::Focus) => (
+                    "Skip",
+                    "5 min break",
+                    "Focus complete",
+                    format!(
+                        "{} min · Session {} of 4",
+                        state.timer.configured_minutes(),
+                        state.timer.sessions_done.max(1)
+                    ),
+                ),
+                (false, crate::core::model::PomodoroMode::Break) => (
+                    "Skip",
+                    "Start focus",
+                    "Break complete",
+                    format!(
+                        "{} min · Session {} of 4",
+                        state.timer.configured_minutes(),
+                        state.timer.sessions_done.max(1)
+                    ),
+                ),
+            };
+            Some((skip.into(), primary.into(), title.into(), detail))
+        }
+        _ => None,
+    }
+}
+
+fn decision_hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
+    use crate::core::model::HudKind;
+    let hud = state.hud.as_ref()?;
+    let (skip, primary, title, detail) = decision_copy(state)?;
+    let padding = if work_area_width <= 400. { 8. } else { 13. };
+    let actions_width = measure_weighted(&skip, 13., 550).ok()?
+        + measure_weighted(&primary, 13., 550).ok()?
+        + padding * 2.
+        + 7.;
+    let row_width = match hud.kind {
+        HudKind::LowBattery => {
+            26. + 8.
+                + measure_weighted(&title, 15., 600).ok()?
+                + 8.
+                + measure_weighted(&detail, 16., 600).ok()?
+        }
+        HudKind::PomodoroDone => {
+            37. + 10.
+                + measure_weighted(&title, 15., 600)
+                    .ok()?
+                    .max(measure_weighted(&detail, 12., 400).ok()?)
+        }
+        _ => return None,
+    };
+    Some((actions_width.max(row_width).ceil() + 46.).max(144.))
+}
+
+fn decision_action_geometry(g: &mut OverlayGeometry, state: &AppState, work_area_width: f32) {
+    use crate::core::model::HudKind;
+    let Some(hud) = state.hud.as_ref() else {
+        return;
+    };
+    if !matches!(hud.kind, HudKind::LowBattery | HudKind::PomodoroDone) {
+        return;
+    }
+    let Some((skip, primary, _, _)) = decision_copy(state) else {
+        return;
+    };
+    let f = g.ui_scale;
+    let padding = if work_area_width <= 400. { 8. } else { 13. } * f;
+    let Ok(skip_text) = measure_weighted(&skip, 13. * f, 550) else {
+        return;
+    };
+    let Ok(primary_text) = measure_weighted(&primary, 13. * f, 550) else {
+        return;
+    };
+    let skip_width = skip_text + padding * 2.;
+    let primary_width = primary_text + padding * 2.;
+    let gap = 7. * f;
+    let group_width = skip_width + gap + primary_width;
+    let y = g.local_body.y + g.local_body.height - 38. * f;
+    let x = g.local_body.x + (g.local_body.width - group_width) * 0.5;
+    g.done_actions = [
+        RectDip {
+            x,
+            y,
+            width: skip_width,
+            height: 28. * f,
+        },
+        RectDip {
+            x: x + skip_width + gap,
+            y,
+            width: primary_width,
+            height: 28. * f,
+        },
+    ];
+}
+
+fn narrow_pomodoro_modes(g: &mut OverlayGeometry, state: &AppState) {
+    use crate::core::model::Language;
+    let f = g.ui_scale;
+    let labels = if state.config.language == Language::Id {
+        ["Fokus", "Istirahat"]
+    } else {
+        ["Focus", "Break"]
+    };
+    let Ok(first) = measure_weighted(labels[0], 12. * f, 550) else {
+        return;
+    };
+    let Ok(second) = measure_weighted(labels[1], 12. * f, 550) else {
+        return;
+    };
+    let widths = [first + 10. * f, second + 10. * f];
+    let gap = 5. * f;
+    let left = g.local_body.center_x() - (widths[0] + gap + widths[1]) * 0.5;
+    g.pomodoro_modes[0].x = left;
+    g.pomodoro_modes[0].width = widths[0];
+    g.pomodoro_modes[1].x = left + widths[0] + gap;
+    g.pomodoro_modes[1].width = widths[1];
 }
 // Natural DIP advances are independent of the destination monitor. Bound the
 // cache and avoid retaining large or obsolete lyric strings indefinitely.
@@ -214,10 +388,61 @@ pub fn track_ratio(track: RectDip, local_dip_x: f32) -> f32 {
 #[cfg(test)]
 mod detail_metrics {
     use super::*;
+    use crate::core::model::{HudKind, HudState, PanelTab, VisualState};
+
     #[test]
     fn detail_uses_regular_text_advances() {
         let widths = ["Discord", "Kecerahan layar 45%"]
             .map(|s| measure_weighted(s, 12., 400).unwrap().round() as i32);
         assert_eq!(widths, [40, 109]);
+    }
+
+    #[test]
+    fn narrow_decision_huds_size_and_center_actions_to_their_labels() {
+        let area = WorkAreaDip {
+            width: 320.,
+            monitor_width: 320.,
+            ..WorkAreaDip::default()
+        };
+        for (kind, height, fixed_width) in [
+            (HudKind::LowBattery, 82., 264.),
+            (HudKind::PomodoroDone, 94., 284.),
+        ] {
+            let state = AppState {
+                visual_state: VisualState::Hud,
+                hud: Some(HudState {
+                    kind,
+                    value_pct: 12,
+                    flag: false,
+                    expires_ms: 0,
+                }),
+                ..Default::default()
+            };
+            let g = compute_geometry_for_state(&state, area, 1.);
+            assert_eq!(g.metrics.height, height);
+            assert!(g.metrics.width < fixed_width);
+            assert!(g.done_actions[0].width < 68.);
+            assert!((g.done_actions[1].width - 96.).abs() > 0.1);
+            let actions_center = (g.done_actions[0].x + g.done_actions[1].right()) * 0.5;
+            assert!((actions_center - g.local_body.center_x()).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn narrow_pomodoro_mode_targets_follow_the_localized_labels() {
+        let state = AppState {
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Time,
+            ..Default::default()
+        };
+        let area = WorkAreaDip {
+            width: 320.,
+            monitor_width: 320.,
+            ..WorkAreaDip::default()
+        };
+        let g = compute_geometry_for_state(&state, area, 1.);
+        assert!(g.pomodoro_modes[0].width < 68.);
+        assert!(g.pomodoro_modes[1].width < 76.);
+        assert!((g.pomodoro_modes[0].right() + 5. - g.pomodoro_modes[1].x).abs() < 0.1);
     }
 }

@@ -62,6 +62,8 @@ impl App {
         if id == WM_MOUSEMOVE && inside && !self.sm.state().hover_inside {
             let s = self.sm.state();
             let is_smart_peek = s.visual_state == VisualState::SmartPeek;
+            let compact_action_hover = s.visual_state == VisualState::CompactMusic
+                && g.play_hit.contains(local_x, local_y);
             let use_hover_delay = self.services.is_some()
                 && !s.panel_open
                 && !is_smart_peek
@@ -84,10 +86,13 @@ impl App {
             unsafe {
                 let _ = TrackMouseEvent(&mut tracking);
             }
-            if !use_hover_delay {
+            if !use_hover_delay && !compact_action_hover {
                 self.hover(true);
             }
-            if !self.sm.state().panel_open && self.sm.state().visual_state != VisualState::Hud {
+            if !compact_action_hover
+                && !self.sm.state().panel_open
+                && self.sm.state().visual_state != VisualState::Hud
+            {
                 return;
             }
         }
@@ -399,7 +404,14 @@ impl App {
             }
             0x02a1 => {
                 let s = self.sm.state();
+                let g = self.geometry();
+                let (x, y) = cursor_pos();
+                let local_x = (x - g.surface_px.x) as f32 / g.dpi_scale;
+                let local_y = (y - g.surface_px.y) as f32 / g.dpi_scale;
+                let compact_action_hover = s.visual_state == VisualState::CompactMusic
+                    && g.play_hit.contains(local_x, local_y);
                 if self.pressed == Outside
+                    && !compact_action_hover
                     && (!s.hover_inside || (s.fullscreen_peeked && !s.panel_open))
                 {
                     self.dispatch(PointerHoverChanged(true));

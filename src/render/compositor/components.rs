@@ -720,7 +720,13 @@ pub(super) fn paint_glyph_dc(
             dc.DrawGeometry(&path, &brush, width, &round);
             Ok(())
         };
-        let arc24 = |cx24: f32, cy24: f32, r24: f32, from_deg: f32, to_deg: f32, width: f32| -> Result<()> {
+        let arc24 = |cx24: f32,
+                     cy24: f32,
+                     r24: f32,
+                     from_deg: f32,
+                     to_deg: f32,
+                     width: f32|
+         -> Result<()> {
             let pts: [(f32, f32); 29] = std::array::from_fn(|i| {
                 let a = (from_deg + (to_deg - from_deg) * i as f32 / 28.0).to_radians();
                 (cx24 + r24 * a.cos(), cy24 + r24 * a.sin())
@@ -787,7 +793,13 @@ pub(super) fn paint_glyph_dc(
                 let path = factory.CreatePathGeometry()?;
                 let sink = path.Open()?;
                 sink.BeginFigure(p24(14.0, 2.0), D2D1_FIGURE_BEGIN_FILLED);
-                for (x, y) in [(4.0, 14.0), (11.0, 14.0), (10.0, 22.0), (20.0, 10.0), (13.0, 10.0)] {
+                for (x, y) in [
+                    (4.0, 14.0),
+                    (11.0, 14.0),
+                    (10.0, 22.0),
+                    (20.0, 10.0),
+                    (13.0, 10.0),
+                ] {
                     sink.AddLine(p24(x, y));
                 }
                 sink.EndFigure(D2D1_FIGURE_END_CLOSED);
@@ -1060,7 +1072,10 @@ pub(super) fn paint_glyph_dc(
                     let a = (k as f32) * std::f32::consts::FRAC_PI_4;
                     let (sa, ca) = a.sin_cos();
                     stroke24(
-                        &[(12.0 + ca * 7.2, 12.0 + sa * 7.2), (12.0 + ca * 9.8, 12.0 + sa * 9.8)],
+                        &[
+                            (12.0 + ca * 7.2, 12.0 + sa * 7.2),
+                            (12.0 + ca * 9.8, 12.0 + sa * 9.8),
+                        ],
                         false,
                         sw24,
                     )?;
@@ -1068,7 +1083,11 @@ pub(super) fn paint_glyph_dc(
             }
             GlyphKind::MusicNote => {
                 // M10 17V6L20 4V15 + ellipses (6.5,17) and (16.5,15) rx=3.5 ry=2.8
-                stroke24(&[(10.0, 17.0), (10.0, 6.0), (20.0, 4.0), (20.0, 15.0)], false, sw24)?;
+                stroke24(
+                    &[(10.0, 17.0), (10.0, 6.0), (20.0, 4.0), (20.0, 15.0)],
+                    false,
+                    sw24,
+                )?;
                 for (cx24, cy24) in [(6.5, 17.0), (16.5, 15.0)] {
                     dc.DrawEllipse(
                         &D2D1_ELLIPSE {
@@ -1147,7 +1166,14 @@ pub(super) fn paint_glyph_dc(
             GlyphKind::Device => {
                 // Bluetooth: M5 6L17 17L11 22V2L17 7L5 18
                 stroke24(
-                    &[(5.0, 6.0), (17.0, 17.0), (11.0, 22.0), (11.0, 2.0), (17.0, 7.0), (5.0, 18.0)],
+                    &[
+                        (5.0, 6.0),
+                        (17.0, 17.0),
+                        (11.0, 22.0),
+                        (11.0, 2.0),
+                        (17.0, 7.0),
+                        (5.0, 18.0),
+                    ],
                     false,
                     sw24,
                 )?;

@@ -387,50 +387,25 @@ fn paint_offscreen_island(
         }
         dc.FillRoundedRectangle(&rr, &shell_brush);
         if is_notch && s > 0.5 {
+            let [a, b, c] = crate::core::layout::SHOULDER_CURVE;
             for left_side in [true, false] {
                 let path = device.d2d_factory.CreatePathGeometry()?;
                 let sink = path.Open()?;
-                if left_side {
-                    sink.BeginFigure(Vector2 { x: bx - s, y: by }, D2D1_FIGURE_BEGIN_FILLED);
-                    sink.AddLine(Vector2 { x: bx, y: by });
-                    sink.AddLine(Vector2 { x: bx, y: by + s });
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: Vector2 { x: bx - s, y: by },
-                        size: D2D_SIZE_F {
-                            width: s,
-                            height: s,
-                        },
-                        rotationAngle: 0.0,
-                        sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                        arcSize: D2D1_ARC_SIZE_SMALL,
-                    });
-                } else {
-                    sink.BeginFigure(
-                        Vector2 {
-                            x: bx + bw + s,
-                            y: by,
-                        },
-                        D2D1_FIGURE_BEGIN_FILLED,
-                    );
-                    sink.AddLine(Vector2 { x: bx + bw, y: by });
-                    sink.AddLine(Vector2 {
-                        x: bx + bw,
-                        y: by + s,
-                    });
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: Vector2 {
-                            x: bx + bw + s,
-                            y: by,
-                        },
-                        size: D2D_SIZE_F {
-                            width: s,
-                            height: s,
-                        },
-                        rotationAngle: 0.0,
-                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                        arcSize: D2D1_ARC_SIZE_SMALL,
-                    });
-                }
+                let map = |x: f32, y: f32| Vector2 {
+                    x: if left_side {
+                        bx - s + s * x
+                    } else {
+                        bx + bw + s * (1.0 - x)
+                    },
+                    y: by + s * y,
+                };
+                sink.BeginFigure(map(0.0, 0.0), D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: map(a.0, a.1),
+                    point2: map(b.0, b.1),
+                    point3: map(c.0, c.1),
+                });
+                sink.AddLine(map(1.0, 0.0));
                 sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                 sink.Close()?;
                 dc.FillGeometry(&path, &shell_brush, None);
