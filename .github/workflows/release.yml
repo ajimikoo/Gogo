@@ -125,13 +125,13 @@ jobs:
             "Commit sumber terverifikasi: ``$sha``",
             "",
             "### Windows x64 (Rust Native)",
-            "Unduh **GogoIsland.exe** untuk menjalankan langsung atau gunakan paket ZIP portabel. Build belum ditandatangani secara digital.",
+            "Pengguna versi sebelumnya dapat memperbarui langsung 1 klik lewat **Settings -> Tentang -> Cek Update** (verifikasi SHA-256 otomatis), atau unduh **GogoIsland.exe** / paket ZIP portabel secara manual. Build belum ditandatangani secara digital.",
             "- SHA-256 EXE: ``$exeSha``",
             "- SHA-256 ZIP: ``$zipSha``",
             "",
-            "1. Unduh ``$zipName`` dan ``SHA256SUMS.txt``.",
+            "1. Unduh ``GogoIsland.exe`` (atau ``$zipName``) beserta ``SHA256SUMS.txt``.",
             "2. Verifikasi checksum SHA-256.",
-            "3. Ekstrak seluruh isi ZIP lalu jalankan ``GogoIsland.exe``."
+            "3. Jalankan ``GogoIsland.exe``."
           )
           Set-Content -Path "dist\RELEASE_NOTES.md" -Value ($notesLines -join "`n") -Encoding utf8
 

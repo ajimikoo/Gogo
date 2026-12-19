@@ -12,5 +12,7 @@
 /target/
 target/
 *.patch
+*.old
+*.new
 /references/
 /Microsoft/

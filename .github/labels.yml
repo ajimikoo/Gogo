@@ -1,33 +1,44 @@
+# Tipe
 - name: bug
   color: "d73a4a"
   description: Perilaku tidak sesuai spesifikasi
 - name: enhancement
   color: "a2eeef"
   description: Penambahan atau penyempurnaan fitur
+- name: docs
+  color: "0e8a16"
+  description: Dokumentasi, spesifikasi, atau panduan kontribusi
 - name: performance
   color: "fbca04"
-  description: Memori, CPU, frame pacing, atau frame idle
+  description: Memori, CPU, frame pacing, atau zero-idle wakeup
 - name: accessibility
   color: "0075ca"
-  description: Keyboard, fokus, kontras tinggi, atau pembaca layar
-- name: release
+  description: Keyboard, fokus, kontras tinggi, atau reduced motion
+
+# Area
+- name: area:ui
+  color: "1d76db"
+  description: Compositor, Direct2D, layout, animasi, dan Settings
+- name: area:media
+  color: "e99695"
+  description: GSMTC, kontrol pemutaran, cover art, dan lirik
+- name: area:device
   color: "5319e7"
-  description: Persiapan versi, CI, kemasan, atau penandatanganan
-- name: M0
-  color: "bfdadc"
-  description: Milestone M0 - Prototipe overlay native
-- name: M1
-  color: "bfdadc"
-  description: Milestone M1 - Kerangka dan interaksi
-- name: M2
-  color: "bfdadc"
-  description: Milestone M2 - Musik dan perangkat
-- name: M3
-  color: "bfdadc"
-  description: Milestone M3 - Waktu dan UX
-- name: M4
-  color: "bfdadc"
-  description: Milestone M4 - Beta, privasi, distribusi
-- name: M5
-  color: "bfdadc"
-  description: Milestone M5 - Keputusan rilis v1.0.0
+  description: Audio, brightness, baterai, Bluetooth, dan HUD
+- name: area:updater
+  color: "006b75"
+  description: Self-updater GitHub Releases dan verifikasi SHA-256
+- name: area:ci
+  color: "c5def5"
+  description: GitHub Actions, packaging, dan otomasi rilis
+
+# Rilis (dibaca oleh pr-version.yml)
+- name: release:patch
+  color: "0e8a16"
+  description: Naikkan versi patch (0.x.Y) saat PR di-merge
+- name: release:minor
+  color: "fbca04"
+  description: Naikkan versi minor (0.X.0) saat PR di-merge
+- name: release:skip
+  color: "cfd3d7"
+  description: Tidak menaikkan versi (mis. docs/chore internal)
