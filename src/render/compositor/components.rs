@@ -3,6 +3,7 @@
 //! Designed so adding future widgets (Calendar, Weather, Clipboard, Notes, etc.)
 //! requires only declarative `SceneBuilder` calls without touching Win32, Direct2D,
 //! DirectWrite, or `Windows.UI.Composition` boilerplate.
+#![allow(dead_code)]
 
 use super::counters::CounterBank;
 use super::d2d::{d2d_color, with_surface_dc, Rgba, TextAlign};
@@ -18,23 +19,23 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
-// Laguna palette constants for the retained compositor scene.
-pub(super) const WHITE: Rgba = (245, 245, 247, 255);
-pub(super) const FG_SECONDARY: Rgba = (152, 152, 160, 255);
-pub(super) const FG_DIM: Rgba = (138, 137, 146, 255);
-pub(super) const SLIDER_TRACK: Rgba = (36, 36, 41, 255);
+// Laguna Activity-First palette constants for the retained compositor scene.
+pub(super) const WHITE: Rgba = (255, 255, 255, 255);
+pub(super) const FG_SECONDARY: Rgba = (162, 162, 170, 255);
+pub(super) const FG_DIM: Rgba = (150, 150, 153, 136);
+pub(super) const SLIDER_TRACK: Rgba = (136, 136, 136, 102);
 pub(super) const RIM_DARK: Rgba = (255, 255, 255, 28);
 
 pub(super) const CARD_BG_HC: Rgba = (18, 18, 18, 255);
-pub(super) const TRACK_BG: Rgba = (255, 255, 255, 36);
+pub(super) const TRACK_BG: Rgba = (136, 136, 136, 102);
 pub(super) const TRACK_BG_HC: Rgba = (64, 64, 64, 255);
-pub(super) const FOCUS_BLUE: Rgba = (10, 132, 255, 255);
+pub(super) const FOCUS_BLUE: Rgba = (104, 186, 255, 255);
 pub(super) const HUD_CYAN: Rgba = FOCUS_BLUE;
-pub(super) const FOCUS_AMBER: Rgba = (255, 159, 10, 255);
-pub(super) const POMO_AMBER: Rgba = (255, 170, 51, 255);
-pub(super) const POMO_GREEN: Rgba = (50, 213, 131, 255);
-pub(super) const BATTERY_GREEN: Rgba = (48, 209, 88, 255);
-pub(super) const BATTERY_LOW: Rgba = (255, 69, 58, 255);
+pub(super) const FOCUS_AMBER: Rgba = (255, 173, 54, 255);
+pub(super) const POMO_AMBER: Rgba = (255, 173, 54, 255);
+pub(super) const POMO_GREEN: Rgba = (57, 206, 130, 255);
+pub(super) const BATTERY_GREEN: Rgba = (57, 207, 128, 255);
+pub(super) const BATTERY_LOW: Rgba = (255, 96, 86, 255);
 
 pub(super) const BORDER_HC: Rgba = (255, 255, 255, 220);
 

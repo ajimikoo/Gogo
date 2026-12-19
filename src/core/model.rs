@@ -443,6 +443,7 @@ pub enum PomodoroMode {
     Break,
 }
 pub const FOCUS_PRESETS: [u32; 3] = [15, 25, 45];
+pub const BREAK_PRESETS: [u32; 3] = [5, 10, 15];
 pub const BREAK_MINUTES: u32 = 5;
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimerState {
@@ -526,8 +527,9 @@ impl TimerState {
     /// Set the configured duration (1..=1439 minutes) and reset.
     pub fn set_minutes(&mut self, minutes: u32, now_ms: u64) {
         let clamped = minutes.clamp(1, 1439);
-        self.focus_minutes = clamped;
-        self.mode = PomodoroMode::Focus;
+        if self.mode == PomodoroMode::Focus {
+            self.focus_minutes = clamped;
+        }
         self.configured_sec = clamped * 60;
         self.anchor_mono_ms = now_ms;
         self.reset_to_configured(now_ms);

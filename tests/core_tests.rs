@@ -84,12 +84,12 @@ fn idle_notch_metrics_and_surface_placement() {
         false,
     );
     assert!(g.visible);
-    assert!((g.metrics.width - 148.0).abs() < 0.01);
+    assert!((g.metrics.width - 116.0).abs() < 0.01);
     assert!((g.metrics.height - 36.0).abs() < 0.01);
     assert!((g.metrics.corner_radius - 18.0).abs() < 0.01);
     assert!((g.metrics.shoulder - 14.0).abs() < 0.01);
     assert!((g.metrics.top_gap - 0.0).abs() < 0.01);
-    assert!((g.body_dip.x - (960.0 - 74.0)).abs() < 0.01);
+    assert!((g.body_dip.x - (960.0 - 58.0)).abs() < 0.01);
     assert!((g.body_dip.y - 0.0).abs() < 0.01);
     assert!(g.body_px.width > 0);
     assert_eq!(
@@ -123,7 +123,7 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         false,
     );
-    assert!((cap_idle.metrics.width - 148.0).abs() < 0.01);
+    assert!((cap_idle.metrics.width - 116.0).abs() < 0.01);
     assert!((cap_idle.metrics.height - 36.0).abs() < 0.01);
     assert!((cap_idle.metrics.corner_radius - 18.0).abs() < 0.01);
     assert!((cap_idle.metrics.shoulder - 0.0).abs() < 0.01);
@@ -451,15 +451,7 @@ fn music_volume_open_and_multi_session_hit_targets() {
         true,
         false,
     );
-    assert_eq!(
-        hit_test_local_dip(
-            &g,
-            g.music_vol_mute_hit.center_x(),
-            g.music_vol_mute_hit.center_y(),
-            PanelTab::Music
-        ),
-        HitZone::DeviceMute
-    );
+    assert!(g.music_vol_track_hit.width > 80.0);
     assert_eq!(
         hit_test_local_dip(
             &g,
@@ -712,8 +704,8 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
     let mut m = ShellMotionModel::default();
     m.snap_to(&g0.metrics, OverlayShape::Notch, true, 0);
     assert!(m.is_settled(0));
-    assert!((m.sample(0).width - 148.0).abs() < 0.01);
-    assert!((m.target_width() - 148.0).abs() < 0.01);
+    assert!((m.sample(0).width - 116.0).abs() < 0.01);
+    assert!((m.target_width() - 116.0).abs() < 0.01);
 
     m.retarget(
         &g1.metrics,
@@ -727,7 +719,7 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
     );
     let init = m.initial_motion();
     assert_eq!(init.width, 0.);
-    assert_eq!(init.initial_width, 148.);
+    assert_eq!(init.initial_width, 116.);
     assert!((m.target_width() - 412.0).abs() < 0.01);
     assert!((m.target_height() - 208.0).abs() < 0.01);
 

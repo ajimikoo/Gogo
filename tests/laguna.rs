@@ -42,7 +42,7 @@ fn geometry_and_contour_are_mirrored_at_breakpoints_and_fractional_dpi() {
             ] {
                 let wa = screen(width);
                 for (state, tab, lyrics, base, h) in [
-                    (VisualState::Idle, PanelTab::Music, false, 148_f32, 36.),
+                    (VisualState::Idle, PanelTab::Music, false, 116_f32, 36.),
                     (VisualState::CompactMusic, PanelTab::Music, false, 190., 36.),
                     (VisualState::Expanded, PanelTab::Music, false, 412., 208.),
                     (
@@ -86,8 +86,8 @@ fn geometry_and_contour_are_mirrored_at_breakpoints_and_fractional_dpi() {
                     assert!(((clock - b.center_x()) * dpi).abs() <= 1.);
                     if state == VisualState::Expanded && tab == PanelTab::Music {
                         assert_eq!(g.play_hit.center_x(), g.wide_music_left_col.center_x());
-                        assert!(g.prev_hit.x >= g.music_vol_hit.right());
-                        assert!(g.next_hit.right() <= g.lyric_hit.x);
+                        assert!(g.prev_hit.x >= g.lyric_hit.right());
+                        assert!(g.next_hit.right() <= g.music_vol_hit.x);
                         assert!(g.lyric_rect.right() <= b.right());
                     }
                     for row in 0..=16 {

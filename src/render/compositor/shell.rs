@@ -63,8 +63,8 @@ pub(super) fn surface_color(skin: SurfaceSkin) -> super::d2d::Rgba {
     match skin {
         SurfaceSkin::AppleOled => (0, 0, 0, 255),
         SurfaceSkin::WarmPaper => (245, 243, 238, 255),
-        SurfaceSkin::FrostedGlass => (20, 21, 26, 204),
-        SurfaceSkin::FrostLight => (245, 245, 247, 209),
+        SurfaceSkin::FrostedGlass => (16, 17, 26, 204),
+        SurfaceSkin::FrostLight => (250, 250, 250, 220),
     }
 }
 

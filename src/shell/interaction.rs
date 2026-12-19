@@ -83,7 +83,7 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
         HitZone::SessionNext | HitZone::SessionCycle => Some(AppEvent::SessionNextClicked),
         HitZone::MusicLyric => Some(AppEvent::ToggleLyricsClicked),
         HitZone::Call(accept) => Some(AppEvent::ResolveCall(accept)),
-        HitZone::Footer(i) => state.grid_modes.get(i).copied().map(AppEvent::SelectMode),
+        HitZone::Footer(_) => Some(AppEvent::ToggleModeGrid),
         HitZone::LyricLine(offset) => {
             let m = state.media.as_ref()?;
             let line = state
@@ -93,16 +93,20 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
             (state.has_synced_lyrics() && m.can_seek && m.duration_sec > 0)
                 .then(|| AppEvent::SeekRatio(line.time_ms as f32 / (1000. * m.duration_sec as f32)))
         }
-        HitZone::MusicVolume => Some(AppEvent::DeviceMuteToggleClicked),
+        HitZone::MusicVolume => Some(AppEvent::ToggleMusicVolumeClicked),
         HitZone::PlayPause => Some(AppEvent::PlayPauseClicked),
         HitZone::Prev => Some(AppEvent::PrevTrackClicked),
         HitZone::Next => Some(AppEvent::NextTrackClicked),
         HitZone::Device(action) => Some(AppEvent::DeviceAction(action)),
         HitZone::DeviceMute => Some(AppEvent::DeviceMuteToggleClicked),
-        HitZone::FocusPreset(i) => crate::core::model::FOCUS_PRESETS
-            .get(i as usize)
-            .copied()
-            .map(AppEvent::TimerSetMinutes),
+        HitZone::FocusPreset(i) => {
+            let presets = if state.timer.mode == crate::core::model::PomodoroMode::Break {
+                &crate::core::model::BREAK_PRESETS
+            } else {
+                &crate::core::model::FOCUS_PRESETS
+            };
+            presets.get(i as usize).copied().map(AppEvent::TimerSetMinutes)
+        }
         HitZone::FocusMode => Some(AppEvent::SelectPomodoroMode(
             crate::core::model::PomodoroMode::Focus,
         )),

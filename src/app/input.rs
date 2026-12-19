@@ -819,6 +819,8 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     )?;
 
     let g = geom();
+    click_rect(g.timer_reset, g.dpi_scale);
+    let g = geom();
     click_rect(g.pomodoro_modes[1], g.dpi_scale);
     click_rect(g.timer_toggle, g.dpi_scale);
     check(
