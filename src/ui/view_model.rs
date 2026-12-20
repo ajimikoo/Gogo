@@ -392,6 +392,24 @@ pub mod visual_state {
 ///
 /// All geometry is expressed in logical surface DIPs relative to the fixed overlay
 /// canvas (`canvas_w` x `canvas_h`), matching `core::layout::OverlayGeometry`.
+#[derive(Clone, PartialEq)]
+pub struct NotesView {
+    pub(crate) state: crate::core::notes::NotesState,
+    pub(crate) rects: crate::core::layout::NotesRects,
+    pub(crate) body: crate::core::layout::RectDip,
+    pub(crate) now_ms: u64,
+    pub(crate) keyboard_focus: crate::core::layout::HitZone,
+}
+
+impl std::fmt::Debug for NotesView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NotesView")
+            .field("tab", &self.state.tab)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
     pub motion_state: crate::core::motion::MotionState,
@@ -426,9 +444,10 @@ pub struct UiState {
     pub visual_state: i32,
     /// 0 Notch, 1 Capsule.
     pub shape: i32,
-    /// 0 Music, 1 Time, 2 Device, 3 Tasks.
+    /// 0 Music, 1 Time, 2 Device, 3 Tasks, 4 Notes.
     pub active_tab: i32,
     pub tasks: crate::core::tasks::TaskListState,
+    pub notes: Option<NotesView>,
 
     pub canvas_w: f32,
     pub canvas_h: f32,
@@ -530,6 +549,7 @@ impl Default for UiState {
             shape: 0,
             active_tab: 0,
             tasks: Default::default(),
+            notes: None,
             canvas_w: 480.0,
             canvas_h: 272.0,
             body_x: 44.0,

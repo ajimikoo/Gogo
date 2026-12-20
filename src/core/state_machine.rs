@@ -61,14 +61,7 @@ impl StateMachine {
         if initial.active_mode == PanelMode::Device {
             initial.active_mode = PanelMode::Music
         }
-        initial.grid_modes = initial.config.widget_order[..2]
-            .iter()
-            .copied()
-            .map(PanelMode::from_tab)
-            .collect();
-        if !initial.grid_modes.contains(&PanelMode::Today) {
-            initial.grid_modes.push(PanelMode::Today);
-        }
+        initial.grid_modes = initial.config.picker_modes().to_vec();
         initial.active_tab = initial.active_mode.tab();
         initial.grid_focus_idx = grid_index_for_mode(&initial.grid_modes, initial.active_mode);
         if let Some(media) = initial.media.as_mut() {
@@ -386,6 +379,9 @@ impl StateMachine {
         }
         let next = self.resolve_visual_state();
         self.state.visual_state = next;
+        if !self.state.notes_visible() {
+            self.state.notes.editing = false;
+        }
         if next != VisualState::Expanded || self.state.mode_grid_open {
             self.state.pages_until = None;
         }
@@ -597,7 +593,7 @@ impl StateMachine {
                 let seen_changelog = self.state.config.last_seen_changelog_version.clone();
                 self.state.config = AppConfig::default();
                 self.state.config.last_seen_changelog_version = seen_changelog;
-                self.state.grid_modes = vec![PanelMode::Music, PanelMode::Focus, PanelMode::Today];
+                self.state.grid_modes = self.state.config.picker_modes().to_vec();
                 self.state.grid_focus_idx =
                     grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                 self.state.config.language = *language;
@@ -960,6 +956,11 @@ impl StateMachine {
                     fx.hud_changed = true;
                     return;
                 }
+                if self.state.notes.editing {
+                    self.state.notes.editing = false;
+                    fx.needs_redraw = true;
+                    return;
+                }
                 if self.state.tasks.input_focused {
                     self.state.tasks.input_focused = false;
                     fx.needs_redraw = true;
@@ -1024,14 +1025,14 @@ impl StateMachine {
                 if WIDGET_ORDERS.contains(order) {
                     let order = super::model::visible_order(*order);
                     self.state.config.widget_order = order;
-                    self.state.grid_modes = order[..2]
-                        .iter()
-                        .copied()
-                        .map(PanelMode::from_tab)
-                        .collect();
-                    if !self.state.grid_modes.contains(&PanelMode::Today) {
-                        self.state.grid_modes.push(PanelMode::Today);
+                    let mut legacy = order[..2].iter().copied().map(PanelMode::from_tab);
+                    for mode in &mut self.state.grid_modes {
+                        if matches!(mode, PanelMode::Music | PanelMode::Focus) {
+                            *mode = legacy.next().unwrap_or(*mode);
+                        }
                     }
+                    self.state.config.picker_order =
+                        self.state.grid_modes.as_slice().try_into().ok();
                     self.state.grid_focus_idx =
                         grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                     fx.header_changed = true;
@@ -1054,6 +1055,8 @@ impl StateMachine {
                     if legacy.len() == 2 {
                         self.state.config.widget_order = [legacy[0], legacy[1], PanelTab::Device];
                     }
+                    self.state.config.picker_order =
+                        self.state.grid_modes.as_slice().try_into().ok();
                     fx.header_changed = true;
                     self.state.grid_focus_idx = *to as i32;
                     fx.save_config = true;

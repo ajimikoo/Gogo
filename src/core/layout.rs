@@ -34,6 +34,8 @@ pub const EXPANDED_RADIUS_DIP: f32 = 28.0;
 pub const PAUSED_WIDTH_DIP: f32 = 174.;
 pub const TIMER_WIDTH_DIP: f32 = 434.;
 pub const TIMER_HEIGHT_DIP: f32 = 190.;
+pub const NOTES_WIDTH_DIP: f32 = 412.;
+pub const NOTES_HEIGHT_DIP: f32 = 252.;
 pub const TASKS_WIDTH_DIP: f32 = 412.0;
 pub const TASKS_EMPTY_HEIGHT_DIP: f32 = 152.0;
 pub const TASKS_ALL_DONE_HEIGHT_DIP: f32 = 104.0;
@@ -201,6 +203,17 @@ pub enum HitZone {
     TaskClearDone,
     TaskRow(u8),
     TaskDelete(u8),
+    NotesTab,
+    ClipboardTab,
+    NoteEditor,
+    NoteTopAction,
+    NoteClear,
+    ClipboardEnable,
+    ClipboardList,
+    ClipboardClear,
+    ClipboardDisable,
+    ClipboardRow(u8),
+    ClipboardDelete(u8),
     GridCell0,
     GridCell1,
     GridCell2,
@@ -213,7 +226,10 @@ pub enum HitZone {
 
 impl HitZone {
     pub fn is_control(self) -> bool {
-        !matches!(self, HitZone::Outside | HitZone::Body)
+        !matches!(
+            self,
+            HitZone::Outside | HitZone::Body | HitZone::ClipboardList
+        )
     }
 
     pub fn is_grid_cell_zone(self) -> bool {
@@ -256,6 +272,85 @@ pub fn grid_zone_for_index(idx: i32) -> HitZone {
         6 => HitZone::GridCell6,
         7 => HitZone::GridCell7,
         _ => HitZone::Outside,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NotesRects {
+    pub tabs: [RectDip; 2],
+    pub action: RectDip,
+    pub card: RectDip,
+    pub text: RectDip,
+    pub status: RectDip,
+    pub footer: RectDip,
+    pub enable: RectDip,
+    pub rows: [RectDip; super::notes::VISIBLE_CLIPBOARD_ROWS],
+    pub deletes: [RectDip; super::notes::VISIBLE_CLIPBOARD_ROWS],
+    pub clipboard: bool,
+    pub history_enabled: bool,
+    pub has_action: bool,
+    pub has_note_text: bool,
+}
+
+impl NotesRects {
+    fn controls(self) -> impl Iterator<Item = (HitZone, RectDip)> {
+        use HitZone::*;
+
+        let tabs = [(NotesTab, self.tabs[0]), (ClipboardTab, self.tabs[1])];
+        let actions = if !self.clipboard {
+            [
+                (NoteTopAction, self.action),
+                (NoteEditor, self.card),
+                (NoteClear, self.footer),
+            ]
+        } else if self.history_enabled {
+            [
+                (ClipboardClear, self.action),
+                (Outside, self.card),
+                (ClipboardDisable, self.footer),
+            ]
+        } else {
+            [
+                (Outside, self.action),
+                (ClipboardEnable, self.enable),
+                (Outside, self.footer),
+            ]
+        };
+        let rows = self
+            .rows
+            .into_iter()
+            .zip(self.deletes)
+            .enumerate()
+            .flat_map(|(i, (row, delete))| {
+                [
+                    (ClipboardRow(i as u8), row),
+                    (ClipboardDelete(i as u8), delete),
+                ]
+            });
+        tabs.into_iter()
+            .chain(actions.into_iter().filter(move |(z, _)| {
+                !matches!(z, Outside)
+                    && (self.has_action || !matches!(z, NoteTopAction | ClipboardClear))
+                    && (self.has_note_text || *z != NoteClear)
+            }))
+            .chain(rows)
+            .filter(|(_, r)| r.width > 0.)
+    }
+
+    fn hit_test(self, x: f32, y: f32) -> HitZone {
+        use HitZone::*;
+        let zone = self
+            .controls()
+            .filter(|(_, r)| r.contains(x, y))
+            .last()
+            .map(|(z, _)| z);
+        zone.unwrap_or_else(|| {
+            if self.clipboard && self.history_enabled && self.card.contains(x, y) {
+                ClipboardList
+            } else {
+                Body
+            }
+        })
     }
 }
 
@@ -343,6 +438,7 @@ pub struct OverlayGeometry {
     pub task_rows: [RectDip; 4],
     pub task_deletes: [RectDip; 4],
     pub grid_cells: [RectDip; 8],
+    pub notes: NotesRects,
 }
 
 pub fn tasks_panel_height_dip(total_count: usize, all_done: bool) -> f32 {
@@ -436,6 +532,11 @@ pub fn base_metrics_dip(
                 PanelTab::Device => {
                     metrics.width = 456. * f;
                     metrics.height = 198. * f
+                }
+                PanelTab::Notes => {
+                    metrics.width = NOTES_WIDTH_DIP * f;
+                    metrics.height = NOTES_HEIGHT_DIP * f;
+                    metrics.corner_radius = 28. * f;
                 }
                 PanelTab::Tasks => {
                     metrics.width = TASKS_WIDTH_DIP * f;
@@ -856,14 +957,14 @@ fn geometry_with_status(
         g.tab_time = g.header_pin_hit;
         g.tab_device = g.header_settings_hit;
 
-        // Activity Picker cards: 2 or 3 large rounded tiles (118x93, gap 10, top 42)
+        // Activity picker cards share the same hit and display geometry.
         let count = visible_grid_count.clamp(0, 8);
         let rows = if count > 4 { 2 } else { 1 };
         let gap = if count <= 3 { 10. } else { 8. } * f;
         let cols_first = count.clamp(1, 4);
         let cell_w = (if count <= 3 { 118. } else { 88. } * f)
             .min((body_w - head_pad * 2.0 + gap) / cols_first as f32 - gap);
-        let cell_h = (if count <= 3 { 93. } else { 72. } * f)
+        let cell_h = (if count <= 3 { 93. } else { 86. } * f)
             .min((body_h - 48.0 * f - gap * (rows - 1) as f32) / rows as f32);
         let grid_y0 = ly + 42. * f;
         for i in 0..count {
@@ -1137,6 +1238,52 @@ pub fn compute_geometry_for_state_with_width(
     } else {
         g.timer_reset = RectDip::default();
     }
+    if state.notes_visible() {
+        use super::notes::NotesTab;
+
+        let f = g.ui_scale;
+        let body = g.local_body;
+        let width = body.width / f;
+        let rect = |x, y, w, h| RectDip {
+            x: body.x + x * f,
+            y: body.y + y * f,
+            width: w * f,
+            height: h * f,
+        };
+        let content = (width - 40.).max(1.);
+        let tab = (content * 0.55).min(204.) / 2.;
+        let action_w = (content * 0.42).min(104.);
+        let enable_w = content.min(130.);
+        let clipboard = state.notes.tab == NotesTab::Clipboard;
+        let history_enabled = state.notes.history.enabled;
+        let visible_rows = state.notes.history.visible().count();
+        let mut notes = NotesRects {
+            tabs: [rect(20., 44., tab, 32.), rect(20. + tab, 44., tab, 32.)],
+            action: rect(width - 20. - action_w, 44., action_w, 32.),
+            card: rect(20., 88., content, if clipboard { 128. } else { 116. }),
+            text: rect(35., 100., (content - 33.).max(1.), 92.),
+            status: rect(24., 212., (content - action_w - 8.).max(1.), 28.),
+            footer: rect(width - 20. - action_w, 212., action_w, 28.),
+            enable: rect((width - enable_w) * 0.5, 187., enable_w, 34.),
+            clipboard,
+            history_enabled,
+            has_action: if clipboard {
+                visible_rows > 0
+            } else {
+                state.notes.editing || !state.notes.text.is_empty()
+            },
+            has_note_text: !state.notes.text.is_empty(),
+            ..Default::default()
+        };
+        if clipboard && history_enabled {
+            for i in 0..visible_rows {
+                let y = 88. + i as f32 * 42.;
+                notes.rows[i] = rect(20., y, content, 40.);
+                notes.deletes[i] = rect(width - 79., y + 4., 28., 32.);
+            }
+        }
+        g.notes = notes;
+    }
     if state.tasks.draft.is_empty() {
         g.task_submit = RectDip::default();
     }
@@ -1399,6 +1546,7 @@ pub fn hit_test_local_dip_with(
                     }
                 }
             }
+            PanelTab::Notes => return g.notes.hit_test(px, py),
             PanelTab::Tasks => {
                 if g.task_submit.contains(px, py) {
                     return HitZone::TaskSubmit;
@@ -1477,6 +1625,11 @@ pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZo
             pomodoro_controls(g)
                 .into_iter()
                 .filter(|(_, r)| r.width > 0.),
+        ),
+        PanelTab::Notes => out.extend(
+            g.notes
+                .controls()
+                .filter(|(zone, _)| *zone != HitZone::NoteEditor),
         ),
         PanelTab::Tasks => {
             if g.task_clear_done.width > 0. {

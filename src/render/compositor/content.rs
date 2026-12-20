@@ -16,7 +16,7 @@
 //!   (`RevealGroup::delay_ms`) completely driven by the Windows Compositor.
 
 use super::components::{
-    paint_glyph_dc, paint_gradient_tile_dc, paint_pill_dc, paint_text_dc,
+    paint_glyph_dc, paint_gradient_tile_dc, paint_note_dc, paint_pill_dc, paint_text_dc,
     upload_rgba_cover_surface, ElementId, Ink,
 };
 use super::counters::CounterBank;
@@ -1253,7 +1253,7 @@ impl ContentScene {
                 .get(&item.id)
                 .is_none_or(|l| !l.visible || l.opacity_track.sample(now) == 0.);
             let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
-            let px_dim = if matches!(item.ink, Ink::Text { .. }) {
+            let px_dim = if matches!(item.ink, Ink::Text { .. } | Ink::NoteText(..)) {
                 (w_px.ceil().max(1.0) as i32, h_px.ceil().max(1.0) as i32)
             } else {
                 (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32)
@@ -1263,7 +1263,7 @@ impl ContentScene {
             let snap_px = !item.id.animates_size()
                 && matches!(
                     item.ink,
-                    Ink::Text { .. } | Ink::Glyph(_, _) | Ink::Pill { .. }
+                    Ink::Text { .. } | Ink::NoteText(..) | Ink::Glyph(_, _) | Ink::Pill { .. }
                 );
             let target_off = Vector3 {
                 x: if snap_px { ox.round() } else { ox },
@@ -1941,7 +1941,13 @@ impl ContentScene {
                         ring.arc.StopAnimation(&HSTRING::from("TrimEnd"))?;
                     }
                 }
-                if animate_ms == 0
+                if id.contains_note_content() {
+                    layer.sprite.SetBrush(None::<&CompositionBrush>)?;
+                    layer.ink = Ink::Solid((0, 0, 0, 0));
+                    layer.owned_surface = None;
+                }
+                if id.contains_note_content()
+                    || animate_ms == 0
                     || (header_clock
                         && matches!(id, ElementId::ClockDigits(_) | ElementId::CompactColon))
                     || (split_clock && id == ElementId::HeaderClock)
@@ -2180,6 +2186,15 @@ impl ContentScene {
                 sprite.SetBrush(&brush)?;
                 Ok(())
             }
+            Ink::NoteText(note, color) => paint_owned_text(
+                c,
+                graphics,
+                sprite,
+                owned_surface,
+                px_dim,
+                counters,
+                |dc, ox, oy| paint_note_dc(write, dc, ox, oy, px_dim, note, *color, dpi),
+            ),
             Ink::Text {
                 text,
                 size,
@@ -2379,39 +2394,17 @@ impl ContentScene {
                     return Ok(());
                 }
                 if id.is_volatile_text() {
-                    let need_new = owned_surface
-                        .as_ref()
-                        .is_none_or(|(_, _, dim)| *dim != px_dim);
-                    if need_new {
-                        let surface = graphics.CreateDrawingSurface(
-                            Size {
-                                Width: w,
-                                Height: h,
-                            },
-                            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                            DirectXAlphaMode::Premultiplied,
-                        )?;
-                        CounterBank::inc(&counters.surface_creations);
-                        let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
-                        brush.SetStretch(CompositionStretch::Fill)?;
-                        brush.SetBitmapInterpolationMode(
-                            CompositionBitmapInterpolationMode::Linear,
-                        )?;
-                        *owned_surface = Some((surface, brush, px_dim));
-                    } else {
-                        CounterBank::inc(&counters.surface_reuses);
-                    }
-                    if let Some((surface, brush, _)) = owned_surface.as_ref() {
-                        super::d2d::with_surface_dc(surface, counters, |dc, ox, oy| {
-                            unsafe {
-                                dc.SetDpi(96.0, 96.0);
-                                dc.Clear(None);
-                            }
+                    return paint_owned_text(
+                        c,
+                        graphics,
+                        sprite,
+                        owned_surface,
+                        px_dim,
+                        counters,
+                        |dc, ox, oy| {
                             paint_text_dc(write, dc, ox, oy, w, h, text, &fmt, *tracking, *color)
-                        })?;
-                        sprite.SetBrush(brush)?;
-                    }
-                    return Ok(());
+                        },
+                    );
                 }
                 let key = ink.surface_cache_key(px_dim, dpi).unwrap_or(0);
                 let pad_left = if id == ElementId::TrackTitle {
@@ -2470,6 +2463,53 @@ impl ContentScene {
             }
         }
     }
+}
+
+#[allow(clippy::type_complexity)]
+fn paint_owned_text(
+    compositor: &Compositor,
+    graphics: &CompositionGraphicsDevice,
+    sprite: &SpriteVisual,
+    owned_surface: &mut Option<(
+        CompositionDrawingSurface,
+        CompositionSurfaceBrush,
+        (i32, i32),
+    )>,
+    px_dim: (i32, i32),
+    counters: &CounterBank,
+    paint: impl FnOnce(&windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, f32, f32) -> Result<()>,
+) -> Result<()> {
+    if owned_surface
+        .as_ref()
+        .is_none_or(|(_, _, dim)| *dim != px_dim)
+    {
+        let surface = graphics.CreateDrawingSurface(
+            Size {
+                Width: px_dim.0 as f32,
+                Height: px_dim.1 as f32,
+            },
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            DirectXAlphaMode::Premultiplied,
+        )?;
+        CounterBank::inc(&counters.surface_creations);
+        let brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(CompositionStretch::Fill)?;
+        brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
+        *owned_surface = Some((surface, brush, px_dim));
+    } else {
+        CounterBank::inc(&counters.surface_reuses);
+    }
+    if let Some((surface, brush, _)) = owned_surface {
+        super::d2d::with_surface_dc(surface, counters, |dc, ox, oy| {
+            unsafe {
+                dc.SetDpi(96., 96.);
+                dc.Clear(None);
+            }
+            paint(dc, ox, oy)
+        })?;
+        sprite.SetBrush(&*brush)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

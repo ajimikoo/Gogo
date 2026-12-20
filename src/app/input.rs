@@ -4,6 +4,9 @@ use HitZone::*;
 
 impl App {
     fn activate(&mut self, z: HitZone) {
+        if self.activate_notes(z) {
+            return;
+        }
         let Some(event) = zone_activation_event(z, self.sm.state()) else {
             return;
         };
@@ -125,7 +128,7 @@ impl App {
         }
         let s = self.sm.state();
         let clickable = self.motion.controls_clickable(&g, t, s.panel_open);
-        let zone = hit_test_local_dip_with(
+        let mut zone = hit_test_local_dip_with(
             &g,
             local_x,
             local_y,
@@ -138,6 +141,15 @@ impl App {
             s.grid_modes.len() as i32,
             s.media.is_some(),
         );
+        let prev_zone = s.hovered_zone;
+        if let ClipboardDelete(i) = zone {
+            if (id == WM_LBUTTONDOWN
+                && !matches!(prev_zone, ClipboardRow(j) | ClipboardDelete(j) if j == i))
+                || (id == WM_LBUTTONUP && self.pressed == ClipboardRow(i))
+            {
+                zone = ClipboardRow(i);
+            }
+        }
         let click_compact_target = s.config.open_mode == IslandOpenMode::Click
             && !s.panel_open
             && inside
@@ -151,7 +163,6 @@ impl App {
             TaskSubmit | TaskClearDone | TaskRow(_) | HitZone::TaskDelete(_) | TaskInput
         );
         self.hand = zone.is_control() || task_interactive || click_compact_target;
-        let prev_zone = s.hovered_zone;
         let hovered_changed = id == WM_MOUSEMOVE && zone != prev_zone;
         if hovered_changed {
             self.dispatch(PointerZoneChanged(zone));
@@ -161,6 +172,10 @@ impl App {
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open => return,
             WM_MOUSEWHEEL => {
                 let delta = (w.0 >> 16) as i16 as i32;
+                if self.note_wheel(zone, delta, &g) {
+                    return;
+                }
+                let s = self.sm.state();
                 if s.visual_state == VisualState::Expanded
                     && !s.mode_grid_open
                     && s.active_tab == PanelTab::Tasks
@@ -222,6 +237,22 @@ impl App {
                 return;
             }
             WM_LBUTTONDOWN => {
+                if zone == NoteEditor {
+                    self.focus = Outside;
+                    let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    self.note_click(&g, local_x, local_y, extend);
+                    if self.sm.state().notes.editing {
+                        self.pressed = NoteEditor;
+                        unsafe {
+                            SetCapture(self.hwnd);
+                        }
+                    }
+                    return;
+                }
+                if self.sm.state().notes.editing && zone != NoteTopAction {
+                    self.stop_note_editor();
+                    self.redraw_notes();
+                }
                 let was_task_focused = self.sm.state().tasks.input_focused;
                 if zone == TaskInput {
                     self.dispatch(AppEvent::TaskInputFocus(true));
@@ -350,6 +381,9 @@ impl App {
             }
         }
         match pressed {
+            NoteEditor if id == WM_MOUSEMOVE && self.sm.state().notes.editing => {
+                self.note_click(&g, local_x, local_y, true);
+            }
             SeekBar | DeviceBrightness | DeviceVolumeBar | MusicVolumeTrack => {
                 if let Some(ev) = slider_event(&g, pressed, local_x) {
                     if id == WM_LBUTTONUP || pressed != SeekBar {
@@ -381,6 +415,9 @@ impl App {
 
     fn key(&mut self, key: VIRTUAL_KEY) {
         let g = self.geometry();
+        if self.note_key(key, &g) {
+            return;
+        }
         let s = self.sm.state();
         if s.tasks.input_focused && s.active_tab == PanelTab::Tasks {
             match key {
@@ -412,12 +449,14 @@ impl App {
             VK_TAB => {
                 let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 self.focus = step_focus(&g, s, self.focus, reverse);
+                self.sm.state_mut().grid_keyboard_focus = false;
                 self.ui_content_dirty = true;
                 self.draw();
             }
             VK_SPACE | VK_RETURN if self.focus.is_control() => self.activate(self.focus),
             VK_SPACE | VK_RETURN if s.mode_grid_open => self.dispatch(GridConfirmFocused),
             VK_LEFT | VK_RIGHT if s.mode_grid_open => {
+                self.focus = Outside;
                 self.dispatch(GridNavigate(if key == VK_LEFT { -1 } else { 1 }))
             }
             VK_SPACE | VK_RETURN if s.timer.finished => self.dispatch(AppEvent::PomodoroContinue),
@@ -445,6 +484,7 @@ impl App {
             VK_1 => self.dispatch(SelectTab(PanelTab::Music)),
             VK_2 => self.dispatch(SelectTab(PanelTab::Time)),
             VK_3 => self.dispatch(SelectTab(PanelTab::Tasks)),
+            VK_4 => self.dispatch(SelectTab(PanelTab::Notes)),
             VK_M => self.dispatch(CycleModeStep(1)),
             _ => {}
         }
@@ -507,6 +547,10 @@ impl App {
                 }
                 TaskKey::Shell(ShellTaskId::CompositorSettle) => {
                     self.overlay.compositor_settle_region();
+                }
+                TaskKey::Shell(ShellTaskId::SaveNote) => {
+                    self.flush_note();
+                    self.redraw_notes();
                 }
                 TaskKey::Shell(ShellTaskId::PomodoroChime) => {
                     let s = self.sm.state();
@@ -578,12 +622,31 @@ impl App {
                 }
             }
             WM_SETCURSOR => unsafe {
-                SetCursor(LoadCursorW(None, if self.hand { IDC_HAND } else { IDC_ARROW }).ok());
+                let cursor = if GetCapture() == self.hwnd && self.pressed == NoteEditor
+                    || self.sm.state().notes_visible() && self.sm.state().hovered_zone == NoteEditor
+                {
+                    IDC_IBEAM
+                } else if self.hand {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                };
+                SetCursor(LoadCursorW(None, cursor).ok());
                 return Some(1);
             },
             WM_TIMER => self.timer(w.0),
             WM_KEYDOWN => self.key(VIRTUAL_KEY(w.0 as u16)),
+            WM_CLIPBOARDUPDATE => self.clipboard_updated(),
+            WM_UNICHAR if w.0 == 0xffff && self.sm.state().notes.editing => return Some(1),
+            WM_UNICHAR => {
+                if !self.note_char(id, w.0) {
+                    return None;
+                }
+            }
             WM_CHAR => {
+                if self.note_char(id, w.0) {
+                    return Some(0);
+                }
                 let s = self.sm.state();
                 if s.tasks.input_focused && s.active_tab == PanelTab::Tasks {
                     if let Ok(code_u16) = u16::try_from(w.0) {
@@ -620,7 +683,11 @@ impl App {
                 self.pending_high_surrogate = None;
                 return None;
             }
+            WM_KILLFOCUS if self.sm.state().notes.editing => self.note_focus_lost(),
             WM_ACTIVATE if w.0 as u16 == 0 => {
+                if self.sm.state().notes.editing {
+                    self.note_focus_lost();
+                }
                 self.pending_high_surrogate = None;
                 if self.sm.state().tasks.input_focused {
                     self.dispatch(AppEvent::TaskInputFocus(false));
@@ -1228,13 +1295,14 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
 
     check(
         |s| {
-            s.grid_modes.len() == 3
+            s.grid_modes.len() == 4
                 && s.grid_modes.contains(&PanelMode::Music)
                 && s.grid_modes.contains(&PanelMode::Focus)
                 && s.grid_modes.contains(&PanelMode::Today)
+                && s.grid_modes.contains(&PanelMode::Notes)
                 && !s.grid_modes.contains(&PanelMode::Device)
         },
-        "three widgets",
+        "four widgets",
     )?;
     // Verify right-click directly on the island surface is ignored (no island context menu).
     let g = geom();
@@ -1275,6 +1343,39 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
             )?;
         }
     }
+    let g = geom();
+    click_rect(g.header_mode_hit, g.dpi_scale);
+    let g = geom();
+    click_rect(g.grid_cells[3], g.dpi_scale);
+    check(
+        |s| s.notes_visible() && !s.notes.editing && !s.notes.history.enabled,
+        "notes picker click leaves editor and history inactive",
+    )?;
+    // This headless probe exercises the native message and paint path without
+    // taking desktop focus or modifying the system clipboard.
+    APP.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .sm
+            .state_mut()
+            .notes
+            .editing = true;
+    });
+    for unit in "First\r??".encode_utf16() {
+        unsafe { SendMessageW(hwnd, WM_CHAR, Some(WPARAM(unit as usize)), None) };
+    }
+    check(|s| &*s.notes.text == "First\n??", "notes Unicode and Enter")?;
+    let g = geom();
+    click_rect(g.notes.action, g.dpi_scale);
+    check(
+        |s| !s.notes.editing && &*s.notes.text == "First\n??",
+        "notes Done retains draft",
+    )?;
+    let g = geom();
+    click_rect(g.notes.footer, g.dpi_scale);
+    check(|s| s.notes.text.is_empty(), "notes Clear")?;
+
     println!("overlay clicks passed");
     Ok(())
 }

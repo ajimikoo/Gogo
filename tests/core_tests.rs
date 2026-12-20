@@ -1747,7 +1747,7 @@ fn i18n_has_id_and_en_strings() {
     assert_eq!(en.time_subtab_stopwatch, "Stopwatch");
     assert_eq!(id.focus_mode, "Fokus");
     assert_eq!(en.focus_mode, "Focus");
-    assert_eq!(id.mode_names.len(), 8);
+    assert_eq!(id.mode_names.len(), MODE_COUNT);
     assert_ne!(id.tab_time, en.tab_time);
     assert!(!id.no_media_prompt.is_empty());
     assert!(!en.device_placeholder_desc.is_empty());
@@ -2609,7 +2609,7 @@ fn picker_reorder_survives_reload_and_drives_cycle_and_selection() {
     let mut sm = StateMachine::default();
     sm.handle_event(&AppEvent::SummonFromKeyboard, 10);
     sm.handle_event(&AppEvent::ToggleModeGrid, 20);
-    assert!(!sm.handle_event(&AppEvent::MoveWidget(3, 1), 25).save_config);
+    assert!(!sm.handle_event(&AppEvent::MoveWidget(4, 1), 25).save_config);
     assert!(sm.handle_event(&AppEvent::MoveWidget(1, 0), 30).save_config);
     let order = [PanelTab::Time, PanelTab::Music, PanelTab::Device];
     assert_eq!(sm.state().config.widget_order, order);
@@ -3470,4 +3470,85 @@ fn smart_peek_hover_works_in_both_hover_and_click_modes() {
             assert_eq!(sm.state().visual_state, VisualState::Idle);
         }
     }
+}
+
+#[test]
+fn notes_preserve_tabs_draft_and_viewports_through_hover_click_and_widget_switches() {
+    use gogoisland::core::notes::{NotesTab, VISIBLE_CLIPBOARD_ROWS};
+
+    for mode in [IslandOpenMode::Hover, IslandOpenMode::Click] {
+        let mut sm = StateMachine::default();
+        sm.state_mut().config.open_mode = mode;
+        let open = match mode {
+            IslandOpenMode::Hover => AppEvent::PointerHoverChanged(true),
+            IslandOpenMode::Click => AppEvent::CompactClicked,
+        };
+        sm.handle_event(&open, 10);
+        sm.handle_event(&AppEvent::SelectTab(PanelTab::Notes), 20);
+        assert!(sm.state().notes_visible());
+        assert!(!sm.state().notes.editing);
+
+        let notes = &mut sm.state_mut().notes;
+        notes.replace_selection("First line\nSecond line");
+        notes.scroll = 23.;
+        notes.editing = true;
+        notes.history.enabled = true;
+        for i in 0..=VISIBLE_CLIPBOARD_ROWS {
+            notes.history.record(format!("Item {i}"), i as u64);
+        }
+        notes.history.scroll_by(1);
+
+        if mode == IslandOpenMode::Hover {
+            sm.handle_event(&AppEvent::PointerHoverChanged(false), 100);
+            sm.tick(100 + HOVER_CLOSE_MS);
+        } else {
+            sm.handle_event(&AppEvent::ClickedOutside, 100);
+        }
+        assert!(!sm.state().notes_visible());
+        assert!(!sm.state().notes.editing);
+        sm.handle_event(&open, 1000);
+
+        sm.state_mut().notes.tab = NotesTab::Clipboard;
+        sm.handle_event(&AppEvent::SelectTab(PanelTab::Tasks), 1010);
+        sm.handle_event(&AppEvent::SelectTab(PanelTab::Notes), 1020);
+        sm.handle_event(&AppEvent::ToggleModeGrid, 1030);
+        sm.handle_event(&AppEvent::GridConfirmFocused, 1040);
+        sm.handle_event(&AppEvent::ClickedOutside, 1050);
+        sm.handle_event(&open, 1060);
+
+        let notes = &sm.state().notes;
+        assert!(sm.state().notes_visible());
+        assert_eq!(notes.tab, NotesTab::Clipboard);
+        assert_eq!(&*notes.text, "First line\nSecond line");
+        assert_eq!(notes.scroll, 23.);
+        assert_eq!(notes.history.scroll, 1);
+        assert!(!notes.editing);
+    }
+    let fresh = AppState::default().notes;
+    assert_eq!(fresh.tab, NotesTab::Note);
+    assert!(!fresh.history.enabled);
+    assert_eq!(fresh.history.visible().count(), 0);
+}
+
+#[test]
+fn four_widget_picker_reaches_notes_by_keyboard_and_mouse() {
+    use gogoisland::shell::interaction::zone_activation_event;
+
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SummonFromKeyboard, 10);
+    sm.handle_event(&AppEvent::ToggleModeGrid, 20);
+    assert_eq!(sm.state().grid_modes, DEFAULT_PICKER_ORDER);
+    let g = compute_geometry_for_state(sm.state(), wa(), 1.);
+    let notes = g.grid_cells[3];
+    let zone = hit_test_local_dip(&g, notes.center_x(), notes.center_y(), PanelTab::Music);
+    assert_eq!(zone, HitZone::GridCell3);
+    let select = zone_activation_event(zone, sm.state()).unwrap();
+    sm.handle_event(&select, 30);
+    assert_eq!(sm.state().active_tab, PanelTab::Notes);
+
+    sm.handle_event(&AppEvent::SelectTab(PanelTab::Music), 40);
+    sm.handle_event(&AppEvent::ToggleModeGrid, 50);
+    sm.handle_event(&AppEvent::GridNavigate(-1), 60);
+    sm.handle_event(&AppEvent::GridConfirmFocused, 70);
+    assert_eq!(sm.state().active_tab, PanelTab::Notes);
 }

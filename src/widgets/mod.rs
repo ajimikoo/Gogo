@@ -6,6 +6,7 @@
 
 pub mod device;
 pub mod music;
+pub mod notes;
 pub mod tasks;
 pub mod time;
 
@@ -16,6 +17,7 @@ use crate::runtime::scheduler::{DeadlineScheduler, TaskPriority};
 
 pub use device::DeviceWidget;
 pub use music::MusicWidget;
+pub use notes::NotesWidget;
 pub use tasks::TasksWidget;
 pub use time::TimeWidget;
 
@@ -37,6 +39,7 @@ pub enum ShellTaskId {
     Recovery,
     CompositorSettle,
     PomodoroChime,
+    SaveNote,
 }
 
 /// Typed, collision-free scheduler task key for both shell and widget-owned work.
@@ -56,7 +59,8 @@ pub fn shell_task_priority(id: ShellTaskId) -> TaskPriority {
         ShellTaskId::Clock
         | ShellTaskId::StateMachineDeadline
         | ShellTaskId::Recovery
-        | ShellTaskId::PomodoroChime => TaskPriority::Background,
+        | ShellTaskId::PomodoroChime
+        | ShellTaskId::SaveNote => TaskPriority::Background,
     }
 }
 
@@ -164,6 +168,7 @@ pub struct BuiltInWidgets {
     pub time: TimeWidget,
     pub device: DeviceWidget,
     pub tasks: TasksWidget,
+    pub notes: NotesWidget,
 }
 
 impl BuiltInWidgets {
@@ -173,6 +178,7 @@ impl BuiltInWidgets {
             time: TimeWidget::new(),
             device: DeviceWidget::new(),
             tasks: TasksWidget::new(),
+            notes: NotesWidget,
         }
     }
 
@@ -184,8 +190,14 @@ impl BuiltInWidgets {
         PRODUCTION_WIDGETS.entries().len()
     }
 
-    pub fn as_refs(&self) -> [&dyn IslandWidget; 4] {
-        [&self.music, &self.time, &self.device, &self.tasks]
+    pub fn as_refs(&self) -> [&dyn IslandWidget; 5] {
+        [
+            &self.music,
+            &self.time,
+            &self.device,
+            &self.tasks,
+            &self.notes,
+        ]
     }
 }
 
@@ -205,13 +217,14 @@ impl WidgetRuntime {
         rt.register(Box::new(TimeWidget::new()));
         rt.register(Box::new(DeviceWidget::new()));
         rt.register(Box::new(TasksWidget::new()));
+        rt.register(Box::new(NotesWidget));
         rt
     }
 
     /// Empty runtime (useful for isolated tests or custom widget sets).
     pub fn empty() -> Self {
         Self {
-            widgets: Vec::with_capacity(4),
+            widgets: Vec::with_capacity(5),
             scratch_entries: Vec::with_capacity(8),
             scratch_active_locals: Vec::with_capacity(8),
         }
@@ -615,8 +628,8 @@ mod tests {
         let mut rt = WidgetRuntime::production();
         assert_eq!(
             rt.len(),
-            4,
-            "production build starts with Music, Time, Device, Tasks"
+            5,
+            "production build starts with Music, Time, Device, Tasks, Notes"
         );
 
         let enabled = Rc::new(Cell::new(true));

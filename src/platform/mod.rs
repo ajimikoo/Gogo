@@ -1,5 +1,8 @@
 //! Windows system bridges, each isolated on worker threads where blocking.
 
+pub mod clipboard;
+pub mod notes_store;
+
 pub mod device;
 pub mod gsmtc;
 pub mod lyrics_bridge;

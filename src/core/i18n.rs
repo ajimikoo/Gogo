@@ -53,7 +53,7 @@ pub struct UiStrings {
     pub lyrics: &'static str,
     pub focus_mode: &'static str,
     // Additional strings ported from the C++ table / needed by the new widgets.
-    pub mode_names: [&'static str; 8],
+    pub mode_names: [&'static str; super::model::MODE_COUNT],
     pub mode_no_media_short: &'static str,
     pub mode_audio_short: &'static str,
     pub time_placeholder_title: &'static str,
@@ -133,6 +133,7 @@ static ID: UiStrings = UiStrings {
         "Cuaca",
         "Perangkat",
         "Sistem",
+        "Catatan",
     ],
     mode_no_media_short: "Siap",
     mode_audio_short: "Audio",
@@ -209,7 +210,7 @@ static EN: UiStrings = UiStrings {
     lyrics: "Lyrics",
     focus_mode: "Focus",
     mode_names: [
-        "Music", "Focus", "Today", "Shelf", "Messages", "Weather", "Device", "System",
+        "Music", "Focus", "Today", "Shelf", "Messages", "Weather", "Device", "System", "Notes",
     ],
     mode_no_media_short: "Ready",
     mode_audio_short: "Audio",
@@ -243,5 +244,82 @@ pub fn ui_strings(lang: Language) -> &'static UiStrings {
     match lang {
         Language::En => &EN,
         Language::Id => &ID,
+    }
+}
+
+pub(crate) struct NotesStrings {
+    pub note_tab: &'static str,
+    pub clipboard_tab: &'static str,
+    pub placeholder: &'static str,
+    pub done: &'static str,
+    pub copy_all: &'static str,
+    pub clear: &'static str,
+    pub saved: &'static str,
+    pub saving: &'static str,
+    pub save_failed: &'static str,
+    pub copy_failed: &'static str,
+    pub consent_title: &'static str,
+    pub consent_detail: &'static str,
+    pub enable: &'static str,
+    pub listen_failed: &'static str,
+    pub history_empty: &'static str,
+    pub clear_all: &'static str,
+    pub history_active: &'static str,
+    pub disable: &'static str,
+    pub just_now: &'static str,
+    pub minute_suffix: &'static str,
+    pub hour_suffix: &'static str,
+}
+
+pub(crate) fn notes_strings(lang: Language) -> &'static NotesStrings {
+    match lang {
+        Language::En => &NotesStrings {
+            note_tab: "Notes",
+            clipboard_tab: "Clipboard",
+            placeholder: "Click to write a note…",
+            done: "Done",
+            copy_all: "Copy all",
+            clear: "Clear",
+            saved: "Saved on this device",
+            saving: "Saving…",
+            save_failed: "Could not save on this device",
+            copy_failed: "Could not copy",
+            consent_title: "Enable clipboard history?",
+            consent_detail:
+                "Keep the last 10 texts you copy on this device until you close the app.",
+            enable: "Enable",
+            listen_failed: "Could not enable clipboard history",
+            history_empty: "Copied text will appear here.",
+            clear_all: "Clear all",
+            history_active: "History active",
+            disable: "Disable",
+            just_now: "Just now",
+            minute_suffix: "min",
+            hour_suffix: "hr",
+        },
+        Language::Id => &NotesStrings {
+            note_tab: "Catatan",
+            clipboard_tab: "Clipboard",
+            placeholder: "Klik untuk menulis catatan…",
+            done: "Selesai",
+            copy_all: "Salin semua",
+            clear: "Kosongkan",
+            saved: "Tersimpan di perangkat ini",
+            saving: "Menyimpan…",
+            save_failed: "Gagal menyimpan di perangkat ini",
+            copy_failed: "Gagal menyalin",
+            consent_title: "Aktifkan riwayat clipboard?",
+            consent_detail:
+                "Simpan 10 teks terakhir yang kamu salin di perangkat ini sampai aplikasi ditutup.",
+            enable: "Aktifkan",
+            listen_failed: "Gagal mengaktifkan riwayat clipboard",
+            history_empty: "Teks yang disalin akan muncul di sini.",
+            clear_all: "Hapus semua",
+            history_active: "Riwayat aktif",
+            disable: "Matikan",
+            just_now: "Baru saja",
+            minute_suffix: "mnt",
+            hour_suffix: "jam",
+        },
     }
 }

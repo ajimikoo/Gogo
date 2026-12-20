@@ -24,8 +24,8 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
 
 use crate::core::model::{
-    AppConfig, FullscreenStyle, IslandOpenMode, Language, OverlayShape, PanelScale, PanelTab,
-    SurfaceSkin, DEFAULT_HOVER_OPEN_DELAY_MS, DEFAULT_WIDGET_ORDER,
+    AppConfig, FullscreenStyle, IslandOpenMode, Language, OverlayShape, PanelMode, PanelScale,
+    PanelTab, SurfaceSkin, DEFAULT_HOVER_OPEN_DELAY_MS, DEFAULT_PICKER_ORDER, DEFAULT_WIDGET_ORDER,
 };
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -49,6 +49,8 @@ pub struct LoadedSettings {
 struct ConfigDto<'a> {
     surface_skin: SurfaceSkin,
     widget_order: [PanelTab; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    picker_order: Option<[PanelMode; 4]>,
     version: u32,
     shape: &'a str,
     scale: &'a str,
@@ -100,6 +102,7 @@ impl<'a> ConfigDto<'a> {
             version: SETTINGS_SCHEMA_VERSION,
             surface_skin: cfg.surface_skin,
             widget_order: cfg.widget_order,
+            picker_order: cfg.picker_order,
             shape,
             scale,
             hide_when_idle: cfg.hide_when_idle,
@@ -141,28 +144,30 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// `%LOCALAPPDATA%\GogoIsland\settings.json` via `SHGetKnownFolderPath`, with
-/// `LOCALAPPDATA` and temp-directory fallbacks.
-pub fn default_settings_path() -> PathBuf {
+pub(super) fn local_app_data_dir() -> Option<PathBuf> {
     unsafe {
         if let Ok(pwstr) = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KNOWN_FOLDER_FLAG(0), None)
         {
             if !pwstr.is_null() {
                 let dir = pwstr.to_string().ok();
                 CoTaskMemFree(Some(pwstr.0 as *const c_void));
-                if let Some(dir) = dir {
-                    if !dir.is_empty() {
-                        return PathBuf::from(dir).join("GogoIsland").join("settings.json");
-                    }
+                if let Some(dir) = dir.filter(|dir| !dir.is_empty()) {
+                    return Some(PathBuf::from(dir));
                 }
             }
         }
     }
-    let base = std::env::var_os("LOCALAPPDATA")
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("GogoIsland").join("settings.json")
+}
+
+/// Uses the local app data directory, with a temp-directory fallback for settings.
+pub fn default_settings_path() -> PathBuf {
+    local_app_data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("GogoIsland")
+        .join("settings.json")
 }
 
 /// Optional portable config: a `portable`/`portable.txt` marker or an existing
@@ -250,6 +255,13 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
         .filter(|order| DEFAULT_WIDGET_ORDER.iter().all(|tab| order.contains(tab)))
     {
         cfg.widget_order = order;
+    }
+    if let Some(order) = obj
+        .get("picker_order")
+        .and_then(|v| serde_json::from_value::<[PanelMode; 4]>(v.clone()).ok())
+        .filter(|order| DEFAULT_PICKER_ORDER.iter().all(|mode| order.contains(mode)))
+    {
+        cfg.picker_order = Some(order);
     }
     let warning = match obj.get("version") {
         None => None,
@@ -679,6 +691,12 @@ mod tests {
         AppConfig {
             surface_skin: SurfaceSkin::WarmPaper,
             widget_order: [PanelTab::Device, PanelTab::Music, PanelTab::Time],
+            picker_order: Some([
+                PanelMode::Notes,
+                PanelMode::Music,
+                PanelMode::Today,
+                PanelMode::Focus,
+            ]),
             shape: OverlayShape::Capsule,
             scale: PanelScale::Large,
             hide_when_idle: true,

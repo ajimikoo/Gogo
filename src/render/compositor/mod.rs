@@ -23,6 +23,7 @@ use crate::core::motion::{Motion, MotionState, Profile};
 mod content;
 pub mod counters;
 mod d2d;
+mod notes;
 mod region;
 mod shell;
 mod widgets;

@@ -499,6 +499,18 @@ fn paint_offscreen_island(
                     *color,
                 )?;
             }
+            Ink::NoteText(note, color) => {
+                super::components::paint_note_dc(
+                    &device.write,
+                    dc,
+                    ox,
+                    oy,
+                    (w.ceil() as i32, h.ceil() as i32),
+                    note,
+                    *color,
+                    dpi,
+                )?;
+            }
             Ink::Glyph(kind, color) => {
                 paint_glyph_dc(dc, &device.d2d_factory, ox, oy, w, h, *kind, *color, dpi)?;
             }

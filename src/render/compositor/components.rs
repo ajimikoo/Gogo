@@ -17,7 +17,7 @@ use windows::{
     },
     UI::Composition::CompositionDrawingSurface,
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 // Laguna Activity-First palette constants for the retained compositor scene.
 pub(super) const WHITE: Rgba = (255, 255, 255, 255);
@@ -166,6 +166,26 @@ pub(super) enum ElementId {
     TaskRowDivider(u8),
     TaskRowDelete(u8),
     TaskScrollThumb,
+    NotesTabs,
+    NotesTabSelected,
+    NotesTabLabel(u8),
+    NotesAction,
+    NotesCard,
+    NotesText,
+    NotesPlaceholder,
+    NotesStatus,
+    NotesFooter,
+    NotesEnable,
+    NotesEnableLabel,
+    NotesConsentTitle,
+    NotesConsentDetail,
+    NotesScroll,
+    ClipboardRowBg(u8),
+    ClipboardDivider(u8),
+    ClipboardPreview(u8),
+    ClipboardAge(u8),
+    ClipboardCopy(u8),
+    ClipboardDelete(u8),
 
     // HUD (Volume / Mute / Brightness)
     HudAvatar,
@@ -237,6 +257,10 @@ impl ElementId {
 
     /// Ticking/changing numeric or clock labels that should repaint in-place on a
     /// dedicated layer surface rather than polluting the shared `SurfaceCache`.
+    pub(super) fn contains_note_content(self) -> bool {
+        matches!(self, Self::NotesText | Self::ClipboardPreview(_))
+    }
+
     pub(super) fn is_volatile_text(self) -> bool {
         matches!(
             self,
@@ -255,6 +279,7 @@ impl ElementId {
                 | Self::TaskCompactCount
                 | Self::TaskHeaderCount
                 | Self::TaskInputText
+                | Self::ClipboardPreview(_)
                 | Self::TaskAllDoneSubtitle
                 | Self::ModeGridSubtitle(_)
         )
@@ -292,6 +317,8 @@ pub(super) enum GlyphKind {
     Check,
     Break,
     Tasks,
+    Notes,
+    Copy,
     Plus,
     ReturnArrow,
     CheckCircle,
@@ -329,6 +356,7 @@ pub(super) enum Ink {
         radius: f32,
     },
     Glyph(GlyphKind, Rgba),
+    NoteText(crate::ui::note_layout::NoteText, Rgba),
 }
 
 impl Ink {
@@ -352,7 +380,7 @@ impl Ink {
         px_dim.hash(&mut h);
         ((dpi * 100.0).round() as u32).hash(&mut h);
         match self {
-            Self::Solid(_) => return None,
+            Self::Solid(_) | Self::NoteText(..) => return None,
             Self::Cover {
                 accent,
                 seed,
@@ -779,6 +807,75 @@ pub(super) fn paint_text_dc(
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
             DWRITE_MEASURING_MODE_NATURAL,
         );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_note_dc(
+    write: &IDWriteFactory,
+    dc: &ID2D1DeviceContext,
+    ox: f32,
+    oy: f32,
+    dim: (i32, i32),
+    note: &crate::ui::note_layout::NoteText,
+    color: Rgba,
+    dpi: f32,
+) -> Result<()> {
+    use crate::ui::note_layout::{NoteLayout, LINE_HEIGHT};
+    let scale = (note.scale * dpi).max(0.01);
+    let view_h = dim.1 as f32 / scale;
+    let view_w = dim.0 as f32 / scale;
+    let layout = NoteLayout::new(write, &note.text, note.width)?;
+    let max_scroll = layout.max_scroll(view_h);
+    let scroll = note.scroll.clamp(0., max_scroll);
+    let rect = |left, top, right, bottom| D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let selection = layout.selection_rects(note.selection.clone());
+    let caret = note.caret.map(|byte| layout.caret_point(byte));
+    unsafe {
+        let text = dc.CreateSolidColorBrush(&d2d_color(color), None)?;
+        let highlight = dc.CreateSolidColorBrush(&d2d_color((10, 132, 255, 88)), None)?;
+        let cursor = dc.CreateSolidColorBrush(&d2d_color((10, 132, 255, 255)), None)?;
+        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        dc.SetTransform(&(Matrix3x2::scale(scale, scale) * Matrix3x2::translation(ox, oy)));
+        dc.PushAxisAlignedClip(&rect(0., 0., view_w, view_h), D2D1_ANTIALIAS_MODE_ALIASED);
+        for area in selection {
+            let top = area.top - scroll;
+            dc.FillRectangle(
+                &rect(
+                    area.left,
+                    top,
+                    area.left + area.width.max(2.),
+                    top + area.height,
+                ),
+                &highlight,
+            );
+        }
+        dc.DrawTextLayout(
+            Vector2 { x: 0., y: -scroll },
+            &layout.native,
+            &text,
+            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+        );
+        if let Some((x, y)) = caret {
+            let x = x.clamp(0., (view_w - 1.3).max(0.));
+            let y = y - scroll;
+            dc.FillRectangle(&rect(x, y + 3., x + 1.3, y + LINE_HEIGHT - 3.), &cursor);
+        }
+        if max_scroll > 0. {
+            let thumb_h = (view_h * view_h / (view_h + max_scroll))
+                .max(10.)
+                .min(view_h);
+            let y = (view_h - thumb_h) * scroll / max_scroll;
+            dc.FillRectangle(&rect(view_w - 1.5, y, view_w, y + thumb_h), &highlight);
+        }
+        dc.PopAxisAlignedClip();
+        dc.SetTransform(&Matrix3x2::identity());
     }
     Ok(())
 }
@@ -1358,6 +1455,46 @@ pub(super) fn paint_glyph_dc(
                 stroke24(&[(19.0, 17.0), (17.0, 17.0)], false, sw24)?;
                 quad24((7.0, 3.0), (5.0, 5.0), (7.0, 7.0), sw24)?;
                 quad24((12.0, 3.0), (10.0, 5.0), (12.0, 7.0), sw24)?;
+            }
+            GlyphKind::Notes => {
+                let outline = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: p24(4., 4.).x,
+                        top: p24(4., 4.).y,
+                        right: p24(20., 20.).x,
+                        bottom: p24(20., 20.).y,
+                    },
+                    radiusX: 3. * u,
+                    radiusY: 3. * u,
+                };
+                dc.DrawRoundedRectangle(&outline, &brush, sw24, None);
+                stroke24(&[(8., 10.), (16., 10.)], false, sw24)?;
+                stroke24(&[(8., 14.), (13., 14.)], false, sw24)?;
+            }
+            GlyphKind::Copy => {
+                let copy = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: p24(8., 8.).x,
+                        top: p24(8., 8.).y,
+                        right: p24(21., 21.).x,
+                        bottom: p24(21., 21.).y,
+                    },
+                    radiusX: 2.5 * u,
+                    radiusY: 2.5 * u,
+                };
+                dc.DrawRoundedRectangle(&copy, &brush, sw24, None);
+                stroke24(
+                    &[
+                        (4., 16.),
+                        (3., 14.),
+                        (3., 5.),
+                        (5., 3.),
+                        (14., 3.),
+                        (16., 4.),
+                    ],
+                    false,
+                    sw24,
+                )?;
             }
             GlyphKind::Tasks => {
                 // Monoline checklist icon (SF Symbols `checklist` style)

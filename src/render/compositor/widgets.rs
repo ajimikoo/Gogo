@@ -27,6 +27,8 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
                 build_expanded_time(&mut b, u);
             } else if u.active_tab == 3 {
                 build_expanded_tasks(&mut b, u);
+            } else if u.active_tab == crate::core::model::PanelTab::Notes as i32 {
+                super::notes::build(&mut b, u);
             } else {
                 build_expanded_music(&mut b, u);
             }
@@ -973,6 +975,7 @@ fn widget_icon(kind: i32) -> GlyphKind {
         0 => GlyphKind::MusicNote,
         1 => GlyphKind::Clock,
         2 => GlyphKind::Tasks,
+        n if n == crate::core::model::PanelMode::Notes as i32 => GlyphKind::Notes,
         _ => GlyphKind::Device,
     }
 }
@@ -1207,7 +1210,15 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
         let r = item.rect;
         let hovered = u.hovered_zone.grid_cell_index() == i as i32;
         let (fill, border, bw) = if item.selected {
-            (p.picker_active, p.picker_active_border, 0.9)
+            (
+                p.picker_active,
+                if item.focused {
+                    p.picker_focus_border
+                } else {
+                    p.picker_active_border
+                },
+                0.9,
+            )
         } else if hovered {
             (
                 p.picker_hover,
