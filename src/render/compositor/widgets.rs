@@ -216,23 +216,6 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
                 accent,
                 RevealGroup::Chrome,
             );
-            let ico_sz = 15. * f;
-            b.glyph(
-                ElementId::HudIcon,
-                UiRect {
-                    x: u.body_w - 26. * f - ico_sz * 0.5,
-                    y: (u.body_h - ico_sz) * 0.5,
-                    w: ico_sz,
-                    h: ico_sz,
-                },
-                if u.timer_running {
-                    GlyphKind::Pause
-                } else {
-                    GlyphKind::Play
-                },
-                accent,
-                RevealGroup::Chrome,
-            );
         }
         Signal::Power => {
             let bat_col = if u.charging {
@@ -301,35 +284,15 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
                 u.cover_seed,
                 radius,
             );
-            if u.hovered_zone == crate::core::layout::HitZone::PlayPause {
-                let sz = 16. * f;
-                b.glyph(
-                    ElementId::HudIcon,
-                    UiRect {
-                        x: u.body_w - 26. * f - sz * 0.5,
-                        y: (u.body_h - sz) * 0.5,
-                        w: sz,
-                        h: sz,
-                    },
-                    if signal == Signal::Wave {
-                        GlyphKind::Pause
-                    } else {
-                        GlyphKind::Play
-                    },
-                    FG_SECONDARY,
-                    RevealGroup::Chrome,
-                );
-            } else {
-                waveform(
-                    b,
-                    u,
-                    u.body_w - 26. * f,
-                    u.body_h * 0.5,
-                    f,
-                    1.0,
-                    signal == Signal::Wave,
-                );
-            }
+            waveform(
+                b,
+                u,
+                u.body_w - 26. * f,
+                u.body_h * 0.5,
+                f,
+                1.0,
+                signal == Signal::Wave,
+            );
         }
     }
 }
@@ -362,7 +325,7 @@ fn waveform(
     let heights = if playing {
         [15., 19., 17., 12.]
     } else {
-        [0., 11.2, 11.2, 0.]
+        [6., 11., 9., 5.]
     };
     let bar_col = if playing {
         (r, g, bl, 238)
@@ -2042,6 +2005,7 @@ mod tests {
         u.timer_running = true;
         u.timer_text = "09:54".into();
         assert!(has(&u, ElementId::TimeMainDisplay));
+        assert!(!has(&u, ElementId::HudIcon));
         assert!(!has(&u, ElementId::CompactLyric));
         let scene = build_full_scene(&u);
         let ring = scene.iter().find(|i| i.id == ElementId::MiniRing).unwrap();
@@ -2053,7 +2017,7 @@ mod tests {
         u.has_media = true;
         u.playing = false;
         let paused = build_full_scene(&u);
-        assert!(!paused
+        assert!(paused
             .iter()
             .any(|i| i.id == ElementId::VisualizerBar(0) || i.id == ElementId::VisualizerBar(3)));
         assert!(paused.iter().any(|i| {
@@ -2063,9 +2027,7 @@ mod tests {
             )
         }));
         u.hovered_zone = crate::core::layout::HitZone::PlayPause;
-        assert!(build_full_scene(&u).iter().any(|item| {
-            item.id == ElementId::HudIcon && matches!(item.ink, Ink::Glyph(GlyphKind::Play, _))
-        }));
+        assert!(!has(&u, ElementId::HudIcon));
         u.visual_state = visual_state::HUD;
         u.hud = Some(HudView {
             kind: crate::core::model::HudKind::Volume,

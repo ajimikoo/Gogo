@@ -625,12 +625,6 @@ fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> 
         TimePreset(i) | TimePresetText(i) => Z::FocusPreset(i),
         SeekThumb => Z::SeekBar,
         MusicVolThumb => Z::MusicVolumeTrack,
-        Indicator(super::components::GlyphKind::Play) if ui.timer_running => Z::TimerToggle,
-        Indicator(super::components::GlyphKind::Play)
-            if ui.visual_state == crate::ui::view_model::visual_state::COMPACT_MUSIC =>
-        {
-            Z::PlayPause
-        }
         DoneAction(i) | DoneLabel(i) => match ui.hud.as_ref()?.kind {
             crate::core::model::HudKind::IncomingCall => Z::Call(i == 1),
             crate::core::model::HudKind::LowBattery => Z::Device(if i == 0 {

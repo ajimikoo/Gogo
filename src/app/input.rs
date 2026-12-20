@@ -65,7 +65,6 @@ impl App {
         if id == WM_MOUSEMOVE && inside && !self.sm.state().hover_inside {
             let s = self.sm.state();
             let is_smart_peek = s.visual_state == VisualState::SmartPeek;
-            let compact_action_hover = g.compact_slot_contains(local_x, local_y);
             let use_hover_delay = self.services.is_some()
                 && !s.panel_open
                 && !is_smart_peek
@@ -88,14 +87,10 @@ impl App {
             unsafe {
                 let _ = TrackMouseEvent(&mut tracking);
             }
-            if !use_hover_delay && !compact_action_hover {
+            if !use_hover_delay {
                 self.hover(true);
             }
-            if !compact_action_hover
-                && !self.sm.state().panel_open
-                && g.state != VisualState::CompactMusic
-                && self.sm.state().visual_state != VisualState::Hud
-            {
+            if !self.sm.state().panel_open && self.sm.state().visual_state != VisualState::Hud {
                 return;
             }
         }
@@ -116,17 +111,12 @@ impl App {
         );
         self.hand = zone.is_control();
         let hovered_changed = id == WM_MOUSEMOVE && zone != s.hovered_zone;
-        if matches!(id, WM_MOUSEMOVE | WM_LBUTTONDOWN)
-            && g.state == VisualState::CompactMusic
-            && zone == PlayPause
-            && s.compact_action_width.is_none()
-        {
-            self.dispatch(CompactActionEntered(g.local_body.width));
-        } else if hovered_changed {
+        if hovered_changed {
             self.dispatch(PointerZoneChanged(zone));
         }
         let s = self.sm.state();
         match id {
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open => return,
             WM_MOUSEWHEEL => {
                 let delta = (w.0 >> 16) as i16 as i32;
                 if zone == DeviceBrightness {
@@ -185,16 +175,6 @@ impl App {
                 unsafe {
                     SetCapture(self.hwnd);
                 }
-            }
-            WM_LBUTTONDOWN
-                if inside
-                    && matches!(
-                        s.visual_state,
-                        VisualState::Idle | VisualState::CompactMusic
-                    ) =>
-            {
-                self.dispatch(PointerHoverChanged(true));
-                return;
             }
             WM_LBUTTONDOWN => return,
             _ => {}
@@ -416,14 +396,9 @@ impl App {
             }
             0x02a1 => {
                 let s = self.sm.state();
-                let g = self.geometry();
                 let (x, y) = cursor_pos();
-                let local_x = (x - g.surface_px.x) as f32 / g.dpi_scale;
-                let local_y = (y - g.surface_px.y) as f32 / g.dpi_scale;
-                let compact_action_hover = g.compact_slot_contains(local_x, local_y);
                 if self.pressed == Outside
                     && self.inside(x, y)
-                    && !compact_action_hover
                     && (!s.hover_inside || (s.fullscreen_peeked && !s.panel_open))
                 {
                     self.dispatch(PointerHoverChanged(true));
@@ -677,29 +652,18 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         }
     };
     let g = geom();
-    if g.state == VisualState::CompactMusic && g.play_hit.width > 0. {
-        send(
-            WM_MOUSEMOVE,
-            g.cover_x + g.cover_size / 2.,
-            g.local_body.center_y(),
-            g.dpi_scale,
-        );
-        check(|s| !s.panel_open, "compact cover")?;
-        send(
-            WM_MOUSEMOVE,
-            g.play_hit.center_x(),
-            g.play_hit.center_y(),
-            g.dpi_scale,
-        );
-        click_rect(g.play_hit, g.dpi_scale);
-        check(
-            |s| !s.panel_open && s.signal() == crate::core::model::Signal::Pause,
-            "compact pause",
-        )?;
-        click_rect(g.play_hit, g.dpi_scale);
+    if g.state == VisualState::CompactMusic {
+        for id in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            send(
+                id,
+                g.local_body.right() - 26. * g.ui_scale,
+                g.local_body.center_y(),
+                g.dpi_scale,
+            );
+        }
         check(
             |s| !s.panel_open && s.signal() == crate::core::model::Signal::Wave,
-            "compact resume",
+            "compact click leaves music playing",
         )?;
     }
     send(

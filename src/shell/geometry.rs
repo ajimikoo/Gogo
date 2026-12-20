@@ -37,9 +37,6 @@ pub fn compute_geometry_for_state_with_width(
     };
     let mut geometry =
         crate::core::layout::compute_geometry_for_state_with_width(state, area, dpi, width);
-    if state.caller.is_some() && state.visual_state == VisualState::CompactMusic {
-        geometry.play_hit = RectDip::default();
-    }
     if state.visual_state == VisualState::Expanded
         && state.active_tab == crate::core::model::PanelTab::Time
         && area.width <= 400.

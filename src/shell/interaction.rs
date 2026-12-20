@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_media_action_is_a_focusable_play_pause_control() {
+    fn compact_has_no_focusable_controls() {
         let mut state = AppState {
             visual_state: VisualState::CompactMusic,
             ..Default::default()
@@ -155,13 +155,7 @@ mod tests {
         state.media = Some(state.playlist[0].clone());
         let geometry =
             crate::shell::geometry::compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
-        assert!(focus_controls(&geometry, &state)
-            .iter()
-            .any(|(zone, _)| *zone == HitZone::PlayPause));
-        assert_eq!(
-            zone_activation_event(HitZone::PlayPause, &state),
-            Some(AppEvent::PlayPauseClicked)
-        );
+        assert!(focus_controls(&geometry, &state).is_empty());
     }
 
     #[test]

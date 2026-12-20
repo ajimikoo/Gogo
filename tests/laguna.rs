@@ -315,7 +315,7 @@ fn laguna_page_switch_restarts_a_single_deadline() {
 }
 
 #[test]
-fn compact_waveform_keeps_the_second_click_inside_the_island() {
+fn compact_slots_are_passive_and_hover_opens_the_panel() {
     let mut sm = StateMachine::default();
     sm.handle_event(&ToggleSimulatedMedia, 0);
     let s = sm.state_mut();
@@ -330,23 +330,25 @@ fn compact_waveform_keeps_the_second_click_inside_the_island() {
     let before = geom(sm.state());
     let x = before.local_body.right() - 26.;
     let y = before.local_body.center_y();
-    assert!(before.compact_slot_contains(before.cover_x + 10., y));
-    assert!(!before.compact_slot_contains(before.local_body.center_x(), y));
-    sm.handle_event(&CompactActionEntered(before.local_body.width), 1);
-    sm.handle_event(&PlayPauseClicked, 2);
-    assert_eq!(sm.state().signal(), Signal::Pause);
+    for px in [before.cover_x + 10., before.local_body.center_x(), x] {
+        assert_eq!(
+            hit_test_local_dip(&before, px, y, PanelTab::Music),
+            HitZone::Body
+        );
+    }
+    sm.handle_event(&TimerToggle, 1);
+    let timer = geom(sm.state());
     assert_eq!(
-        hit_test_local_dip(&geom(sm.state()), x, y, PanelTab::Music),
-        HitZone::PlayPause
+        hit_test_local_dip(
+            &timer,
+            timer.local_body.right() - 26.,
+            timer.local_body.center_y(),
+            PanelTab::Time
+        ),
+        HitZone::Body
     );
-    sm.handle_event(&PlayPauseClicked, 3);
-    assert_eq!(sm.state().signal(), Signal::Wave);
-    assert!(!sm.state().panel_open);
-    assert_eq!(before.play_hit.width, 32.);
-    sm.handle_event(&PlayPauseClicked, 4);
-    sm.handle_event(&PointerHoverChanged(false), 5);
-    assert_eq!(geom(sm.state()).local_body.width, 174.);
-    assert_eq!(sm.state().config.hover_open_delay_ms, 290);
+    sm.handle_event(&PointerHoverChanged(true), 2);
+    assert!(sm.state().panel_open && sm.state().timer.running);
 }
 
 #[test]

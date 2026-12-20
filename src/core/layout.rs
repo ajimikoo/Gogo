@@ -761,14 +761,6 @@ fn geometry_with_status(
         g.title_y = ly + (body_h - g.title_h) / 2.;
         g.wave_x = g.compact_wave_x;
         g.wave_y = ly + body_h * 0.5 - 7.0;
-        if state == VisualState::CompactMusic && has_media {
-            g.play_hit = RectDip {
-                x: lx + body_w - 42. * f,
-                y: ly + (body_h - 32. * f) * 0.5,
-                width: 32. * f,
-                height: 32. * f,
-            };
-        }
     }
 
     if state == VisualState::Expanded {
@@ -1041,12 +1033,11 @@ pub fn compute_geometry_for_state_with_width(
 ) -> OverlayGeometry {
     let f = state.config.scale.factor();
     let compact_width_override_dip = match state.visual_state {
-        VisualState::CompactMusic => state.compact_action_width.unwrap_or(match state.signal() {
+        VisualState::CompactMusic => match state.signal() {
             super::model::Signal::Pause => PAUSED_WIDTH_DIP * f,
             super::model::Signal::Timer => COMPACT_MUSIC_WIDTH_DIP * f,
             _ => compact_width_override_dip,
-        }),
-
+        },
         _ => compact_width_override_dip,
     };
     let lyrics_open = state.lyrics_panel_open();
@@ -1082,17 +1073,6 @@ pub fn compute_geometry_for_state_with_width(
         g.timer_reset = RectDip::default();
     }
     g
-}
-
-impl OverlayGeometry {
-    pub fn compact_slot_contains(&self, x: f32, y: f32) -> bool {
-        self.state == VisualState::CompactMusic
-            && self.play_hit.width > 0.
-            && (self.play_hit.contains(x, y)
-                || self
-                    .play_hit
-                    .contains(2. * self.local_body.center_x() - x, y))
-    }
 }
 
 pub fn point_in_rounded_rect(px: f32, py: f32, r: RectDip, radius: f32) -> bool {
@@ -1265,9 +1245,6 @@ pub fn hit_test_local_dip_with(
             }
         }
     }
-    if g.state == VisualState::CompactMusic && g.play_hit.contains(px, py) {
-        return HitZone::PlayPause;
-    }
     if g.state == VisualState::Expanded && controls_clickable {
         if g.header_mode_hit.contains(px, py) {
             return HitZone::HeaderMode;
@@ -1362,9 +1339,6 @@ pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZo
     let mut out = Vec::new();
     if g.state == VisualState::Hud && g.done_actions[0].width > 0. {
         out.extend(done_controls(g));
-    }
-    if g.state == VisualState::CompactMusic && g.play_hit.width > 0. {
-        out.push((HitZone::PlayPause, g.play_hit));
     }
     if g.state != VisualState::Expanded {
         return out;
@@ -1528,7 +1502,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_music_cover_and_compact_play_target_match_activity_first() {
+    fn narrow_music_cover_and_passive_compact_waveform() {
         let wa = WorkAreaDip {
             width: 320.,
             monitor_width: 320.,
@@ -1561,11 +1535,11 @@ mod tests {
         assert_eq!(
             hit_test_local_dip(
                 &compact,
-                compact.play_hit.center_x(),
-                compact.play_hit.center_y(),
+                compact.local_body.right() - 26.,
+                compact.local_body.center_y(),
                 PanelTab::Music
             ),
-            HitZone::PlayPause
+            HitZone::Body
         );
     }
 }

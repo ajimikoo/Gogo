@@ -347,16 +347,6 @@ impl StateMachine {
         if next != VisualState::Expanded || self.state.mode_grid_open {
             self.state.pages_until = None;
         }
-        if next != VisualState::CompactMusic
-            || self.state.hovered_zone != crate::core::layout::HitZone::PlayPause
-            || !matches!(
-                self.state.signal(),
-                super::model::Signal::Wave | super::model::Signal::Pause
-            )
-            || self.state.caller.is_some()
-        {
-            effects.visual_changed |= self.state.compact_action_width.take().is_some();
-        }
         if !self.state.panel_open {
             self.state.music_volume_open = false;
             self.state.mode_grid_open = false;
@@ -705,11 +695,6 @@ impl StateMachine {
                     }
                     fx.clock_changed = true;
                 }
-            }
-            AppEvent::CompactActionEntered(width) => {
-                self.state.hovered_zone = crate::core::layout::HitZone::PlayPause;
-                self.state.compact_action_width = Some(*width);
-                fx.hover_changed = true;
             }
             AppEvent::PointerZoneChanged(zone) => {
                 if self.state.hovered_zone != *zone {

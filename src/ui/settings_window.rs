@@ -918,10 +918,7 @@ impl SettingsHost {
             let chip_start_x = CONTENT_X + CONTENT_W - 14.0 - chip_total_w;
             let chip_gap = 6.0;
             let sc_w = (chip_total_w - chip_gap * 2.0) / 3.0;
-            for (i, &id) in [ID_SCALE_90, ID_SCALE_100, ID_SCALE_120]
-                .iter()
-                .enumerate()
-            {
+            for (i, &id) in [ID_SCALE_90, ID_SCALE_100, ID_SCALE_120].iter().enumerate() {
                 h.btn_scale[i] = create_owner_btn(
                     hwnd,
                     hinst,
