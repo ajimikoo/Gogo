@@ -29,7 +29,7 @@ use crate::{
 };
 use std::{
     cell::RefCell,
-    sync::atomic::{AtomicIsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicIsize, Ordering},
 };
 use windows::core::w;
 use windows::Win32::{
@@ -66,8 +66,11 @@ const LYRICS: u32 = WM_APP + 24;
 const FOREGROUND: u32 = WM_APP + 20;
 const SETTINGS: u32 = WM_APP + 25;
 const UPDATE: u32 = WM_APP + 26;
+const OUTSIDE_CLICK: u32 = WM_APP + 27;
+const FOREGROUND_ACTIVATED: u32 = WM_APP + 28;
 const SCHEDULER_TIMER: usize = SCHEDULER_TIMER_ID;
 static TARGET: AtomicIsize = AtomicIsize::new(0);
+static WATCH_WINDOW_STATE: AtomicBool = AtomicBool::new(true);
 thread_local! {
     static APP:RefCell<Option<App>>=const { RefCell::new(None) };
     static ACTIONS:RefCell<Vec<SettingsAction>>=const { RefCell::new(Vec::new()) };
@@ -86,6 +89,14 @@ fn post(id: u32) {
         }
     }
 }
+fn post_lparam(id: u32, lparam: LPARAM) {
+    let raw = TARGET.load(Ordering::Acquire);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(raw as _)), id, WPARAM(0), lparam);
+        }
+    }
+}
 unsafe extern "system" fn foreground(
     _: HWINEVENTHOOK,
     _: u32,
@@ -95,7 +106,69 @@ unsafe extern "system" fn foreground(
     _: u32,
     _: u32,
 ) {
-    post(FOREGROUND);
+    post(FOREGROUND_ACTIVATED);
+}
+unsafe extern "system" fn window_state_event(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _: u32,
+    _: u32,
+) {
+    if !WATCH_WINDOW_STATE.load(Ordering::Acquire) {
+        return;
+    }
+    if id_object == OBJID_WINDOW.0 && id_child == CHILDID_SELF as i32 && !hwnd.0.is_null() {
+        post(FOREGROUND);
+    }
+}
+unsafe extern "system" fn location_change_event(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _: u32,
+    _: u32,
+) {
+    if !WATCH_WINDOW_STATE.load(Ordering::Acquire) {
+        return;
+    }
+    if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.0.is_null() {
+        return;
+    }
+    // Same-HWND maximize/restore/monitor move fires OBJECT_LOCATIONCHANGE.
+    // Filter strictly to the active foreground window so background/child moves
+    // never spam the message queue.
+    if hwnd == GetForegroundWindow() {
+        post(FOREGROUND);
+    }
+}
+unsafe extern "system" fn outside_mouse_hook(
+    n_code: i32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    if n_code >= 0 && l_param.0 != 0 {
+        let msg = w_param.0 as u32;
+        if matches!(
+            msg,
+            WM_LBUTTONDOWN
+                | WM_RBUTTONDOWN
+                | WM_MBUTTONDOWN
+                | WM_NCLBUTTONDOWN
+                | WM_NCRBUTTONDOWN
+                | WM_NCMBUTTONDOWN
+        ) {
+            let info = &*(l_param.0 as *const MSLLHOOKSTRUCT);
+            let packed = ((info.pt.x as u16) as isize) | (((info.pt.y as u16) as isize) << 16);
+            post_lparam(OUTSIDE_CLICK, LPARAM(packed));
+        }
+    }
+    // Always pass the click straight through — never swallow user clicks.
+    CallNextHookEx(None, n_code, w_param, l_param)
 }
 
 struct App {
@@ -115,6 +188,8 @@ struct App {
     caps_on: bool,
     caps_down: bool,
     pressed: HitZone,
+    compact_press: bool,
+    mouse_hook: HHOOK,
     focus: HitZone,
     hand: bool,
     last_wheel: u64,
@@ -134,6 +209,7 @@ struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.uninstall_outside_click_hook();
         self.disarm_native_timer();
     }
 }
@@ -271,9 +347,26 @@ pub fn run() -> Result<(), String> {
     let mut settings_can_write = true;
     if !headless {
         s.config.language = detect_system_language();
+        let first_launch = matches!(path.try_exists(), Ok(false));
         let loaded = load_settings_from_path(&path, &s.config);
         s.config = loaded.config;
         settings_can_write = loaded.can_write;
+        // Seed first-run / pre-feature configs to the installed version so users
+        // never see a false "New" badge on About before their first upgrade.
+        if settings_can_write && s.config.last_seen_changelog_version.trim().is_empty() {
+            s.config.last_seen_changelog_version = env!("CARGO_PKG_VERSION").to_string();
+            if save_config_to_path(&path, &s.config) && first_launch {
+                // Inno Setup owns the installer's explicit startup choice.
+                // Only seed standalone builds once, never on ordinary launches.
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(dir) = exe.parent() {
+                        if !dir.join("unins000.dat").exists() && !is_startup_enabled() {
+                            let _ = set_startup_enabled(true);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(warning) = loaded.warning {
             let message = if matches!(warning, SettingsLoadWarning::FutureVersion(_)) {
                 w!("Settings were created by a newer GogoIsland version and will not be overwritten.")
@@ -348,6 +441,8 @@ pub fn run() -> Result<(), String> {
         caps_on: unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 },
         caps_down: false,
         pressed: HitZone::Outside,
+        compact_press: false,
+        mouse_hook: HHOOK::default(),
         focus: HitZone::Outside,
         hand: false,
         last_wheel: 0,
@@ -411,11 +506,38 @@ pub fn run() -> Result<(), String> {
 }
 
 unsafe fn pump(hwnd: HWND) -> Result<(), String> {
-    let hook = SetWinEventHook(
+    let hook_fg = SetWinEventHook(
         EVENT_SYSTEM_FOREGROUND,
         EVENT_SYSTEM_FOREGROUND,
         None,
         Some(foreground),
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+    );
+    let hook_movesize = SetWinEventHook(
+        EVENT_SYSTEM_MOVESIZEEND,
+        EVENT_SYSTEM_MOVESIZEEND,
+        None,
+        Some(window_state_event),
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+    );
+    let hook_minimize = SetWinEventHook(
+        EVENT_SYSTEM_MINIMIZESTART,
+        EVENT_SYSTEM_MINIMIZEEND,
+        None,
+        Some(window_state_event),
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+    );
+    let hook_location = SetWinEventHook(
+        EVENT_OBJECT_LOCATIONCHANGE,
+        EVENT_OBJECT_LOCATIONCHANGE,
+        None,
+        Some(location_change_event),
         0,
         0,
         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
@@ -493,7 +615,10 @@ unsafe fn pump(hwnd: HWND) -> Result<(), String> {
             size,
         );
     }
-    let _ = UnhookWinEvent(hook);
+    let _ = UnhookWinEvent(hook_location);
+    let _ = UnhookWinEvent(hook_minimize);
+    let _ = UnhookWinEvent(hook_movesize);
+    let _ = UnhookWinEvent(hook_fg);
     let _ = UnregisterHotKey(Some(hwnd), 1);
     let _ = UnregisterHotKey(Some(hwnd), 2);
     result
@@ -520,6 +645,47 @@ pub(crate) fn message(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -> Option<LRESU
 }
 
 impl App {
+    fn sync_foreground_window_state(&mut self) {
+        let cfg = &self.sm.state().config;
+        WATCH_WINDOW_STATE.store(
+            cfg.auto_hide_fullscreen || cfg.auto_hide_maximized,
+            Ordering::Release,
+        );
+        let fg = query_foreground_window_state(self.hwnd, self.monitor.hmonitor());
+        // Order events so transitioning between fullscreen and maximized never
+        // briefly flashes the island visible when both toggles are enabled.
+        if fg.fullscreen {
+            self.dispatch(FullscreenChanged(true));
+            self.dispatch(MaximizedChanged(false));
+        } else {
+            self.dispatch(MaximizedChanged(fg.maximized_on_island_monitor));
+            self.dispatch(FullscreenChanged(false));
+        }
+    }
+    fn uninstall_outside_click_hook(&mut self) {
+        if !self.mouse_hook.0.is_null() {
+            unsafe {
+                let _ = UnhookWindowsHookEx(self.mouse_hook);
+            }
+            self.mouse_hook = HHOOK::default();
+        }
+    }
+    fn sync_outside_click_hook(&mut self) {
+        let s = self.sm.state();
+        let need_hook = self.services.is_some()
+            && s.config.open_mode == IslandOpenMode::Click
+            && !s.panel_pinned
+            && (s.panel_open || s.fullscreen_peeked);
+        if need_hook && self.mouse_hook.0.is_null() {
+            if let Ok(hook) =
+                unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(outside_mouse_hook), None, 0) }
+            {
+                self.mouse_hook = hook;
+            }
+        } else if !need_hook {
+            self.uninstall_outside_click_hook();
+        }
+    }
     fn geometry(&self) -> OverlayGeometry {
         let s = self.sm.state();
         compute_geometry_for_state_with_width(
@@ -669,7 +835,9 @@ impl App {
                 .set_device_panel_visible(is_widget_panel_visible(s, PanelTab::Device));
         }
         let expanded = s.visual_state == VisualState::Expanded;
-        let guard = (expanded || s.fullscreen_peeked) && !s.panel_pinned;
+        let guard = (expanded || s.fullscreen_peeked)
+            && !s.panel_pinned
+            && (s.config.open_mode == IslandOpenMode::Hover || (s.fullscreen_peeked && !expanded));
         let clock = expanded;
         let ctx = ScheduleContext {
             next_clock_ms: None,
@@ -719,7 +887,9 @@ impl App {
                 );
             }
             let _ = UnregisterHotKey(Some(self.hwnd), 2);
-            if cfg.auto_hide_fullscreen && cfg.fullscreen_style == FullscreenStyle::TotalHide {
+            if (cfg.auto_hide_fullscreen || cfg.auto_hide_maximized)
+                && cfg.fullscreen_style == FullscreenStyle::TotalHide
+            {
                 let _ = RegisterHotKey(Some(self.hwnd), 2, MOD_ALT | MOD_NOREPEAT, b'G' as u32);
             }
         }
@@ -876,6 +1046,7 @@ impl App {
             }
             if fx.open_settings {
                 win.show();
+                self.overlay.repair_z_order();
             }
         }
         if fx.tab_changed || !s.panel_open {
@@ -924,6 +1095,11 @@ impl App {
             }
             self.ui_content_dirty = true;
             self.draw();
+            if self.sm.state().visual_state == VisualState::SmartPeek
+                && prev != VisualState::SmartPeek
+            {
+                self.overlay.repair_z_order();
+            }
         }
         if fx.open_settings
             || (prev != VisualState::Expanded
@@ -961,12 +1137,66 @@ impl App {
                 stop_pomodoro_chime();
             }
         }
+        let keep_peek_expand_timer = self.sm.state().fullscreen_peeked
+            && !self.sm.state().panel_open
+            && self.sm.state().hover_inside;
         if matches!(event, SessionLockChanged(true) | ScreenOffChanged(true))
+            || matches!(
+                event,
+                SetOpenMode(_)
+                    | SetAutoHideFullscreen(_)
+                    | SetAutoHideMaximized(_)
+                    | ResetDefaults { .. }
+            )
+            || self.sm.state().config.open_mode == IslandOpenMode::Click
             || self.sm.state().panel_open
-            || self.sm.state().hover_inside
+            || (self.sm.state().hover_inside && !keep_peek_expand_timer)
         {
             self.arm_shell(ShellTaskId::HoverOpen, None);
         }
+        let cfg = &self.sm.state().config;
+        WATCH_WINDOW_STATE.store(
+            cfg.auto_hide_fullscreen || cfg.auto_hide_maximized,
+            Ordering::Release,
+        );
+        if fx.monitor_changed
+            || matches!(
+                event,
+                SetAutoHideFullscreen(_) | SetAutoHideMaximized(_) | ResetDefaults { .. }
+            )
+        {
+            let before_sync = self.sm.state().visual_state;
+            let fg = query_foreground_window_state(self.hwnd, self.monitor.hmonitor());
+            if fg.fullscreen {
+                let _ = self.sm.handle_event(&FullscreenChanged(true), t);
+                let _ = self.sm.handle_event(&MaximizedChanged(false), t);
+            } else {
+                let _ = self
+                    .sm
+                    .handle_event(&MaximizedChanged(fg.maximized_on_island_monitor), t);
+                let _ = self.sm.handle_event(&FullscreenChanged(false), t);
+            }
+            if self.sm.state().visual_state != before_sync {
+                let g = self.geometry();
+                self.motion.set_motion(self.adaptive);
+                self.motion.retarget(
+                    &g.metrics,
+                    g.shape,
+                    g.visible,
+                    g.state == VisualState::Expanded && before_sync != g.state,
+                    g.state != VisualState::Expanded && before_sync != g.state,
+                    self.sm.state().config.slow_motion,
+                    fx.immediate || self.sm.state().effective_reduced_motion(),
+                    t,
+                );
+                self.ui_content_dirty = true;
+                self.draw();
+                if self.sm.state().visual_state == VisualState::SmartPeek {
+                    self.overlay.repair_z_order();
+                }
+            }
+        }
+        self.sync_outside_click_hook();
         self.schedule();
     }
 }

@@ -14,15 +14,27 @@ pub enum OverlayShape {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PanelScale {
-    Small,
+    Tiny,
+    ExtraSmall,
     #[default]
+    Small,
     Standard,
     Large,
 }
 
 impl PanelScale {
+    pub const ALL: [Self; 5] = [
+        Self::Tiny,
+        Self::ExtraSmall,
+        Self::Small,
+        Self::Standard,
+        Self::Large,
+    ];
+
     pub fn factor(self) -> f32 {
         match self {
+            Self::Tiny => 0.70,
+            Self::ExtraSmall => 0.80,
             PanelScale::Small => 0.90,
             PanelScale::Large => 1.20,
             PanelScale::Standard => 1.00,
@@ -358,6 +370,116 @@ pub enum SurfaceSkin {
     FrostLight,
 }
 
+/// Shared visual material parameters for the real compositor island, offscreen
+/// captures, and the Settings preview/swatches (aligned with the Laguna mockup).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialSpec {
+    pub tint_rgb: (u8, u8, u8),
+    /// Alpha applied when composited over an active blurred backdrop.
+    pub alpha: u8,
+    /// Higher-opacity fallback alpha when transparency or backdrop blur is unavailable.
+    pub fallback_alpha: u8,
+    /// Gaussian blur sigma in logical DIPs (`0.0` for opaque skins).
+    pub blur_sigma: f32,
+    /// Notch specular rim color and thickness (DIPs).
+    pub rim_rgba: (u8, u8, u8, u8),
+    pub rim_thickness: f32,
+    /// Capsule key-line rim color and thickness (DIPs) when no album accent overrides it.
+    pub capsule_rim_rgba: (u8, u8, u8, u8),
+    pub capsule_rim_thickness: f32,
+    /// Primary text and glyph RGB on this surface.
+    pub fg_primary: (u8, u8, u8),
+    /// Settings material picker swatch gradient start (top-left, 140deg).
+    pub swatch_start: (u8, u8, u8),
+    /// Settings material picker swatch gradient end (bottom-right, 140deg).
+    pub swatch_end: (u8, u8, u8),
+}
+
+impl SurfaceSkin {
+    pub const fn normalize_supported(self) -> Self {
+        match self {
+            Self::AppleOled | Self::FrostedGlass => Self::AppleOled,
+            Self::WarmPaper | Self::FrostLight => Self::WarmPaper,
+        }
+    }
+
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::FrostedGlass,
+            2 => Self::WarmPaper,
+            3 => Self::FrostLight,
+            _ => Self::AppleOled,
+        }
+    }
+
+    pub const fn is_light(self) -> bool {
+        matches!(self, Self::WarmPaper | Self::FrostLight)
+    }
+
+    pub const fn is_frosted(self) -> bool {
+        matches!(self, Self::FrostedGlass | Self::FrostLight)
+    }
+
+    pub const fn material(self) -> MaterialSpec {
+        match self {
+            Self::AppleOled => MaterialSpec {
+                tint_rgb: (0, 0, 0),
+                alpha: 255,
+                fallback_alpha: 255,
+                blur_sigma: 0.0,
+                rim_rgba: (255, 255, 255, 38),
+                rim_thickness: 1.0,
+                capsule_rim_rgba: (255, 255, 255, 38),
+                capsule_rim_thickness: 1.0,
+                fg_primary: (255, 255, 255),
+                swatch_start: (0x03, 0x03, 0x04),
+                swatch_end: (0x03, 0x03, 0x04),
+            },
+            // Laguna mockup: #282536a3 (WCAG AA >= 4.5 over black & white), swatch linear-gradient(140deg,#716a80,#363446)
+            Self::FrostedGlass => MaterialSpec {
+                tint_rgb: (0x28, 0x25, 0x36),
+                alpha: 0xA3,
+                fallback_alpha: 232,
+                blur_sigma: 22.0,
+                rim_rgba: (255, 255, 255, 48),
+                rim_thickness: 0.9,
+                capsule_rim_rgba: (255, 255, 255, 42),
+                capsule_rim_thickness: 0.85,
+                fg_primary: (255, 255, 255),
+                swatch_start: (0x71, 0x6A, 0x80),
+                swatch_end: (0x36, 0x34, 0x46),
+            },
+            // Laguna mockup: #ffffff99 (WCAG AA >= 4.5 over black & white), text #201e29, swatch linear-gradient(140deg,#fafaff,#bbc4d7)
+            Self::FrostLight => MaterialSpec {
+                tint_rgb: (0xFF, 0xFF, 0xFF),
+                alpha: 0x99,
+                fallback_alpha: 242,
+                blur_sigma: 20.0,
+                rim_rgba: (0x20, 0x1E, 0x29, 30),
+                rim_thickness: 0.75,
+                capsule_rim_rgba: (0x20, 0x1E, 0x29, 30),
+                capsule_rim_thickness: 0.75,
+                fg_primary: (0x20, 0x1E, 0x29),
+                swatch_start: (0xFA, 0xFA, 0xFF),
+                swatch_end: (0xBB, 0xC4, 0xD7),
+            },
+            Self::WarmPaper => MaterialSpec {
+                tint_rgb: (245, 243, 238),
+                alpha: 255,
+                fallback_alpha: 255,
+                blur_sigma: 0.0,
+                rim_rgba: (0, 0, 0, 0),
+                rim_thickness: 0.0,
+                capsule_rim_rgba: (0, 0, 0, 0),
+                capsule_rim_thickness: 0.0,
+                fg_primary: (25, 25, 31),
+                swatch_start: (245, 243, 238),
+                swatch_end: (245, 243, 238),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FullscreenStyle {
@@ -366,6 +488,15 @@ pub enum FullscreenStyle {
     TotalHide,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IslandOpenMode {
+    #[default]
+    Hover,
+    Click,
+}
+
+pub const DEFAULT_HOVER_OPEN_DELAY_MS: u32 = 60;
 pub const HOVER_DELAY_PRESETS_MS: [u32; 4] = [60, 100, 200, 290];
 
 pub const WIDGET_ORDERS: [[PanelTab; 3]; 6] = {
@@ -401,7 +532,9 @@ pub struct AppConfig {
     pub lyrics_enabled: bool,
     pub lyrics_online_enabled: bool,
     pub auto_hide_fullscreen: bool,
+    pub auto_hide_maximized: bool,
     pub fullscreen_style: FullscreenStyle,
+    pub open_mode: IslandOpenMode,
     pub hover_open_delay_ms: u32,
     pub auto_check_updates: bool,
     pub last_update_check_sec: u64,
@@ -409,6 +542,7 @@ pub struct AppConfig {
     pub daily_focus_date: String,
     pub daily_focus_sessions: u32,
     pub daily_focus_minutes: u32,
+    pub last_seen_changelog_version: String,
 }
 
 impl Default for AppConfig {
@@ -417,7 +551,7 @@ impl Default for AppConfig {
             surface_skin: SurfaceSkin::default(),
             widget_order: DEFAULT_WIDGET_ORDER,
             shape: OverlayShape::Notch,
-            scale: PanelScale::Standard,
+            scale: PanelScale::default(),
             hide_when_idle: false,
             language: Language::Id,
             reduced_motion: false,
@@ -432,14 +566,17 @@ impl Default for AppConfig {
             lyrics_enabled: false,
             lyrics_online_enabled: true,
             auto_hide_fullscreen: true,
+            auto_hide_maximized: false,
             fullscreen_style: FullscreenStyle::SmartPeek,
-            hover_open_delay_ms: 290,
+            open_mode: IslandOpenMode::Hover,
+            hover_open_delay_ms: DEFAULT_HOVER_OPEN_DELAY_MS,
             auto_check_updates: true,
             last_update_check_sec: 0,
             quiet_focus_mode: false,
             daily_focus_date: String::new(),
             daily_focus_sessions: 0,
             daily_focus_minutes: 0,
+            last_seen_changelog_version: String::new(),
         }
     }
 }
@@ -638,6 +775,7 @@ pub struct AppState {
     pub high_contrast: bool,
     pub tray_paused: bool,
     pub fullscreen_suppressed: bool,
+    pub maximized_suppressed: bool,
     pub fullscreen_peeked: bool,
     pub session_locked: bool,
     pub screen_off: bool,
@@ -690,6 +828,7 @@ impl Default for AppState {
             high_contrast: false,
             tray_paused: false,
             fullscreen_suppressed: false,
+            maximized_suppressed: false,
             fullscreen_peeked: false,
             session_locked: false,
             screen_off: false,
@@ -757,10 +896,13 @@ pub enum AppEvent {
     SetSystemReducedMotion(bool),
     SetSlowMotion(bool),
     SetAutoHideFullscreen(bool),
+    SetAutoHideMaximized(bool),
     SetFullscreenStyle(FullscreenStyle),
+    SetOpenMode(IslandOpenMode),
     SetHoverOpenDelayMs(u32),
     ToggleFullscreenPeek,
     FullscreenChanged(bool),
+    MaximizedChanged(bool),
     SessionLockChanged(bool),
     ScreenOffChanged(bool),
     ClockUpdated {
@@ -772,6 +914,7 @@ pub enum AppEvent {
     SetQuietFocusMode(bool),
     PointerHoverChanged(bool),
     PointerZoneChanged(crate::core::layout::HitZone),
+    CompactClicked,
     SummonFromKeyboard,
     EscapePressed,
     ClickedOutside,
@@ -791,6 +934,7 @@ pub enum AppEvent {
     SetLyricsOnlineEnabled(bool),
     SetAutoCheckUpdates(bool),
     RecordUpdateCheck(u64),
+    MarkChangelogSeen(String),
     ToggleMusicVolumeClicked,
     LyricsUpdated(LyricsState),
     LyricTick,

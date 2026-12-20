@@ -1374,6 +1374,15 @@ fn lyrics_toggle_online_flags_and_updates() {
 #[test]
 fn config_setters_and_reset_defaults_keep_language() {
     let mut sm = StateMachine::default();
+    assert_eq!(
+        sm.state().config.hover_open_delay_ms,
+        DEFAULT_HOVER_OPEN_DELAY_MS
+    );
+    sm.handle_event(&AppEvent::SetHoverOpenDelayMs(290), 5);
+    assert_eq!(
+        sm.state().config.hover_open_delay_ms,
+        DEFAULT_HOVER_OPEN_DELAY_MS
+    );
     let _ = sm.handle_event(&AppEvent::SetShape(OverlayShape::Capsule), 10);
     let _ = sm.handle_event(&AppEvent::SetScale(PanelScale::Large), 20);
     let _ = sm.handle_event(&AppEvent::SetHideWhenIdle(true), 30);
@@ -1395,7 +1404,8 @@ fn config_setters_and_reset_defaults_keep_language() {
     );
     assert!(fx.save_config && fx.sync_tray && fx.immediate);
     assert_eq!(sm.state().config.shape, OverlayShape::Notch);
-    assert_eq!(sm.state().config.scale, PanelScale::Standard);
+    assert_eq!(sm.state().config.scale, PanelScale::Small);
+    assert_eq!(sm.state().config.hover_open_delay_ms, 60);
     assert_eq!(sm.state().config.language, Language::En);
     assert!(!sm.state().config.hide_when_idle);
     assert!(!sm.state().config.lyrics_enabled);
@@ -1403,6 +1413,30 @@ fn config_setters_and_reset_defaults_keep_language() {
     assert!(!sm.state().config.reduced_motion);
     assert!(!sm.state().config.slow_motion);
     assert_eq!(sm.state().config.shape, AppConfig::default().shape);
+}
+
+#[test]
+fn surface_skin_and_hover_delay_normalize_to_supported_values() {
+    let mut sm = StateMachine::default();
+    assert_eq!(sm.state().config.surface_skin, SurfaceSkin::AppleOled);
+    assert_eq!(sm.state().config.hover_open_delay_ms, 60);
+
+    sm.handle_event(&AppEvent::SetSurfaceSkin(SurfaceSkin::FrostedGlass), 10);
+    assert_eq!(sm.state().config.surface_skin, SurfaceSkin::AppleOled);
+
+    sm.handle_event(&AppEvent::SetSurfaceSkin(SurfaceSkin::FrostLight), 20);
+    assert_eq!(sm.state().config.surface_skin, SurfaceSkin::WarmPaper);
+
+    sm.handle_event(&AppEvent::SetSurfaceSkin(SurfaceSkin::AppleOled), 30);
+    assert_eq!(sm.state().config.surface_skin, SurfaceSkin::AppleOled);
+
+    sm.handle_event(&AppEvent::SetSurfaceSkin(SurfaceSkin::WarmPaper), 40);
+    assert_eq!(sm.state().config.surface_skin, SurfaceSkin::WarmPaper);
+
+    for legacy_delay in [100, 200, 290, 500] {
+        sm.handle_event(&AppEvent::SetHoverOpenDelayMs(legacy_delay), 50);
+        assert_eq!(sm.state().config.hover_open_delay_ms, 60);
+    }
 }
 
 #[test]
@@ -1742,7 +1776,7 @@ fn geometry_scales_across_dpi_ui_scales_and_negative_multimonitor_coords() {
     ];
     for wa in monitors {
         for dpi_scale in [1.0f32, 1.25, 1.5, 2.0] {
-            for scale in [PanelScale::Small, PanelScale::Standard, PanelScale::Large] {
+            for scale in PanelScale::ALL {
                 for shape in [OverlayShape::Notch, OverlayShape::Capsule] {
                     let g = compute_geometry_ext(
                         shape,
@@ -2024,7 +2058,7 @@ fn production_hit_test_and_zone_activation_across_scales() {
         media: Some(AppState::default().playlist[0].clone()),
         ..AppState::default()
     };
-    for scale in [PanelScale::Small, PanelScale::Standard, PanelScale::Large] {
+    for scale in PanelScale::ALL {
         let mut st = s.clone();
         st.config.scale = scale;
         for dpi in [1.0f32, 1.25, 1.5, 2.0] {
@@ -2946,6 +2980,203 @@ fn fullscreen_auto_hide_disabled_keeps_island_visible() {
 }
 
 #[test]
+fn click_mode_hover_never_expands_and_click_dismiss_never_steals_focus() {
+    let mut sm = StateMachine::default();
+    assert_eq!(sm.state().config.open_mode, IslandOpenMode::Hover);
+    assert!(!sm.state().config.auto_hide_maximized);
+
+    let fx = sm.handle_event(&AppEvent::SetOpenMode(IslandOpenMode::Click), 10);
+    assert!(fx.save_config);
+
+    // Hovering gives light hover feedback but never expands.
+    let fx = sm.handle_event(&AppEvent::PointerHoverChanged(true), 20);
+    assert!(fx.hover_changed);
+    assert!(sm.state().hover_inside);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    // Clicking compact expands without requesting foreground focus.
+    let fx = sm.handle_event(&AppEvent::CompactClicked, 30);
+    assert!(fx.visual_changed);
+    assert!(!fx.take_focus);
+    assert!(sm.state().panel_open);
+    assert!(!sm.state().panel_pinned);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+
+    // Leaving pointer does not arm hover-leave close in Click mode.
+    sm.handle_event(&AppEvent::PointerHoverChanged(false), 40);
+    assert_eq!(sm.hover_leave_deadline_ms(), None);
+    sm.tick(5_000);
+    assert!(sm.state().panel_open);
+
+    // Outside click dismisses cleanly without stealing/restoring focus.
+    let fx = sm.handle_event(&AppEvent::ClickedOutside, 5_010);
+    assert!(fx.visual_changed);
+    assert!(!fx.restore_previous_focus);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    // Escape also dismisses cleanly without stealing/restoring focus.
+    sm.handle_event(&AppEvent::CompactClicked, 5_020);
+    assert!(sm.state().panel_open);
+    let fx = sm.handle_event(&AppEvent::EscapePressed, 5_030);
+    assert!(fx.visual_changed);
+    assert!(!fx.restore_previous_focus);
+    assert!(!sm.state().panel_open);
+
+    // Global hotkey remains intact and uses normal focus semantics.
+    let fx = sm.handle_event(&AppEvent::SummonFromKeyboard, 5_040);
+    assert!(fx.take_focus);
+    assert!(sm.state().panel_open && sm.state().panel_pinned);
+    let fx = sm.handle_event(&AppEvent::EscapePressed, 5_050);
+    assert!(fx.restore_previous_focus);
+    assert!(!sm.state().panel_open);
+}
+
+#[test]
+fn click_mode_smart_peek_reveals_compact_without_hover_expansion() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SetOpenMode(IslandOpenMode::Click), 10);
+    sm.handle_event(&AppEvent::SetAutoHideMaximized(true), 20);
+    sm.handle_event(&AppEvent::MaximizedChanged(true), 30);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+
+    // Hovering SmartPeek reveals compact only, never Expanded.
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 40);
+    assert!(sm.state().fullscreen_peeked);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    // Leaving pointer retracts peek after PEEK_RETRACT_MS.
+    sm.handle_event(&AppEvent::PointerHoverChanged(false), 50);
+    let retract_at = sm.next_deadline_ms().expect("peek retract deadline");
+    sm.tick(retract_at);
+    assert!(!sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+
+    // Clicking SmartPeek reveals compact first; second click expands without stealing focus.
+    sm.handle_event(&AppEvent::CompactClicked, retract_at + 10);
+    assert!(sm.state().fullscreen_peeked);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    let fx = sm.handle_event(&AppEvent::CompactClicked, retract_at + 20);
+    assert!(sm.state().panel_open);
+    assert!(!fx.take_focus);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+
+    // Escape closes expanded panel, second Escape retracts peek.
+    sm.handle_event(&AppEvent::EscapePressed, retract_at + 30);
+    assert!(!sm.state().panel_open);
+    assert!(sm.state().fullscreen_peeked);
+    sm.handle_event(&AppEvent::EscapePressed, retract_at + 40);
+    assert!(!sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+}
+
+#[test]
+fn maximized_visibility_is_independent_and_preserves_important_huds() {
+    let mut sm = StateMachine::default();
+
+    // Default OFF: maximizing does not hide.
+    sm.handle_event(&AppEvent::MaximizedChanged(true), 10);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    // Enabling while maximized hides immediately using shared SmartPeek style.
+    let fx = sm.handle_event(&AppEvent::SetAutoHideMaximized(true), 20);
+    assert!(fx.save_config && fx.hotkey_changed && fx.visual_changed);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+
+    // Unmaximizing restores immediately.
+    sm.handle_event(&AppEvent::MaximizedChanged(false), 30);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    // Fullscreen priority: disabling fullscreen hide leaves fullscreen visible
+    // even while maximized hide is enabled.
+    sm.handle_event(&AppEvent::SetAutoHideFullscreen(false), 40);
+    sm.handle_event(&AppEvent::MaximizedChanged(true), 50);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+    sm.handle_event(&AppEvent::FullscreenChanged(true), 60);
+    sm.handle_event(&AppEvent::MaximizedChanged(false), 70);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    // Shared TotalHide style applies when only maximized hide is enabled.
+    sm.handle_event(
+        &AppEvent::SetFullscreenStyle(FullscreenStyle::TotalHide),
+        80,
+    );
+    sm.handle_event(&AppEvent::FullscreenChanged(false), 90);
+    sm.handle_event(&AppEvent::MaximizedChanged(true), 100);
+    assert_eq!(sm.state().visual_state, VisualState::Hidden);
+    sm.handle_event(&AppEvent::ToggleFullscreenPeek, 110);
+    assert!(sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+    sm.handle_event(&AppEvent::ToggleFullscreenPeek, 120);
+    assert_eq!(sm.state().visual_state, VisualState::Hidden);
+
+    // Important HUDs (LowBattery & PomodoroDone) stay accessible over hidden maximized window.
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: DeviceStatus {
+                has_battery: true,
+                battery_pct: 10,
+                charging: false,
+                ..Default::default()
+            },
+            suppress_hud: false,
+        },
+        130,
+    );
+    assert_eq!(sm.state().visual_state, VisualState::Hud);
+    assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::LowBattery);
+
+    sm.handle_event(&AppEvent::EscapePressed, 140);
+    assert_eq!(sm.state().visual_state, VisualState::Hidden);
+
+    sm.handle_event(&AppEvent::TimerSetMinutes(1), 150);
+    sm.handle_event(&AppEvent::TimerToggle, 160);
+    sm.tick(60_160);
+    assert_eq!(sm.state().visual_state, VisualState::Hud);
+    assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::PomodoroDone);
+
+    // Dismiss PomodoroDone, then ResetDefaults restores Hover + auto_hide_maximized = false.
+    sm.handle_event(&AppEvent::EscapePressed, 60_180);
+    sm.handle_event(&AppEvent::SetOpenMode(IslandOpenMode::Click), 60_200);
+    sm.handle_event(
+        &AppEvent::ResetDefaults {
+            language: Language::En,
+        },
+        60_210,
+    );
+    assert_eq!(sm.state().config.language, Language::En);
+    assert_eq!(sm.state().config.open_mode, IslandOpenMode::Hover);
+    assert!(!sm.state().config.auto_hide_maximized);
+    // Low battery (10%, discharging) keeps compact battery signal visible once unhidden.
+    assert_eq!(sm.state().visual_state, VisualState::CompactMusic);
+}
+
+#[test]
+fn mark_changelog_seen_persists_and_survives_reset_defaults() {
+    let mut sm = StateMachine::default();
+    let fx = sm.handle_event(&AppEvent::MarkChangelogSeen("v0.3.6".into()), 10);
+    assert!(fx.save_config);
+    assert_eq!(sm.state().config.last_seen_changelog_version, "0.3.6");
+
+    // Duplicate mark is a no-op.
+    let fx = sm.handle_event(&AppEvent::MarkChangelogSeen("0.3.6".into()), 20);
+    assert!(!fx.save_config);
+
+    // ResetDefaults must preserve last_seen_changelog_version so no false badge appears.
+    sm.handle_event(
+        &AppEvent::ResetDefaults {
+            language: Language::Id,
+        },
+        30,
+    );
+    assert_eq!(sm.state().config.last_seen_changelog_version, "0.3.6");
+}
+
+#[test]
 fn paired_focus_presets_sync_break_and_allow_manual_override() {
     assert_eq!(FOCUS_PRESETS, [25, 50, 90]);
     assert_eq!(BREAK_PRESETS, [5, 10, 20]);
@@ -3172,4 +3403,71 @@ fn wellness_cues_localize_and_rotate_deterministically() {
         "Berdiri & peregangan sebentar"
     );
     assert_eq!(wellness_cue(Language::Id, 3), wellness_cue(Language::Id, 0));
+}
+
+#[test]
+fn entering_hiding_resets_stale_hover_so_smart_peek_always_responds() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SetAutoHideMaximized(true), 10);
+
+    // Simulate cursor hovering inside the island when a window is maximized.
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 20);
+    sm.handle_event(&AppEvent::PointerZoneChanged(HitZone::PlayPause), 25);
+    assert!(sm.state().hover_inside);
+    assert_eq!(sm.state().hovered_zone, HitZone::PlayPause);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+
+    // Entering hiding must clear stale hover_inside and hovered_zone.
+    let fx = sm.handle_event(&AppEvent::MaximizedChanged(true), 30);
+    assert!(fx.visual_changed);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+    assert!(!sm.state().hover_inside);
+    assert_eq!(sm.state().hovered_zone, HitZone::Outside);
+    assert!(!sm.state().fullscreen_peeked);
+
+    // Hovering Smart Peek trigger now peeks cleanly instead of being blocked.
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 40);
+    assert!(sm.state().hover_inside);
+    assert!(sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    // Same guarantee for fullscreen suppression.
+    sm.handle_event(&AppEvent::PointerZoneChanged(HitZone::PlayPause), 55);
+    sm.handle_event(&AppEvent::MaximizedChanged(false), 60);
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 70);
+    sm.handle_event(&AppEvent::FullscreenChanged(true), 80);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+    assert!(!sm.state().hover_inside);
+    assert_eq!(sm.state().hovered_zone, HitZone::Outside);
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 90);
+    assert!(sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+}
+
+#[test]
+fn smart_peek_hover_works_in_both_hover_and_click_modes() {
+    for mode in [IslandOpenMode::Hover, IslandOpenMode::Click] {
+        let mut sm = StateMachine::default();
+        sm.handle_event(&AppEvent::SetOpenMode(mode), 10);
+        sm.handle_event(&AppEvent::SetAutoHideMaximized(true), 20);
+        sm.handle_event(&AppEvent::MaximizedChanged(true), 30);
+        assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+
+        // First hover on Smart Peek always peeks to Compact/Idle.
+        sm.handle_event(&AppEvent::PointerHoverChanged(true), 40);
+        assert!(sm.state().fullscreen_peeked);
+        assert!(!sm.state().panel_open);
+        assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+        // Second hover event while staying inside glides to Expanded in Hover mode,
+        // and stays Compact in Click mode.
+        sm.handle_event(&AppEvent::PointerHoverChanged(true), 240);
+        if mode == IslandOpenMode::Hover {
+            assert!(sm.state().panel_open);
+            assert_eq!(sm.state().visual_state, VisualState::Expanded);
+        } else {
+            assert!(!sm.state().panel_open);
+            assert_eq!(sm.state().visual_state, VisualState::Idle);
+        }
+    }
 }

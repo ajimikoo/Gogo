@@ -511,6 +511,10 @@ mod detail_metrics {
             (HudKind::PomodoroDone, 94., 284.),
         ] {
             let state = AppState {
+                config: crate::core::model::AppConfig {
+                    scale: crate::core::model::PanelScale::Standard,
+                    ..Default::default()
+                },
                 visual_state: VisualState::Hud,
                 hud: Some(HudState {
                     kind,
@@ -537,6 +541,10 @@ mod detail_metrics {
     #[test]
     fn narrow_pomodoro_mode_targets_follow_the_localized_labels() {
         let state = AppState {
+            config: crate::core::model::AppConfig {
+                scale: crate::core::model::PanelScale::Standard,
+                ..Default::default()
+            },
             visual_state: VisualState::Expanded,
             active_tab: PanelTab::Time,
             ..Default::default()

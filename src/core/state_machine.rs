@@ -8,10 +8,12 @@ use super::lyrics::{
 };
 use super::model::{
     count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceStatus,
-    FullscreenStyle, HudKind, HudState, LyricsState, LyricsStatus, PanelMode, PanelTab, RemoteCmd,
-    VisualState,
+    FullscreenStyle, HudKind, HudState, IslandOpenMode, LyricsState, LyricsStatus, PanelMode,
+    PanelTab, RemoteCmd, VisualState,
 };
-use super::model::{PomodoroMode, DEFAULT_WIDGET_ORDER, WIDGET_ORDERS};
+use super::model::{
+    PomodoroMode, DEFAULT_HOVER_OPEN_DELAY_MS, DEFAULT_WIDGET_ORDER, WIDGET_ORDERS,
+};
 
 pub const HOVER_CLOSE_MS: u64 = 300;
 pub const PEEK_RETRACT_MS: u64 = 520;
@@ -97,6 +99,14 @@ impl StateMachine {
         self.state.fullscreen_suppressed && self.state.config.auto_hide_fullscreen
     }
 
+    fn is_maximized_hiding(&self) -> bool {
+        self.state.maximized_suppressed && self.state.config.auto_hide_maximized
+    }
+
+    fn is_window_hiding(&self) -> bool {
+        self.is_fullscreen_hiding() || self.is_maximized_hiding()
+    }
+
     fn is_quiet_focus_active(&self) -> bool {
         self.state.config.quiet_focus_mode
             && self.state.timer.running
@@ -130,7 +140,7 @@ impl StateMachine {
         }) {
             return VisualState::Hud;
         }
-        if self.is_fullscreen_hiding() {
+        if self.is_window_hiding() {
             if self.state.panel_open {
                 return VisualState::Expanded;
             }
@@ -143,7 +153,9 @@ impl StateMachine {
                 return VisualState::Hud;
             }
             if self.state.fullscreen_peeked {
-                if (self.state.config.lyrics_enabled && self.state.media.is_some())
+                if self.state.timer.running
+                    || self.state.power_visible()
+                    || (self.state.config.lyrics_enabled && self.state.media.is_some())
                     || self.state.media.as_ref().is_some_and(|m| m.playing)
                 {
                     return VisualState::CompactMusic;
@@ -383,8 +395,16 @@ impl StateMachine {
             self.state.panel_open = false;
             self.state.panel_pinned = false;
             self.state.hover_inside = false;
+            self.state.hovered_zone = crate::core::layout::HitZone::Outside;
             self.state.fullscreen_peeked = false;
-            self.state.hud = None;
+            if !self.state.hud.as_ref().is_some_and(|h| {
+                matches!(
+                    h.kind,
+                    HudKind::IncomingCall | HudKind::LowBattery | HudKind::PomodoroDone
+                )
+            }) {
+                self.state.hud = None;
+            }
             self.hover_leave_deadline_ms = None;
             self.peek_retract_deadline_ms = None;
         } else {
@@ -420,7 +440,9 @@ impl StateMachine {
             && self.state.timer.running
             && matches!(
                 ev,
-                AppEvent::PointerHoverChanged(true) | AppEvent::SummonFromKeyboard
+                AppEvent::PointerHoverChanged(true)
+                    | AppEvent::SummonFromKeyboard
+                    | AppEvent::CompactClicked
             )
         {
             self.apply_mode_selection(PanelMode::Focus, &mut fx, now_ms, false);
@@ -558,7 +580,10 @@ impl StateMachine {
                 }
             }
             AppEvent::ResetDefaults { language } => {
+                let was_hiding = self.is_window_hiding();
+                let seen_changelog = self.state.config.last_seen_changelog_version.clone();
                 self.state.config = AppConfig::default();
+                self.state.config.last_seen_changelog_version = seen_changelog;
                 self.state.grid_modes = vec![PanelMode::Music, PanelMode::Focus];
                 self.state.grid_focus_idx =
                     grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
@@ -567,6 +592,9 @@ impl StateMachine {
                 self.state.music_volume_open = false;
                 self.state.lyrics = LyricsState::default();
                 self.state.active_lyric_idx = -1;
+                self.hover_leave_deadline_ms = None;
+                let now_hiding = self.is_window_hiding();
+                self.apply_suppression_change(now_hiding, was_hiding, now_ms);
                 fx.visual_changed = true;
                 fx.theme_changed = true;
                 fx.monitor_changed = true;
@@ -622,18 +650,21 @@ impl StateMachine {
             }
             AppEvent::SetAutoHideFullscreen(flag) => {
                 if self.state.config.auto_hide_fullscreen != *flag {
+                    let was_hiding = self.is_window_hiding();
                     self.state.config.auto_hide_fullscreen = *flag;
-                    if !*flag {
-                        self.state.fullscreen_peeked = false;
-                        self.peek_retract_deadline_ms = None;
-                    } else if self.state.fullscreen_suppressed {
-                        self.state.panel_open = false;
-                        self.state.panel_pinned = false;
-                        self.state.hover_inside = false;
-                        self.state.fullscreen_peeked = false;
-                        self.hover_leave_deadline_ms = None;
-                        self.peek_retract_deadline_ms = None;
-                    }
+                    let now_hiding = self.is_window_hiding();
+                    self.apply_suppression_change(now_hiding, was_hiding, now_ms);
+                    fx.visual_changed = true;
+                    fx.hotkey_changed = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetAutoHideMaximized(flag) => {
+                if self.state.config.auto_hide_maximized != *flag {
+                    let was_hiding = self.is_window_hiding();
+                    self.state.config.auto_hide_maximized = *flag;
+                    let now_hiding = self.is_window_hiding();
+                    self.apply_suppression_change(now_hiding, was_hiding, now_ms);
                     fx.visual_changed = true;
                     fx.hotkey_changed = true;
                     fx.save_config = true;
@@ -642,7 +673,7 @@ impl StateMachine {
             AppEvent::SetFullscreenStyle(style) => {
                 if self.state.config.fullscreen_style != *style {
                     self.state.config.fullscreen_style = *style;
-                    if *style == FullscreenStyle::TotalHide && self.is_fullscreen_hiding() {
+                    if *style == FullscreenStyle::TotalHide && self.is_window_hiding() {
                         self.state.fullscreen_peeked = false;
                         self.peek_retract_deadline_ms = None;
                     }
@@ -651,13 +682,18 @@ impl StateMachine {
                     fx.save_config = true;
                 }
             }
-            AppEvent::SetHoverOpenDelayMs(ms) => {
-                let normalized = match *ms {
-                    0..=80 => 60,
-                    81..=150 => 100,
-                    290 => 290,
-                    _ => 200,
-                };
+            AppEvent::SetOpenMode(mode) => {
+                if self.state.config.open_mode != *mode {
+                    self.state.config.open_mode = *mode;
+                    if *mode == IslandOpenMode::Click {
+                        self.hover_leave_deadline_ms = None;
+                    }
+                    fx.hover_changed = true;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::SetHoverOpenDelayMs(_) => {
+                let normalized = DEFAULT_HOVER_OPEN_DELAY_MS;
                 if self.state.config.hover_open_delay_ms != normalized {
                     self.state.config.hover_open_delay_ms = normalized;
                     fx.save_config = true;
@@ -667,7 +703,7 @@ impl StateMachine {
                 if self.state.tray_paused || self.state.session_locked || self.state.screen_off {
                     return;
                 }
-                if self.is_fullscreen_hiding() {
+                if self.is_window_hiding() {
                     self.hover_leave_deadline_ms = None;
                     self.peek_retract_deadline_ms = None;
                     if self.state.fullscreen_peeked || self.state.panel_open {
@@ -685,11 +721,16 @@ impl StateMachine {
                 }
             }
             AppEvent::FullscreenChanged(flag) => {
-                let prev = self.state.fullscreen_suppressed;
+                let was_hiding = self.is_window_hiding();
                 self.state.fullscreen_suppressed = *flag;
-                if self.state.config.auto_hide_fullscreen {
-                    self.apply_suppression_change(*flag, prev, now_ms);
-                }
+                let now_hiding = self.is_window_hiding();
+                self.apply_suppression_change(now_hiding, was_hiding, now_ms);
+            }
+            AppEvent::MaximizedChanged(flag) => {
+                let was_hiding = self.is_window_hiding();
+                self.state.maximized_suppressed = *flag;
+                let now_hiding = self.is_window_hiding();
+                self.apply_suppression_change(now_hiding, was_hiding, now_ms);
             }
             AppEvent::SessionLockChanged(flag) => {
                 let prev = self.state.session_locked;
@@ -746,14 +787,42 @@ impl StateMachine {
                         || self.state.low_pending
                         || self.state.incoming.is_some())
                 {
-                    self.state.hover_inside = *flag;
+                    if self.state.hover_inside != *flag {
+                        self.state.hover_inside = *flag;
+                        fx.hover_changed = true;
+                    }
                     return;
                 }
+                let hover_changed = self.state.hover_inside != *flag;
                 self.state.hover_inside = *flag;
                 if self.state.tray_paused || self.state.session_locked || self.state.screen_off {
                     return;
                 }
-                if self.is_fullscreen_hiding() {
+                if self.state.config.open_mode == IslandOpenMode::Click {
+                    if hover_changed {
+                        fx.hover_changed = true;
+                    }
+                    self.hover_leave_deadline_ms = None;
+                    if self.is_window_hiding() {
+                        if *flag {
+                            self.peek_retract_deadline_ms = None;
+                            if !self.state.fullscreen_peeked
+                                && self.state.config.fullscreen_style == FullscreenStyle::SmartPeek
+                            {
+                                self.state.fullscreen_peeked = true;
+                                self.sync_projected_position(now_ms);
+                            }
+                        } else if self.state.fullscreen_peeked
+                            && !self.state.panel_open
+                            && !self.state.panel_pinned
+                        {
+                            self.peek_retract_deadline_ms =
+                                Some(now_ms.saturating_add(PEEK_RETRACT_MS));
+                        }
+                    }
+                    return;
+                }
+                if self.is_window_hiding() {
                     if *flag {
                         self.hover_leave_deadline_ms = None;
                         self.peek_retract_deadline_ms = None;
@@ -799,9 +868,43 @@ impl StateMachine {
                     self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
                 }
             }
+            AppEvent::CompactClicked => {
+                if self.state.tray_paused || self.state.session_locked || self.state.screen_off {
+                    return;
+                }
+                if self.state.visual_state == VisualState::Hud
+                    && (self.state.timer.finished
+                        || self.state.low_pending
+                        || self.state.incoming.is_some())
+                {
+                    return;
+                }
+                if self.is_window_hiding() && !self.state.fullscreen_peeked {
+                    self.hover_leave_deadline_ms = None;
+                    self.peek_retract_deadline_ms = None;
+                    self.state.fullscreen_peeked = true;
+                    self.sync_projected_position(now_ms);
+                    fx.visual_changed = true;
+                } else if !self.state.panel_open {
+                    self.hover_leave_deadline_ms = None;
+                    self.peek_retract_deadline_ms = None;
+                    self.state.panel_open = true;
+                    self.state.panel_pinned = false;
+                    if !self.state.low_pending
+                        && !self.state.timer.finished
+                        && self.state.incoming.is_none()
+                    {
+                        self.state.hud = None;
+                    }
+                    if self.state.media.is_some() && self.state.active_mode == PanelMode::Music {
+                        self.sync_projected_position(now_ms);
+                    }
+                    fx.visual_changed = true;
+                }
+            }
             AppEvent::SummonFromKeyboard => {
                 if self.state.tray_paused
-                    || self.is_fullscreen_hiding()
+                    || self.is_window_hiding()
                     || self.state.session_locked
                     || self.state.screen_off
                 {
@@ -866,6 +969,10 @@ impl StateMachine {
                         self.state.panel_pinned = false;
                         fx.restore_previous_focus = was_pinned;
                     }
+                } else if self.is_window_hiding() && self.state.fullscreen_peeked {
+                    self.state.fullscreen_peeked = false;
+                    self.peek_retract_deadline_ms = None;
+                    fx.visual_changed = true;
                 }
             }
             AppEvent::ClickedOutside => {
@@ -877,15 +984,18 @@ impl StateMachine {
                     self.state.grid_keyboard_focus = false;
                     self.state.music_volume_open = false;
                 }
-                if self.is_fullscreen_hiding() && self.state.fullscreen_peeked {
+                if self.is_window_hiding() && self.state.fullscreen_peeked {
                     self.state.fullscreen_peeked = false;
                     self.peek_retract_deadline_ms = None;
                 }
             }
             AppEvent::SetSurfaceSkin(skin) => {
-                self.state.config.surface_skin = *skin;
-                fx.theme_changed = true;
-                fx.save_config = true;
+                let normalized = skin.normalize_supported();
+                if self.state.config.surface_skin != normalized {
+                    self.state.config.surface_skin = normalized;
+                    fx.theme_changed = true;
+                    fx.save_config = true;
+                }
             }
             AppEvent::SetWidgetOrder(order) => {
                 if WIDGET_ORDERS.contains(order) {
@@ -926,7 +1036,7 @@ impl StateMachine {
             }
             AppEvent::ToggleModeGrid => {
                 if self.state.tray_paused
-                    || self.state.fullscreen_suppressed
+                    || (self.is_window_hiding() && !self.state.panel_open)
                     || self.state.session_locked
                     || self.state.screen_off
                 {
@@ -1012,9 +1122,11 @@ impl StateMachine {
                     if self.state.panel_pinned {
                         self.hover_leave_deadline_ms = None;
                         self.peek_retract_deadline_ms = None;
-                    } else if !self.state.hover_inside {
+                    } else if !self.state.hover_inside
+                        && self.state.config.open_mode == IslandOpenMode::Hover
+                    {
                         self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
-                        if self.is_fullscreen_hiding() && self.state.fullscreen_peeked {
+                        if self.is_window_hiding() && self.state.fullscreen_peeked {
                             self.peek_retract_deadline_ms =
                                 Some(now_ms.saturating_add(PEEK_RETRACT_MS));
                         }
@@ -1122,6 +1234,15 @@ impl StateMachine {
             AppEvent::RecordUpdateCheck(ts_sec) => {
                 if self.state.config.last_update_check_sec != *ts_sec {
                     self.state.config.last_update_check_sec = *ts_sec;
+                    fx.save_config = true;
+                }
+            }
+            AppEvent::MarkChangelogSeen(ver) => {
+                let normalized = ver.trim().trim_start_matches(['v', 'V']);
+                if !normalized.is_empty()
+                    && self.state.config.last_seen_changelog_version != normalized
+                {
+                    self.state.config.last_seen_changelog_version = normalized.to_string();
                     fx.save_config = true;
                 }
             }
@@ -1665,7 +1786,7 @@ impl StateMachine {
         {
             return false;
         }
-        if self.is_fullscreen_hiding() && !self.state.fullscreen_peeked {
+        if self.is_window_hiding() && !self.state.fullscreen_peeked {
             return Self::is_urgent_hud(kind);
         }
         true
@@ -1859,7 +1980,11 @@ impl StateMachine {
         if let Some(deadline) = self.hover_leave_deadline_ms {
             if now_ms >= deadline {
                 self.hover_leave_deadline_ms = None;
-                if self.state.panel_open && !self.state.panel_pinned && !self.state.hover_inside {
+                if self.state.config.open_mode == IslandOpenMode::Hover
+                    && self.state.panel_open
+                    && !self.state.panel_pinned
+                    && !self.state.hover_inside
+                {
                     self.state.panel_open = false;
                 }
             }
@@ -1867,7 +1992,11 @@ impl StateMachine {
         if let Some(deadline) = self.peek_retract_deadline_ms {
             if now_ms >= deadline {
                 self.peek_retract_deadline_ms = None;
-                if !self.state.hover_inside && !self.state.panel_pinned {
+                if !self.state.hover_inside
+                    && !self.state.panel_pinned
+                    && !(self.state.config.open_mode == IslandOpenMode::Click
+                        && self.state.panel_open)
+                {
                     self.state.fullscreen_peeked = false;
                     self.state.panel_open = false;
                 }

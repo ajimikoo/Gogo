@@ -53,20 +53,14 @@ pub(super) fn backdrop_blur_params(
     skin: SurfaceSkin,
     transparency_enabled: bool,
 ) -> Option<BackdropParams> {
-    if !transparency_enabled {
+    if !transparency_enabled || !skin.is_frosted() {
         return None;
     }
-    match skin {
-        SurfaceSkin::FrostedGlass => Some(BackdropParams {
-            sigma: 18.0,
-            tint_alpha: 158,
-        }),
-        SurfaceSkin::FrostLight => Some(BackdropParams {
-            sigma: 16.0,
-            tint_alpha: 172,
-        }),
-        SurfaceSkin::AppleOled | SurfaceSkin::WarmPaper => None,
-    }
+    let m = skin.material();
+    Some(BackdropParams {
+        sigma: m.blur_sigma,
+        tint_alpha: m.alpha,
+    })
 }
 
 /// Reads `HKCU\...\Themes\Personalize\EnableTransparency` (`REG_DWORD`).
@@ -326,15 +320,15 @@ mod tests {
         assert_eq!(
             backdrop_blur_params(SurfaceSkin::FrostedGlass, true),
             Some(BackdropParams {
-                sigma: 18.0,
-                tint_alpha: 158,
+                sigma: 22.0,
+                tint_alpha: 0xA3,
             })
         );
         assert_eq!(
             backdrop_blur_params(SurfaceSkin::FrostLight, true),
             Some(BackdropParams {
-                sigma: 16.0,
-                tint_alpha: 172,
+                sigma: 20.0,
+                tint_alpha: 0x99,
             })
         );
         assert_eq!(backdrop_blur_params(SurfaceSkin::AppleOled, true), None);

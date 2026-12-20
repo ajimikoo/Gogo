@@ -149,6 +149,7 @@ impl Host {
         let children = root.Children()?;
         children.InsertAtTop(&shell.notch_backdrop_layer)?;
         children.InsertAtTop(&shell.notch_layer)?;
+        children.InsertAtTop(&shell.smart_peek_hit)?;
         children.InsertAtTop(&shell.backdrop_body_visual)?;
         children.InsertAtTop(&shell.body_visual)?;
         children.InsertAtTop(&content_container)?;
@@ -374,6 +375,13 @@ impl Host {
         let Some(u) = self.state.take() else {
             return Ok(false);
         };
+        if matches!(
+            u.visual_state,
+            visual_state::EXPANDED | visual_state::SMART_PEEK
+        ) && self.prev_visual_state != Some(u.visual_state)
+        {
+            self.repair_z_order();
+        }
         let mut motion = self
             .last_motion
             .map_or_else(Motion::default, |(prev, m)| m.select(prev, u.motion_state));
@@ -445,7 +453,14 @@ impl Host {
                 &self.counters,
             )?;
             self.shell
-                .set_smart_peek_visual(&self.c, is_smart_peek, u.skin, duration_ms)?;
+                .set_smart_peek_visual(&self.c, is_smart_peek, u.skin, dpi, duration_ms)?;
+            self.shell.set_smart_peek_hit_zone(
+                is_smart_peek,
+                region_target.x,
+                region_target.y,
+                region_target.w,
+                region_target.h,
+            )?;
             self.shell
                 .set_key_line(u.skin, key_line_accent(&u), is_smart_peek)?;
             let origin = self.shell.current_live().unwrap_or(target);
@@ -587,6 +602,42 @@ impl Host {
         }
     }
 
+    /// Windows can retain WS_EX_TOPMOST while ordering a normal window above us.
+    /// Check only on discrete transitions, never on animation frames or a timer.
+    pub fn repair_z_order(&self) {
+        if !self.shown {
+            return;
+        }
+        let hwnd = self.hwnd();
+        // SAFETY: query handles only, then reposition our own popup without activation.
+        unsafe {
+            let mut above = hwnd;
+            // Bound the walk because other processes can reorder HWNDs concurrently.
+            for _ in 0..64 {
+                let Ok(next) = GetWindow(above, GW_HWNDPREV) else {
+                    break;
+                };
+                above = next;
+                if !IsWindowVisible(above).as_bool()
+                    || GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+                {
+                    continue;
+                }
+                CounterBank::inc(&self.counters.set_window_pos_calls);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+                break;
+            }
+        }
+    }
+
     pub fn show_overlay(&mut self) {
         if !self.shown {
             // SAFETY: non-activating show on owned overlay window.
@@ -594,6 +645,7 @@ impl Host {
                 let _ = ShowWindow(self.hwnd(), SW_SHOWNOACTIVATE);
             }
             self.shown = true;
+            self.repair_z_order();
         }
     }
 

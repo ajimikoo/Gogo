@@ -24,12 +24,14 @@ use windows_numerics::Vector2;
 const TICKS_PER_MS: i64 = 10_000;
 
 pub(super) fn surface_color(skin: SurfaceSkin) -> super::d2d::Rgba {
-    match skin {
-        SurfaceSkin::AppleOled => (0, 0, 0, 255),
-        SurfaceSkin::WarmPaper => (245, 243, 238, 255),
-        SurfaceSkin::FrostedGlass => (16, 17, 26, 204),
-        SurfaceSkin::FrostLight => (250, 250, 250, 220),
-    }
+    let m = skin.material();
+    (m.tint_rgb.0, m.tint_rgb.1, m.tint_rgb.2, m.alpha)
+}
+
+/// Higher-opacity fallback tint when OS transparency or backdrop blur is unavailable.
+pub(super) fn fallback_surface_color(skin: SurfaceSkin) -> super::d2d::Rgba {
+    let m = skin.material();
+    (m.tint_rgb.0, m.tint_rgb.1, m.tint_rgb.2, m.fallback_alpha)
 }
 
 /// Splits a skin's `surface_color` into an opaque RGB fill (for children inside
@@ -126,7 +128,7 @@ pub(super) struct RetainedShell {
     linear: LinearEasingFunction,
     epoch: Instant,
     pub(super) props: CompositionPropertySet,
-    pub(super) notch_backdrop_layer: LayerVisual,
+    pub(super) notch_backdrop_layer: ContainerVisual,
     backdrop_left_shoulder: SpriteVisual,
     backdrop_right_shoulder: SpriteVisual,
     backdrop_notch_body: SpriteVisual,
@@ -135,6 +137,7 @@ pub(super) struct RetainedShell {
     left_rim: SpriteVisual,
     right_rim: SpriteVisual,
     notch_rim_brush: CompositionColorBrush,
+    pub(super) smart_peek_hit: SpriteVisual,
     pub(super) backdrop_body_visual: SpriteVisual,
     pub(super) body_visual: ShapeVisual,
     pub(super) body_geom: CompositionRoundedRectangleGeometry,
@@ -200,7 +203,9 @@ impl RetainedShell {
         let backdrop_left_shoulder = c.CreateSpriteVisual()?;
         let backdrop_right_shoulder = c.CreateSpriteVisual()?;
         let backdrop_notch_body = c.CreateSpriteVisual()?;
-        let notch_backdrop_layer = c.CreateLayerVisual()?;
+        // Use a plain ContainerVisual (not LayerVisual) so HostBackdropBrush is not
+        // trapped behind an offscreen flattening intermediate surface.
+        let notch_backdrop_layer = c.CreateContainerVisual()?;
         let backdrop_children = notch_backdrop_layer.Children()?;
         backdrop_children.InsertAtTop(&backdrop_left_shoulder)?;
         backdrop_children.InsertAtTop(&backdrop_right_shoulder)?;
@@ -226,6 +231,16 @@ impl RetainedShell {
         notch_children.InsertAtTop(&notch_body)?;
         notch_children.InsertAtTop(&left_rim)?;
         notch_children.InsertAtTop(&right_rim)?;
+        let smart_peek_hit = c.CreateSpriteVisual()?;
+        // Visually invisible (1/255 alpha), 100% hit-testable by DWM on WS_EX_NOREDIRECTIONBITMAP.
+        let smart_peek_hit_brush = c.CreateColorBrushWithColor(Color {
+            A: 1,
+            R: 0,
+            G: 0,
+            B: 0,
+        })?;
+        smart_peek_hit.SetBrush(&smart_peek_hit_brush)?;
+        smart_peek_hit.SetIsVisible(false)?;
         let content_clip = c.CreateInsetClip()?;
 
         CounterBank::inc(&counters.geometry_recreations);
@@ -243,6 +258,7 @@ impl RetainedShell {
             left_rim,
             right_rim,
             notch_rim_brush,
+            smart_peek_hit,
             backdrop_body_visual,
             body_visual,
             body_geom,
@@ -429,12 +445,24 @@ impl RetainedShell {
         let (notch_opaque, _) = notch_opaque_color(skin);
         let (rim_rgba, rim_thickness) = notch_rim_style(skin);
         let (rr, rg, rb, ra) = rim_rgba;
+        let notch_layer_alpha =
+            if let Some(params) = super::backdrop::backdrop_blur_params(skin, transparency) {
+                params.tint_alpha as f32 / 255.0
+            } else {
+                fallback_surface_color(skin).3 as f32 / 255.0
+            };
+        let rim_rgba_comp = (
+            rr,
+            rg,
+            rb,
+            compensated_notch_rim_alpha(ra, notch_layer_alpha),
+        );
         let side_rim_t =
             (rim_thickness * dpi * 0.90).max(if rim_thickness > 0.0 { 1.0 } else { 0.0 });
         self.props
             .InsertScalar(&HSTRING::from("RimT"), side_rim_t)?;
         self.notch_rim_brush.SetColor(Color {
-            A: side_rim_alpha(ra),
+            A: side_rim_alpha(rim_rgba_comp.3),
             R: rr,
             G: rg,
             B: rb,
@@ -525,7 +553,7 @@ impl RetainedShell {
                         right: ox + 132.,
                         bottom: oy + 68.,
                     },
-                    rim_rgba,
+                    rim_rgba_comp,
                     4.2 * rim_thickness,
                 )?;
             }
@@ -537,8 +565,24 @@ impl RetainedShell {
         grid.SetSource(&source)?;
         grid.SetInsetsWithValues(64., 0., 64., 64.)?;
         self.notch_body.SetBrush(&grid)?;
-        let left = build_shoulder_surface(graphics, d2d_factory, dim, true, skin, counters)?;
-        let right = build_shoulder_surface(graphics, d2d_factory, dim, false, skin, counters)?;
+        let left = build_shoulder_surface(
+            graphics,
+            d2d_factory,
+            dim,
+            true,
+            skin,
+            notch_layer_alpha,
+            counters,
+        )?;
+        let right = build_shoulder_surface(
+            graphics,
+            d2d_factory,
+            dim,
+            false,
+            skin,
+            notch_layer_alpha,
+            counters,
+        )?;
 
         let lb = c.CreateSurfaceBrushWithSurface(&left)?;
         lb.SetStretch(CompositionStretch::Fill)?;
@@ -555,7 +599,7 @@ impl RetainedShell {
         if self.smart_peek_visual {
             self.clear_backdrop()?;
         } else {
-            self.apply_backdrop(c, skin, transparency)?;
+            self.apply_backdrop(c, skin, transparency, dpi)?;
         }
         self.shoulder_cache_key = Some((dpi_key, skin, transparency));
         Ok(())
@@ -575,11 +619,18 @@ impl RetainedShell {
         Ok(())
     }
 
-    fn apply_backdrop(&self, c: &Compositor, skin: SurfaceSkin, transparency: bool) -> Result<()> {
-        let (r, g, b, a) = surface_color(skin);
-        let (_, notch_alpha) = notch_opaque_color(skin);
+    fn apply_backdrop(
+        &self,
+        c: &Compositor,
+        skin: SurfaceSkin,
+        transparency: bool,
+        dpi: f32,
+    ) -> Result<()> {
+        let (r, g, b, fallback_a) = fallback_surface_color(skin);
+        let fallback_notch_alpha = fallback_a as f32 / 255.0;
+        // Composition GaussianBlur runs in physical pixels, whereas D2D preview runs in DIPs.
         let blur = super::backdrop::backdrop_blur_params(skin, transparency).and_then(|params| {
-            super::backdrop::create_backdrop_blur_brush(c, params.sigma)
+            super::backdrop::create_backdrop_blur_brush(c, params.sigma * dpi.max(0.5))
                 .ok()
                 .map(|brush| (params, brush))
         });
@@ -626,23 +677,23 @@ impl RetainedShell {
             }
             self.clear_backdrop()?;
             self.body_brush.SetColor(Color {
-                A: a,
+                A: fallback_a,
                 R: r,
                 G: g,
                 B: b,
             })?;
             self.props
-                .InsertScalar(&HSTRING::from("NotchAlpha"), notch_alpha)?;
+                .InsertScalar(&HSTRING::from("NotchAlpha"), fallback_notch_alpha)?;
         } else {
             self.clear_backdrop()?;
             self.body_brush.SetColor(Color {
-                A: a,
+                A: fallback_a,
                 R: r,
                 G: g,
                 B: b,
             })?;
             self.props
-                .InsertScalar(&HSTRING::from("NotchAlpha"), notch_alpha)?;
+                .InsertScalar(&HSTRING::from("NotchAlpha"), fallback_notch_alpha)?;
         }
         Ok(())
     }
@@ -670,11 +721,32 @@ impl RetainedShell {
         Ok(())
     }
 
+    pub(super) fn set_smart_peek_hit_zone(
+        &self,
+        visible: bool,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) -> Result<()> {
+        self.smart_peek_hit.SetIsVisible(visible)?;
+        if visible {
+            self.smart_peek_hit
+                .SetOffset(windows_numerics::Vector3 { x, y, z: 0.0 })?;
+            self.smart_peek_hit.SetSize(Vector2 {
+                x: w.max(1.0),
+                y: h.max(1.0),
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn set_smart_peek_visual(
         &mut self,
         c: &Compositor,
         active: bool,
         skin: SurfaceSkin,
+        dpi: f32,
         duration_ms: u64,
     ) -> Result<()> {
         let opacity_prop = HSTRING::from("CapsuleOpacity");
@@ -704,7 +776,12 @@ impl RetainedShell {
         } else if self.smart_peek_visual {
             self.smart_peek_visual = false;
             self.shoulder_cache_key = None;
-            self.apply_backdrop(c, skin, super::backdrop::is_windows_transparency_enabled())?;
+            self.apply_backdrop(
+                c,
+                skin,
+                super::backdrop::is_windows_transparency_enabled(),
+                dpi,
+            )?;
             self.current_stroke = None;
             self.props.StopAnimation(&opacity_prop)?;
             self.props.InsertScalar(&opacity_prop, 1.0)?;
@@ -869,6 +946,7 @@ fn build_shoulder_surface(
     dim: f32,
     is_left: bool,
     skin: SurfaceSkin,
+    notch_layer_alpha: f32,
     counters: &CounterBank,
 ) -> Result<CompositionDrawingSurface> {
     let surface = graphics.CreateDrawingSurface(
@@ -908,6 +986,12 @@ fn build_shoulder_surface(
         dc.FillGeometry(&path, &brush, None);
         let (rim_rgba, rim_thickness) = notch_rim_style(skin);
         if rim_rgba.3 > 0 && rim_thickness > 0.0 {
+            let rim_rgba_comp = (
+                rim_rgba.0,
+                rim_rgba.1,
+                rim_rgba.2,
+                compensated_notch_rim_alpha(rim_rgba.3, notch_layer_alpha),
+            );
             let rim_path = factory.CreatePathGeometry()?;
             let rim_sink = rim_path.Open()?;
             rim_sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_HOLLOW);
@@ -928,7 +1012,7 @@ fn build_shoulder_surface(
                     right: ox + dim,
                     bottom: oy + dim,
                 },
-                rim_rgba,
+                rim_rgba_comp,
                 2.0 * dim * (rim_thickness / crate::core::layout::NOTCH_SHOULDER_DIP),
             )?;
         }
@@ -970,6 +1054,15 @@ unsafe fn stroke_inner_rim(
     Ok(())
 }
 
+/// Compensates rim alpha drawn inside `notch_layer` so `notch_layer`'s
+/// `NotchAlpha` opacity does not dim the specular edge relative to the preview.
+fn compensated_notch_rim_alpha(alpha: u8, layer_alpha: f32) -> u8 {
+    if layer_alpha <= 0.01 {
+        return alpha;
+    }
+    ((alpha as f32) / layer_alpha).round().clamp(0.0, 255.0) as u8
+}
+
 /// Compensates un-antialiased solid `SpriteVisual` side walls (`left_rim` / `right_rim`)
 /// against D2D edge antialiasing and bilinear filtering on the concave shoulders and
 /// NineGrid bottom/corner rim.
@@ -981,12 +1074,8 @@ fn side_rim_alpha(alpha: u8) -> u8 {
 /// the flattened `notch_layer` silhouette: concave shoulders, vertical side walls,
 /// and bottom rounded corners/edge — never along the top screen bezel).
 pub(super) fn notch_rim_style(skin: SurfaceSkin) -> (super::d2d::Rgba, f32) {
-    match skin {
-        SurfaceSkin::AppleOled => ((255, 255, 255, 38), 1.0),
-        SurfaceSkin::FrostedGlass => ((255, 255, 255, 44), 0.9),
-        SurfaceSkin::FrostLight => ((29, 29, 31, 28), 0.75),
-        SurfaceSkin::WarmPaper => ((0, 0, 0, 0), 0.0),
-    }
+    let m = skin.material();
+    (m.rim_rgba, m.rim_thickness)
 }
 
 /// Apple HIG Dynamic Island key-line style: subtle tinted 1 DIP outline on dark
@@ -999,17 +1088,19 @@ pub(super) fn key_line_style(
     if smart_peek {
         return ((0, 0, 0, 0), 0.0);
     }
+    let m = skin.material();
     match skin {
         SurfaceSkin::AppleOled => match accent {
             Some((r, g, b)) => ((r, g, b, 56), 1.0),
-            None => ((255, 255, 255, 38), 1.0),
+            None => (m.capsule_rim_rgba, m.capsule_rim_thickness),
         },
         SurfaceSkin::FrostedGlass => match accent {
             Some((r, g, b)) => ((r, g, b, 52), 1.0),
-            None => ((255, 255, 255, 36), 0.75),
+            None => (m.capsule_rim_rgba, m.capsule_rim_thickness),
         },
-        SurfaceSkin::FrostLight => ((29, 29, 31, 28), 0.75),
-        SurfaceSkin::WarmPaper => ((0, 0, 0, 0), 0.0),
+        SurfaceSkin::FrostLight | SurfaceSkin::WarmPaper => {
+            (m.capsule_rim_rgba, m.capsule_rim_thickness)
+        }
     }
 }
 
@@ -1022,13 +1113,21 @@ mod tests {
         for (skin, expected_rgb, expected_alpha_u8) in [
             (SurfaceSkin::AppleOled, (0, 0, 0), 255u8),
             (SurfaceSkin::WarmPaper, (245, 243, 238), 255),
-            (SurfaceSkin::FrostedGlass, (16, 17, 26), 204),
-            (SurfaceSkin::FrostLight, (250, 250, 250), 220),
+            (SurfaceSkin::FrostedGlass, (0x28, 0x25, 0x36), 0xA3),
+            (SurfaceSkin::FrostLight, (0xFF, 0xFF, 0xFF), 0x99),
         ] {
             let (rgba, alpha) = notch_opaque_color(skin);
             assert_eq!(rgba, (expected_rgb.0, expected_rgb.1, expected_rgb.2, 255));
             assert!((alpha - expected_alpha_u8 as f32 / 255.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn compensated_notch_rim_alpha_restores_full_edge_opacity() {
+        assert_eq!(compensated_notch_rim_alpha(38, 1.0), 38);
+        assert_eq!(compensated_notch_rim_alpha(48, 0xA3 as f32 / 255.0), 75);
+        assert_eq!(compensated_notch_rim_alpha(30, 0x99 as f32 / 255.0), 50);
+        assert_eq!(compensated_notch_rim_alpha(200, 0.5), 255);
     }
 
     #[test]
@@ -1039,13 +1138,49 @@ mod tests {
         );
         assert_eq!(
             notch_rim_style(SurfaceSkin::FrostedGlass),
-            ((255, 255, 255, 44), 0.9)
+            ((255, 255, 255, 48), 0.9)
         );
         assert_eq!(
             notch_rim_style(SurfaceSkin::FrostLight),
-            ((29, 29, 31, 28), 0.75)
+            ((0x20, 0x1E, 0x29, 30), 0.75)
         );
         assert_eq!(notch_rim_style(SurfaceSkin::WarmPaper), ((0, 0, 0, 0), 0.0));
+    }
+
+    #[test]
+    fn frost_materials_meet_wcag_aa_contrast_with_and_without_blur() {
+        use crate::core::color::contrast_ratio;
+        use crate::core::model::Rgb;
+        let blend = |tint: (u8, u8, u8), alpha: u8, bg: (u8, u8, u8)| {
+            let a = alpha as f32 / 255.0;
+            let ch = |f: u8, b: u8| (f as f32 * a + b as f32 * (1.0 - a)).round() as u8;
+            Rgb {
+                r: ch(tint.0, bg.0),
+                g: ch(tint.1, bg.1),
+                b: ch(tint.2, bg.2),
+            }
+        };
+        for skin in [SurfaceSkin::FrostedGlass, SurfaceSkin::FrostLight] {
+            let m = skin.material();
+            let fg = Rgb {
+                r: m.fg_primary.0,
+                g: m.fg_primary.1,
+                b: m.fg_primary.2,
+            };
+            assert!(m.fallback_alpha > m.alpha);
+            for bg in [(0, 0, 0), (255, 255, 255)] {
+                let over_blur = contrast_ratio(fg, blend(m.tint_rgb, m.alpha, bg));
+                let over_fallback = contrast_ratio(fg, blend(m.tint_rgb, m.fallback_alpha, bg));
+                assert!(
+                    over_blur >= 4.5,
+                    "{skin:?} blur contrast {over_blur:.2} < 4.5 over {bg:?}"
+                );
+                assert!(
+                    over_fallback >= 4.5,
+                    "{skin:?} fallback contrast {over_fallback:.2} < 4.5 over {bg:?}"
+                );
+            }
+        }
     }
 
     #[test]

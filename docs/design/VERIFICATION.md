@@ -20,7 +20,7 @@ The captures document settled HTML states. The checks below are acceptance crite
 ## Interaction and motion
 
 - [ ] Open the page. Music starts unlocked. Exercise keys 1 and 2, the picker and a wheel burst. None enables lock. Pin explicitly, change widget, receive a banner, then leave. Expanded remains. Unpin and leave for 380 ms to collapse.
-- [ ] In Compact, hover the waveform and click twice. Music pauses and resumes without expansion. Move to the center for 290 ms to expand. Hovering the cover alone keeps Compact. Check that Space on the page controls visible music even if the last widget was Pomodoro.
+- [ ] In Compact, verify that Hover opens the panel after the selected delay (60 ms by default). In Click mode, moving across the cover, center, and waveform keeps the panel closed until a click. Check that Space on the page controls visible music even if the last widget was Pomodoro.
 - [ ] Test idle, paused media, playing, lyric, session and power. Verify the center remains fixed to within one physical pixel after rounding and side anchors mirror each other. A session wins over charging even when paused. Check the 21 px Compact ring and 7.2 px full-size Expanded stroke.
 - [ ] Open lyrics, switch to Pomodoro, reverse after 35–50 ms, then repeat rapidly in both directions. Check intermediate frames for duplicate glyphs, clipping, blank frames and stale actions. Confirm that only the destination controls remain operable.
 - [ ] Toggle microphone repeatedly in Compact. The short and long labels have distinct widths and return to the original width. Check the leading inset throughout. In Expanded verify different active and inactive labels for Caps Lock and mic.

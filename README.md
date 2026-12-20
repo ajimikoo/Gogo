@@ -55,6 +55,12 @@ Grab the latest build from the **Releases** page on GitHub:
 - **Per-User Installer** (`GogoIsland-v*-Setup.exe`) — recommended for new installs; installs under `%LOCALAPPDATA%\GogoIsland` with no administrator/UAC prompt required.
 - **Portable Archive** (`GogoIsland-v*-win-x64.zip`) — extract and run `GogoIsland.exe` directly from any folder.
 
+New installations start with Windows by default. You can clear the startup option in the installer or turn it off under **Settings → Behavior**. The standalone app registers its current executable on first launch, so extract it to its intended location first. The global shortcut (`Alt + Shift + I`) is off by default.
+
+Choose **Settings → Appearance → Scale** to switch between 70%, 80%, 90% (default), 100%, and 120%. Existing saved scale and shortcut preferences are preserved.
+
+Hover opens the island after 60 ms by default. Under **Settings → Behavior**, choose 60, 100, 200, or 290 ms, or switch to Click to disable hover opening.
+
 GogoIsland includes an optional, passive update check once every 24 hours on startup (toggleable anytime in **Settings → About**).
 
 ---

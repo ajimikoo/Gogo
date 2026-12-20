@@ -36,10 +36,8 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
 
     build_focus_ring(&mut b, u);
     let mut items = b.finish();
-    if matches!(
-        u.skin,
-        crate::core::model::SurfaceSkin::WarmPaper | crate::core::model::SurfaceSkin::FrostLight
-    ) {
+    if u.skin.is_light() {
+        let fg = u.skin.material().fg_primary;
         for item in &mut items {
             if matches!(
                 item.id,
@@ -55,7 +53,7 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
                 _ => continue,
             };
             if *color == RIM_DARK {
-                *color = (25, 25, 31, 26);
+                *color = (fg.0, fg.1, fg.2, 26);
             } else if *color == POMO_AMBER || *color == FOCUS_AMBER {
                 *color = (170, 80, 0, color.3);
             } else if *color == POMO_GREEN || *color == BATTERY_GREEN {
@@ -65,7 +63,7 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
             } else if (color.0 == 255 && color.1 == 255 && color.2 == 255)
                 || (color.0 == WHITE.0 && color.1 == WHITE.1 && color.2 == WHITE.2)
             {
-                *color = (25, 25, 31, color.3);
+                *color = (fg.0, fg.1, fg.2, color.3);
             }
         }
     }
@@ -2399,7 +2397,7 @@ mod tests {
         ] {
             for language in [Language::En, Language::Id] {
                 for flag in [false, true] {
-                    for scale in [PanelScale::Small, PanelScale::Standard, PanelScale::Large] {
+                    for scale in PanelScale::ALL {
                         let mut s = AppState {
                             visual_state: VisualState::Hud,
                             hud: Some(HudState {
@@ -2512,6 +2510,10 @@ mod tests {
             (CallEnded, 0, 42.),
         ] {
             let s = AppState {
+                config: AppConfig {
+                    scale: PanelScale::Standard,
+                    ..Default::default()
+                },
                 visual_state: VisualState::Hud,
                 hud: Some(HudState {
                     kind,
@@ -2598,6 +2600,10 @@ mod tests {
                 timer.configured_sec = 300;
             }
             let s = AppState {
+                config: AppConfig {
+                    scale: PanelScale::Standard,
+                    ..Default::default()
+                },
                 visual_state: VisualState::Hud,
                 hud: Some(HudState {
                     kind,
@@ -2772,8 +2778,8 @@ mod tests {
     fn focus_presets_show_paired_labels_fit_pills_and_daily_tag_toggles() {
         use crate::core::layout::{RectDip, WorkAreaDip};
         use crate::core::model::{
-            AppConfig, AppState, HudKind, HudState, Language, PanelTab, PomodoroMode, TimerState,
-            VisualState,
+            AppConfig, AppState, HudKind, HudState, Language, PanelScale, PanelTab, PomodoroMode,
+            TimerState, VisualState,
         };
         use crate::shell::geometry::{compute_geometry_for_state, measure_weighted};
 
@@ -2858,6 +2864,7 @@ mod tests {
                     visual_state: VisualState::Hud,
                     config: AppConfig {
                         language: lang,
+                        scale: PanelScale::Standard,
                         daily_focus_sessions: sessions,
                         ..Default::default()
                     },
