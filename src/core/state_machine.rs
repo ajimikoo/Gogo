@@ -97,6 +97,12 @@ impl StateMachine {
         self.state.fullscreen_suppressed && self.state.config.auto_hide_fullscreen
     }
 
+    fn is_quiet_focus_active(&self) -> bool {
+        self.state.config.quiet_focus_mode
+            && self.state.timer.running
+            && self.state.timer.mode == PomodoroMode::Focus
+    }
+
     fn is_urgent_hud(kind: HudKind) -> bool {
         matches!(
             kind,
@@ -707,6 +713,21 @@ impl StateMachine {
                         self.state.clock_text = text.clone();
                     }
                     fx.clock_changed = true;
+                }
+            }
+            AppEvent::DateUpdated(date) => {
+                if self.state.today_date != *date {
+                    self.state.today_date = date.clone();
+                }
+                if self.state.config.sync_daily_focus_date(date) {
+                    fx.save_config = true;
+                    fx.clock_changed = true;
+                }
+            }
+            AppEvent::SetQuietFocusMode(flag) => {
+                if self.state.config.quiet_focus_mode != *flag {
+                    self.state.config.quiet_focus_mode = *flag;
+                    fx.save_config = true;
                 }
             }
             AppEvent::PointerZoneChanged(zone) => {
@@ -1630,6 +1651,17 @@ impl StateMachine {
             || self.state.tray_paused
             || self.state.session_locked
             || self.state.screen_off
+            || (self.is_quiet_focus_active()
+                && matches!(
+                    kind,
+                    HudKind::CapsLock
+                        | HudKind::Volume
+                        | HudKind::Mute
+                        | HudKind::Brightness
+                        | HudKind::BluetoothConnected
+                        | HudKind::Charging
+                        | HudKind::MicMute
+                ))
         {
             return false;
         }
@@ -1872,6 +1904,11 @@ impl StateMachine {
                 self.state.timer.remaining_ms = 0;
                 if self.state.timer.mode == PomodoroMode::Focus {
                     self.state.timer.sessions_done = (self.state.timer.sessions_done + 1).min(4);
+                    self.state.config.record_focus_completion(
+                        &self.state.today_date,
+                        self.state.timer.configured_minutes(),
+                    );
+                    fx.save_config = true;
                 }
                 fx.hud_changed = true;
                 fx.timer_finished = true;

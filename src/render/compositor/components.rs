@@ -122,6 +122,7 @@ pub(super) enum ElementId {
     TimeRing,
     TimeSymbol,
     TimeSessionTag,
+    TimeDailyTag,
     TimeStatusText,
     TimePreset(u8),
     TimePresetText(u8),

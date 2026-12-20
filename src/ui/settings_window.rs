@@ -43,11 +43,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const SETTINGS_CLASS: PCWSTR = w!("GogoIslandSettings");
 const SETTINGS_TITLE: PCWSTR = w!("GogoIsland Settings");
 const LOGICAL_WIDTH: f32 = 660.0;
-const LOGICAL_HEIGHT: f32 = 530.0;
+const LOGICAL_HEIGHT: f32 = 578.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
 const CONTENT_X: f32 = SIDEBAR_WIDTH + 20.0; // 180.0
 const CONTENT_W: f32 = LOGICAL_WIDTH - CONTENT_X - 20.0; // 460.0
-const FOOTER_Y: f32 = LOGICAL_HEIGHT - 56.0; // 474.0
+const FOOTER_Y: f32 = LOGICAL_HEIGHT - 56.0; // 522.0
 
 const IDI_APP_ICON: usize = 101;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -92,6 +92,7 @@ const ID_FS_TOTAL_HIDE: i32 = 3407;
 const ID_CHK_STARTUP: i32 = 3408;
 const ID_CHK_HIDE_IDLE: i32 = 3409;
 const ID_CHK_HOTKEY: i32 = 3410;
+const ID_CHK_QUIET_FOCUS: i32 = 3411;
 
 // Tab 3: Tentang
 const ID_ABOUT_LOGO: i32 = 3501;
@@ -164,6 +165,7 @@ pub enum SettingsAction {
     SetScale(i32),
     SetLanguage(i32),
     SetHideWhenIdle(bool),
+    SetQuietFocusMode(bool),
     SetReducedMotion(bool),
     SetHotkeyEnabled(bool),
     SetLyricsEnabled(bool),
@@ -220,6 +222,8 @@ pub struct SettingsLabels {
     pub row_startup: String,
     pub row_hide_idle: String,
     pub row_hotkey: String,
+    pub row_quiet_focus: String,
+    pub row_quiet_focus_sub: String,
     pub about_desc: String,
     pub about_check_update: String,
     pub about_auto_check_update: String,
@@ -271,6 +275,8 @@ impl SettingsLabels {
                 row_startup: "Launch when Windows starts".into(),
                 row_hide_idle: "Hide island when idle".into(),
                 row_hotkey: "Global shortcut (Ctrl + Alt + I)".into(),
+                row_quiet_focus: "Quiet during Focus".into(),
+                row_quiet_focus_sub: "Hide non-urgent HUDs while Focus timer runs".into(),
                 about_desc: "A focus companion & quick controls on top of Windows for daily study and productivity.".into(),
                 about_check_update: "Check for Updates".into(),
                 about_auto_check_update: "Check for updates automatically".into(),
@@ -321,6 +327,8 @@ impl SettingsLabels {
                 row_startup: "Mulai saat Windows Menyala".into(),
                 row_hide_idle: "Sembunyikan saat idle".into(),
                 row_hotkey: "Pintasan global (Ctrl + Alt + I)".into(),
+                row_quiet_focus: "Hening saat Fokus".into(),
+                row_quiet_focus_sub: "Sembunyikan HUD ringan saat timer Fokus berjalan".into(),
                 about_desc: "Teman fokus & kontrol cepat di atas layar Windows untuk belajar dan produktivitas harian.".into(),
                 about_check_update: "Cek Update".into(),
                 about_auto_check_update: "Cek update otomatis".into(),
@@ -344,6 +352,7 @@ pub struct SettingsState {
     pub scale: i32,
     pub language: i32,
     pub hide_when_idle: bool,
+    pub quiet_focus_mode: bool,
     pub reduced_motion: bool,
     pub hotkey_enabled: bool,
     pub lyrics_enabled: bool,
@@ -370,6 +379,7 @@ impl Default for SettingsState {
             scale: 1,
             language: 0,
             hide_when_idle: false,
+            quiet_focus_mode: false,
             reduced_motion: false,
             hotkey_enabled: true,
             lyrics_enabled: false,
@@ -496,6 +506,7 @@ struct WindowHost {
     chk_startup: HWND,
     chk_hide_idle: HWND,
     chk_hotkey: HWND,
+    chk_quiet_focus: HWND,
 
     // Tab 3: Tentang
     card_about_logo: HWND,
@@ -552,6 +563,7 @@ impl WindowHost {
                 self.chk_startup,
                 self.chk_hide_idle,
                 self.chk_hotkey,
+                self.chk_quiet_focus,
             ],
             SettingsTab::About => vec![
                 self.card_about_logo,
@@ -804,6 +816,7 @@ impl SettingsHost {
             chk_startup: HWND::default(),
             chk_hide_idle: HWND::default(),
             chk_hotkey: HWND::default(),
+            chk_quiet_focus: HWND::default(),
             card_about_logo: HWND::default(),
             lbl_about_desc: HWND::default(),
             btn_check_update: HWND::default(),
@@ -1067,7 +1080,7 @@ impl SettingsHost {
                 h.font_body,
             );
 
-            // Group 3 (y=316..460): System toggles (3 x 48 DIP rows)
+            // Group 3 (y=316..508): System toggles (4 x 48 DIP rows)
             h.chk_startup = create_owner_btn(
                 hwnd,
                 hinst,
@@ -1094,6 +1107,16 @@ impl SettingsHost {
                 ID_CHK_HOTKEY,
                 s(toggle_x),
                 s(426.0),
+                s(toggle_w),
+                s(toggle_h),
+                h.font_body,
+            );
+            h.chk_quiet_focus = create_owner_btn(
+                hwnd,
+                hinst,
+                ID_CHK_QUIET_FOCUS,
+                s(toggle_x),
+                s(474.0),
                 s(toggle_w),
                 s(toggle_h),
                 h.font_body,
@@ -1893,12 +1916,22 @@ unsafe fn paint_active_tab_chrome(hdc: HDC, host: &WindowHost) {
             );
 
             // Group 3: System toggles
-            draw_group_box(hdc, host, 316.0, 460.0);
+            draw_group_box(hdc, host, 316.0, 508.0);
             draw_row_label(hdc, host, 316.0, 48.0, 48.0, &l.row_startup, None);
             draw_hline(hdc, div_l, div_r, s(364.0), COLOR_DIVIDER);
             draw_row_label(hdc, host, 364.0, 48.0, 48.0, &l.row_hide_idle, None);
             draw_hline(hdc, div_l, div_r, s(412.0), COLOR_DIVIDER);
             draw_row_label(hdc, host, 412.0, 48.0, 48.0, &l.row_hotkey, None);
+            draw_hline(hdc, div_l, div_r, s(460.0), COLOR_DIVIDER);
+            draw_row_label(
+                hdc,
+                host,
+                460.0,
+                48.0,
+                48.0,
+                &l.row_quiet_focus,
+                Some(&l.row_quiet_focus_sub),
+            );
         }
         SettingsTab::About => {
             // Group 1: Hero card
@@ -2223,6 +2256,7 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
         ID_CHK_STARTUP => draw_ios_toggle(host, hdc, rc, state.startup_enabled, pressed),
         ID_CHK_HIDE_IDLE => draw_ios_toggle(host, hdc, rc, state.hide_when_idle, pressed),
         ID_CHK_HOTKEY => draw_ios_toggle(host, hdc, rc, state.hotkey_enabled, pressed),
+        ID_CHK_QUIET_FOCUS => draw_ios_toggle(host, hdc, rc, state.quiet_focus_mode, pressed),
         ID_CHK_AUTO_UPDATE => draw_ios_toggle(host, hdc, rc, state.auto_check_updates, pressed),
         ID_WROW_0_UP | ID_WROW_1_UP => {
             draw_action_button(
@@ -2692,6 +2726,10 @@ unsafe extern "system" fn settings_wnd_proc(
                         let next = !host.state.borrow().hotkey_enabled;
                         host.emit(SettingsAction::SetHotkeyEnabled(next));
                     }
+                    ID_CHK_QUIET_FOCUS => {
+                        let next = !host.state.borrow().quiet_focus_mode;
+                        host.emit(SettingsAction::SetQuietFocusMode(next));
+                    }
                     ID_BTN_CHECK_UPDATE => host.emit(SettingsAction::CheckUpdate),
                     ID_CHK_AUTO_UPDATE => {
                         let next = !host.state.borrow().auto_check_updates;
@@ -2777,5 +2815,11 @@ mod tests {
         assert!(s.auto_hide_fullscreen);
         assert_eq!(s.fullscreen_style, FullscreenStyle::SmartPeek);
         assert!(!s.lyrics_enabled);
+        assert!(!s.quiet_focus_mode);
+        for lang in [0, 1] {
+            let l = SettingsLabels::from_language(lang);
+            assert!(!l.row_quiet_focus.is_empty());
+            assert!(!l.row_quiet_focus_sub.is_empty());
+        }
     }
 }

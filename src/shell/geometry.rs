@@ -178,56 +178,67 @@ fn call_content_width(state: &AppState, screen: f32) -> Option<f32> {
     Some(38. + 10. + name.max(source) + gap + 36. + 10. + 36.)
 }
 
+pub(crate) fn pomodoro_done_copy(
+    id: bool,
+    break_mode: bool,
+    configured_minutes: u32,
+    break_minutes: u32,
+    sessions_done: u8,
+    daily_focus_sessions: u32,
+) -> (String, String, String, String) {
+    let lang = if id {
+        crate::core::model::Language::Id
+    } else {
+        crate::core::model::Language::En
+    };
+    let (skip, primary, title, detail) = match (id, break_mode) {
+        (true, false) => (
+            "Lewati".to_string(),
+            format!("Istirahat {break_minutes}m"),
+            "Sesi fokus selesai".to_string(),
+            crate::core::i18n::wellness_cue(lang, daily_focus_sessions).to_string(),
+        ),
+        (true, true) => (
+            "Lewati".to_string(),
+            "Mulai fokus".to_string(),
+            "Istirahat selesai".to_string(),
+            format!(
+                "{configured_minutes} menit · Sesi {} dari 4",
+                sessions_done.max(1)
+            ),
+        ),
+        (false, false) => (
+            "Skip".to_string(),
+            format!("Break {break_minutes}m"),
+            "Focus complete".to_string(),
+            crate::core::i18n::wellness_cue(lang, daily_focus_sessions).to_string(),
+        ),
+        (false, true) => (
+            "Skip".to_string(),
+            "Start focus".to_string(),
+            "Break complete".to_string(),
+            format!(
+                "{configured_minutes} min · Session {} of 4",
+                sessions_done.max(1)
+            ),
+        ),
+    };
+    (skip, primary, title, detail)
+}
+
 fn decision_copy(state: &AppState) -> Option<(String, String, String, String)> {
-    use crate::core::model::{HudKind, Language};
+    use crate::core::model::{HudKind, Language, PomodoroMode};
     let hud = state.hud.as_ref()?;
     let id = state.config.language == Language::Id;
     match hud.kind {
-        HudKind::PomodoroDone => {
-            let (skip, primary, title, detail) = match (id, state.timer.mode) {
-                (true, crate::core::model::PomodoroMode::Focus) => (
-                    "Lewati",
-                    "Istirahat 5 menit",
-                    "Sesi fokus selesai",
-                    format!(
-                        "{} menit · Sesi {} dari 4",
-                        state.timer.configured_minutes(),
-                        state.timer.sessions_done.max(1)
-                    ),
-                ),
-                (true, crate::core::model::PomodoroMode::Break) => (
-                    "Lewati",
-                    "Mulai fokus",
-                    "Istirahat selesai",
-                    format!(
-                        "{} menit · Sesi {} dari 4",
-                        state.timer.configured_minutes(),
-                        state.timer.sessions_done.max(1)
-                    ),
-                ),
-                (false, crate::core::model::PomodoroMode::Focus) => (
-                    "Skip",
-                    "5 min break",
-                    "Focus complete",
-                    format!(
-                        "{} min · Session {} of 4",
-                        state.timer.configured_minutes(),
-                        state.timer.sessions_done.max(1)
-                    ),
-                ),
-                (false, crate::core::model::PomodoroMode::Break) => (
-                    "Skip",
-                    "Start focus",
-                    "Break complete",
-                    format!(
-                        "{} min · Session {} of 4",
-                        state.timer.configured_minutes(),
-                        state.timer.sessions_done.max(1)
-                    ),
-                ),
-            };
-            Some((skip.into(), primary.into(), title.into(), detail))
-        }
+        HudKind::PomodoroDone => Some(pomodoro_done_copy(
+            id,
+            state.timer.mode == PomodoroMode::Break,
+            state.timer.configured_minutes(),
+            state.timer.break_minutes,
+            state.timer.sessions_done,
+            state.config.daily_focus_sessions,
+        )),
         _ => None,
     }
 }

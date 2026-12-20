@@ -346,6 +346,12 @@ pub fn current_clock() -> (u8, u8, String) {
     (hh, mm, format!("{:02}:{:02}", hh, mm))
 }
 
+/// Local calendar date formatted as `"YYYY-MM-DD"`.
+pub fn current_date() -> String {
+    let st = unsafe { GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
+}
+
 /// Whether Windows High Contrast mode is active.
 pub fn high_contrast() -> bool {
     unsafe {
