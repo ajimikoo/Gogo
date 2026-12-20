@@ -48,6 +48,8 @@ pub struct ReleaseInfo {
     pub download_url: String,
     pub sha256: Option<String>,
     pub sha256_url: Option<String>,
+    /// Safe bounded plain-text preview extracted from the existing release JSON `body`.
+    pub body: Option<String>,
 }
 
 /// Current state of the self-updater.
@@ -634,6 +636,11 @@ pub fn parse_release_json(
         ));
     };
 
+    let body_preview = v
+        .get("body")
+        .and_then(|b| b.as_str())
+        .and_then(|raw| crate::core::changelog::sanitize_release_preview(raw, 420, 8));
+
     Ok(Some(ReleaseInfo {
         version: latest_version,
         html_url,
@@ -642,6 +649,7 @@ pub fn parse_release_json(
         download_url,
         sha256,
         sha256_url,
+        body: body_preview,
     }))
 }
 
@@ -960,6 +968,38 @@ mod tests {
             info.sha256.as_deref(),
             Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         );
+    }
+
+    #[test]
+    fn parse_release_json_extracts_whats_new_body_only_and_falls_back_on_legacy() {
+        let base = format!("https://{WEB_HOST}/{REPO_SLUG}/releases");
+        let with_notes = serde_json::json!({
+            "tag_name": "v0.4.0",
+            "html_url": format!("{base}/tag/v0.4.0"),
+            "body": "## GogoIsland v0.4.0 (Pre-release)\n\n### What's New\n\n- feat(ui): click mode (#41)\n\n### Windows x64 (Rust Native)\n\nCommit sumber terverifikasi: `abc1234`",
+            "assets": [{
+                "name": "GogoIsland-v0.4.0-win-x64.zip",
+                "browser_download_url": format!("{base}/download/v0.4.0/GogoIsland-v0.4.0-win-x64.zip")
+            }]
+        })
+        .to_string();
+        let info = parse_release_json(&with_notes, "0.3.6").unwrap().unwrap();
+        let preview = info.body.expect("preview should be extracted");
+        assert!(preview.contains("Click mode"));
+        assert!(!preview.contains("Commit sumber terverifikasi"));
+
+        let legacy_only = serde_json::json!({
+            "tag_name": "v0.4.0",
+            "html_url": format!("{base}/tag/v0.4.0"),
+            "body": "## GogoIsland v0.4.0 (Pre-release)\n\n### Windows x64 (Rust Native)\n\nCommit sumber terverifikasi: `abc1234`",
+            "assets": [{
+                "name": "GogoIsland-v0.4.0-win-x64.zip",
+                "browser_download_url": format!("{base}/download/v0.4.0/GogoIsland-v0.4.0-win-x64.zip")
+            }]
+        })
+        .to_string();
+        let info = parse_release_json(&legacy_only, "0.3.6").unwrap().unwrap();
+        assert_eq!(info.body, None);
     }
 
     #[test]

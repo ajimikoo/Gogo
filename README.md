@@ -12,12 +12,9 @@ A lightweight, pure-native **Windows 10/11 Dynamic Island** utility built in **R
   <a href="https://github.com/ajimikoo/GogoIsland/releases/latest">
     <img src="https://img.shields.io/github/v/release/ajimikoo/GogoIsland?style=for-the-badge&logo=github&label=Release&color=0A84FF" alt="Latest Release" />
   </a>
-  <a href="https://github.com/ajimikoo/GogoIsland/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/ajimikoo/GogoIsland/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
+  <a href="https://github.com/ajimikoo/GogoIsland/releases">
+    <img src="https://img.shields.io/github/downloads/ajimikoo/GogoIsland/total?style=for-the-badge&label=Downloads&color=30D158" alt="Total Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows 10/11 x64" />
-  <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584?style=for-the-badge&logo=rust&logoColor=black" alt="Pure Native Rust" />
-  <img src="https://img.shields.io/badge/Binary-~1.0%20MiB-30D158?style=for-the-badge" alt="Binary Size ~1.0 MiB" />
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/ajimikoo/GogoIsland?style=for-the-badge&color=5E5CE6" alt="GPL-3.0 License" />
   </a>
@@ -54,6 +51,12 @@ Grab the latest build from the **Releases** page on GitHub:
 
 - **Per-User Installer** (`GogoIsland-v*-Setup.exe`) — recommended for new installs; installs under `%LOCALAPPDATA%\GogoIsland` with no administrator/UAC prompt required.
 - **Portable Archive** (`GogoIsland-v*-win-x64.zip`) — extract and run `GogoIsland.exe` directly from any folder.
+
+New installations start with Windows by default. You can clear the startup option in the installer or turn it off under **Settings → Behavior**. The standalone app registers its current executable on first launch, so extract it to its intended location first. The global shortcut (`Alt + Shift + I`) is off by default.
+
+Choose **Settings → Appearance → Scale** to switch between 70%, 80%, 90% (default), 100%, and 120%. Existing saved scale and shortcut preferences are preserved.
+
+Hover opens the island after 60 ms by default. Under **Settings → Behavior**, choose 60, 100, 200, or 290 ms, or switch to Click to disable hover opening.
 
 GogoIsland includes an optional, passive update check once every 24 hours on startup (toggleable anytime in **Settings → About**).
 

@@ -7,6 +7,7 @@ use crate::core::model::Language;
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
     MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
@@ -273,69 +274,172 @@ pub fn monitor_label(info: &MonitorInfo) -> String {
     )
 }
 
-/// Detect whether the foreground window is a borderless/fullscreen application
-/// on its monitor, mirroring the C++ implementation while also skipping our
-/// own process and desktop/taskbar shell windows.
-pub fn is_fullscreen_foreground(ignore_hwnd: HWND) -> bool {
+/// Pure snapshot of a foreground window used to classify fullscreen and
+/// maximized state deterministically without calling Win32 APIs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForegroundWindowFacts {
+    pub is_valid: bool,
+    pub is_ignored_or_own_process: bool,
+    pub is_visible: bool,
+    pub is_iconic: bool,
+    pub is_shell_window: bool,
+    pub is_cloaked: bool,
+    pub is_zoomed: bool,
+    pub has_caption: bool,
+    pub window_rect: (i32, i32, i32, i32),
+    pub window_monitor_rect: (i32, i32, i32, i32),
+    pub window_monitor_handle: isize,
+    pub island_monitor_handle: isize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ForegroundWindowState {
+    pub fullscreen: bool,
+    pub maximized_on_island_monitor: bool,
+}
+
+/// Classify whether a foreground window is fullscreen or actively maximized on
+/// the island's monitor.
+///
+/// Rules:
+/// - Desktop, taskbar, cloaked, minimized, hidden, ignored, and own-process
+///   windows never trigger suppression.
+/// - Borderless/true fullscreen windows take priority and are NOT reported as
+///   maximized.
+/// - Maximized requires `IsZoomed == true` (excluding snapped halves,
+///   quadrants, and manually resized windows) and matching `HMONITOR` with the
+///   island monitor.
+pub fn classify_foreground_window(facts: &ForegroundWindowFacts) -> ForegroundWindowState {
+    if !facts.is_valid
+        || facts.is_ignored_or_own_process
+        || !facts.is_visible
+        || facts.is_iconic
+        || facts.is_shell_window
+        || facts.is_cloaked
+    {
+        return ForegroundWindowState::default();
+    }
+
+    let (wl, wt, wr, wb) = facts.window_rect;
+    let (ml, mt, mr, mb) = facts.window_monitor_rect;
+    let tol = 2;
+    let covers_monitor = wl <= ml + tol && wt <= mt + tol && wr >= mr - tol && wb >= mb - tol;
+
+    // Maximized normal windows with a caption stop at the work area; borderless
+    // fullscreen games/videos cover the full monitor rect (or lack WS_CAPTION).
+    let is_fullscreen = covers_monitor && !(facts.has_caption && facts.is_zoomed);
+    if is_fullscreen {
+        return ForegroundWindowState {
+            fullscreen: true,
+            maximized_on_island_monitor: false,
+        };
+    }
+
+    let same_monitor = facts.window_monitor_handle != 0
+        && facts.island_monitor_handle != 0
+        && facts.window_monitor_handle == facts.island_monitor_handle;
+    if facts.is_zoomed && same_monitor {
+        return ForegroundWindowState {
+            fullscreen: false,
+            maximized_on_island_monitor: true,
+        };
+    }
+
+    ForegroundWindowState::default()
+}
+
+/// Query foreground window fullscreen and maximized-on-island-monitor state.
+pub fn query_foreground_window_state(
+    ignore_hwnd: HWND,
+    island_monitor: HMONITOR,
+) -> ForegroundWindowState {
     unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() || fg == ignore_hwnd {
-            return false;
+            return ForegroundWindowState::default();
         }
 
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(fg, Some(&mut pid));
         if pid != 0 && pid == GetCurrentProcessId() {
-            return false;
+            return ForegroundWindowState::default();
         }
 
         if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
-            return false;
+            return ForegroundWindowState::default();
         }
 
         let mut cls_buf = [0u16; 64];
         let len = GetClassNameW(fg, &mut cls_buf);
-        if len > 0 {
+        let is_shell_window = if len > 0 {
             let len = (len as usize).min(cls_buf.len());
             let cls = String::from_utf16_lossy(&cls_buf[..len]);
-            if matches!(
+            matches!(
                 cls.as_str(),
                 "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-            ) {
-                return false;
-            }
+            )
+        } else {
+            false
+        };
+        if is_shell_window {
+            return ForegroundWindowState::default();
+        }
+
+        let mut cloaked: u32 = 0;
+        let is_cloaked = DwmGetWindowAttribute(
+            fg,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+            size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0;
+        if is_cloaked {
+            return ForegroundWindowState::default();
         }
 
         let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONULL);
         if fg_mon.0.is_null() {
-            return false;
+            return ForegroundWindowState::default();
         }
         let mut mi = MONITORINFOEXW::default();
         mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         if !GetMonitorInfoW(fg_mon, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
-            return false;
+            return ForegroundWindowState::default();
         }
         let mon_rect = mi.monitorInfo.rcMonitor;
 
         let mut wr = RECT::default();
         if GetWindowRect(fg, &mut wr).is_err() {
-            return false;
+            return ForegroundWindowState::default();
         }
 
-        // Maximized normal windows with a caption/frame stop at the work area;
-        // they are not fullscreen (borderless games have no WS_CAPTION).
         let style = GetWindowLongW(fg, GWL_STYLE) as u32;
-        let caption = WS_CAPTION.0;
-        if (style & caption) == caption && IsZoomed(fg).as_bool() {
-            return false;
-        }
+        let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+        let is_zoomed = IsZoomed(fg).as_bool();
 
-        let tol = 2;
-        wr.left <= mon_rect.left + tol
-            && wr.top <= mon_rect.top + tol
-            && wr.right >= mon_rect.right - tol
-            && wr.bottom >= mon_rect.bottom - tol
+        classify_foreground_window(&ForegroundWindowFacts {
+            is_valid: true,
+            is_ignored_or_own_process: false,
+            is_visible: true,
+            is_iconic: false,
+            is_shell_window: false,
+            is_cloaked: false,
+            is_zoomed,
+            has_caption,
+            window_rect: (wr.left, wr.top, wr.right, wr.bottom),
+            window_monitor_rect: (mon_rect.left, mon_rect.top, mon_rect.right, mon_rect.bottom),
+            window_monitor_handle: fg_mon.0 as isize,
+            island_monitor_handle: island_monitor.0 as isize,
+        })
     }
+}
+
+/// Detect whether the foreground window is a borderless/fullscreen application
+/// on its monitor, mirroring the C++ implementation while also skipping our
+/// own process and desktop/taskbar shell windows.
+pub fn is_fullscreen_foreground(ignore_hwnd: HWND) -> bool {
+    query_foreground_window_state(ignore_hwnd, HMONITOR::default()).fullscreen
 }
 
 /// Local wall-clock hour, minute and 24-hour `"HH:MM"` text.
@@ -718,6 +822,136 @@ mod tests {
     #[test]
     fn fullscreen_probe_does_not_panic() {
         let _ = is_fullscreen_foreground(HWND::default());
+        let _ = query_foreground_window_state(HWND::default(), HMONITOR::default());
+    }
+
+    #[test]
+    fn classify_foreground_window_distinguishes_fullscreen_maximized_snapped_and_monitors() {
+        let base = ForegroundWindowFacts {
+            is_valid: true,
+            is_ignored_or_own_process: false,
+            is_visible: true,
+            is_iconic: false,
+            is_shell_window: false,
+            is_cloaked: false,
+            is_zoomed: false,
+            has_caption: true,
+            window_rect: (0, 0, 1920, 1032),
+            window_monitor_rect: (0, 0, 1920, 1080),
+            window_monitor_handle: 100,
+            island_monitor_handle: 100,
+        };
+
+        // Maximized normal window on island monitor.
+        let maximized = ForegroundWindowFacts {
+            is_zoomed: true,
+            ..base
+        };
+        assert_eq!(
+            classify_foreground_window(&maximized),
+            ForegroundWindowState {
+                fullscreen: false,
+                maximized_on_island_monitor: true,
+            }
+        );
+
+        // Maximized window on a different monitor must NOT suppress.
+        let other_mon = ForegroundWindowFacts {
+            is_zoomed: true,
+            window_monitor_handle: 200,
+            ..base
+        };
+        assert_eq!(
+            classify_foreground_window(&other_mon),
+            ForegroundWindowState::default()
+        );
+
+        // Snapped left half / quadrant / manually resized filling work area (not zoomed).
+        for rect in [(0, 0, 960, 1032), (960, 0, 1920, 516), (0, 0, 1920, 1032)] {
+            let snapped = ForegroundWindowFacts {
+                is_zoomed: false,
+                window_rect: rect,
+                ..base
+            };
+            assert_eq!(
+                classify_foreground_window(&snapped),
+                ForegroundWindowState::default()
+            );
+        }
+
+        // Borderless fullscreen game/video takes priority over maximized.
+        let borderless_fs = ForegroundWindowFacts {
+            has_caption: false,
+            is_zoomed: true,
+            window_rect: (0, 0, 1920, 1080),
+            ..base
+        };
+        assert_eq!(
+            classify_foreground_window(&borderless_fs),
+            ForegroundWindowState {
+                fullscreen: true,
+                maximized_on_island_monitor: false,
+            }
+        );
+
+        // Frameless maximized app stopping at work area counts as maximized.
+        let frameless_max = ForegroundWindowFacts {
+            has_caption: false,
+            is_zoomed: true,
+            window_rect: (0, 0, 1920, 1032),
+            ..base
+        };
+        assert_eq!(
+            classify_foreground_window(&frameless_max),
+            ForegroundWindowState {
+                fullscreen: false,
+                maximized_on_island_monitor: true,
+            }
+        );
+
+        // Maximized window covering full monitor with caption (e.g. hidden taskbar).
+        let max_hidden_taskbar = ForegroundWindowFacts {
+            has_caption: true,
+            is_zoomed: true,
+            window_rect: (0, 0, 1920, 1080),
+            ..base
+        };
+        assert_eq!(
+            classify_foreground_window(&max_hidden_taskbar),
+            ForegroundWindowState {
+                fullscreen: false,
+                maximized_on_island_monitor: true,
+            }
+        );
+
+        // Shell, cloaked, minimized, hidden, and own-process windows are ignored.
+        for ignored in [
+            ForegroundWindowFacts {
+                is_shell_window: true,
+                ..maximized
+            },
+            ForegroundWindowFacts {
+                is_cloaked: true,
+                ..maximized
+            },
+            ForegroundWindowFacts {
+                is_iconic: true,
+                ..maximized
+            },
+            ForegroundWindowFacts {
+                is_visible: false,
+                ..maximized
+            },
+            ForegroundWindowFacts {
+                is_ignored_or_own_process: true,
+                ..maximized
+            },
+        ] {
+            assert_eq!(
+                classify_foreground_window(&ignored),
+                ForegroundWindowState::default()
+            );
+        }
     }
 
     #[test]

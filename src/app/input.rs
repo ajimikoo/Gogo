@@ -72,10 +72,8 @@ impl App {
         if id == WM_MOUSEMOVE && inside && !self.sm.state().hover_inside {
             let s = self.sm.state();
             let is_smart_peek = s.visual_state == VisualState::SmartPeek;
+            let is_click_mode = s.config.open_mode == IslandOpenMode::Click;
             let delay_ms = s.config.hover_open_delay_ms;
-            let use_hover_delay =
-                self.services.is_some() && !s.panel_open && !is_smart_peek && delay_ms > 0;
-            let arm_expand_hover = is_smart_peek && self.services.is_some();
             let mut tracking = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -85,16 +83,41 @@ impl App {
             unsafe {
                 let _ = TrackMouseEvent(&mut tracking);
             }
-            if (use_hover_delay || arm_expand_hover) && delay_ms > 0 {
-                if self
-                    .scheduler
-                    .deadline_ms(TaskKey::Shell(ShellTaskId::HoverOpen))
-                    .is_none()
+            if is_click_mode {
+                let show_hand = !s.panel_open
+                    && matches!(
+                        s.visual_state,
+                        VisualState::Idle | VisualState::CompactMusic | VisualState::SmartPeek
+                    );
+                self.arm_shell(ShellTaskId::HoverOpen, None);
+                self.hand = show_hand;
+                self.hover(true);
+            } else if is_smart_peek {
+                // Peek immediately on entering the top trigger zone, then re-arm HoverOpen
+                // so staying inside smoothly glides Smart Peek -> Compact -> Expanded.
+                self.hover(true);
+                let s = self.sm.state();
+                if self.services.is_some()
+                    && s.fullscreen_peeked
+                    && !s.panel_open
+                    && s.hover_inside
+                    && delay_ms > 0
                 {
                     self.arm_shell(ShellTaskId::HoverOpen, Some(t + delay_ms as u64));
                 }
             } else {
-                self.hover(true);
+                let use_hover_delay = self.services.is_some() && !s.panel_open && delay_ms > 0;
+                if use_hover_delay {
+                    if self
+                        .scheduler
+                        .deadline_ms(TaskKey::Shell(ShellTaskId::HoverOpen))
+                        .is_none()
+                    {
+                        self.arm_shell(ShellTaskId::HoverOpen, Some(t + delay_ms as u64));
+                    }
+                } else {
+                    self.hover(true);
+                }
             }
             if !self.sm.state().panel_open && self.sm.state().visual_state != VisualState::Hud {
                 return;
@@ -115,7 +138,15 @@ impl App {
             s.grid_modes.len() as i32,
             s.media.is_some(),
         );
-        self.hand = zone.is_control();
+        let click_compact_target = s.config.open_mode == IslandOpenMode::Click
+            && !s.panel_open
+            && inside
+            && !zone.is_control()
+            && matches!(
+                s.visual_state,
+                VisualState::Idle | VisualState::CompactMusic | VisualState::SmartPeek
+            );
+        self.hand = zone.is_control() || click_compact_target;
         let hovered_changed = id == WM_MOUSEMOVE && zone != s.hovered_zone;
         if hovered_changed {
             self.dispatch(PointerZoneChanged(zone));
@@ -177,12 +208,39 @@ impl App {
                     });
                 }
                 self.pressed = zone;
+                self.compact_press = false;
                 self.focus = Outside;
                 unsafe {
                     SetCapture(self.hwnd);
                 }
             }
+            WM_LBUTTONDOWN if click_compact_target => {
+                self.compact_press = true;
+                self.pressed = Outside;
+                self.focus = Outside;
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                return;
+            }
             WM_LBUTTONDOWN => return,
+            WM_LBUTTONUP if self.compact_press => {
+                self.compact_press = false;
+                unsafe {
+                    if GetCapture() == self.hwnd {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                if inside
+                    && !self.sm.state().panel_open
+                    && self.sm.state().config.open_mode == IslandOpenMode::Click
+                {
+                    self.dispatch(CompactClicked);
+                } else if !inside {
+                    self.hover(false);
+                }
+                return;
+            }
             _ => {}
         }
         if let Some(mut drag) = self.picker_drag.take().filter(|_| s.mode_grid_open) {
@@ -339,6 +397,9 @@ impl App {
                 }
                 TaskKey::Shell(ShellTaskId::HoverOpen) => {
                     let s = self.sm.state();
+                    if s.config.open_mode != IslandOpenMode::Hover {
+                        continue;
+                    }
                     let (x, y) = cursor_pos();
                     if self.pressed == Outside
                         && self.inside(x, y)
@@ -398,7 +459,7 @@ impl App {
         self.dispatch(clock());
         self.dispatch(SetHighContrast(high_contrast()));
         self.dispatch(SetSystemReducedMotion(is_system_reduced_motion_active()));
-        self.dispatch(FullscreenChanged(is_fullscreen_foreground(self.hwnd)));
+        self.sync_foreground_window_state();
     }
     pub(super) fn handle(&mut self, id: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         match id {
@@ -421,6 +482,7 @@ impl App {
             WM_CAPTURECHANGED => {
                 let active = self.pressed.is_control();
                 self.pressed = Outside;
+                self.compact_press = false;
                 if self.picker_drag.take().is_some() || active {
                     self.draw();
                 }
@@ -438,6 +500,7 @@ impl App {
             WM_HOTKEY if w.0 == 2 => self.dispatch(ToggleFullscreenPeek),
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
                 let _ = self.position();
+                self.sync_foreground_window_state();
             }
             WM_TIMECHANGE | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => self.system_update(),
             WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
@@ -481,7 +544,23 @@ impl App {
                 }
                 return Some(1);
             }
-            FOREGROUND => self.dispatch(FullscreenChanged(is_fullscreen_foreground(self.hwnd))),
+            FOREGROUND => self.sync_foreground_window_state(),
+            FOREGROUND_ACTIVATED => {
+                self.sync_foreground_window_state();
+                self.overlay.repair_z_order();
+            }
+            OUTSIDE_CLICK => {
+                let x = l.0 as i16 as i32;
+                let y = (l.0 >> 16) as i16 as i32;
+                let s = self.sm.state();
+                if s.config.open_mode == IslandOpenMode::Click
+                    && !s.panel_pinned
+                    && (s.panel_open || s.fullscreen_peeked)
+                    && !self.inside(x, y)
+                {
+                    self.dispatch(ClickedOutside);
+                }
+            }
             SETTINGS => {
                 for a in ACTIONS.with(|q| q.take()) {
                     match a {
@@ -500,6 +579,22 @@ impl App {
                             }
                         }
                         SettingsAction::CheckUpdate => {
+                            // Manual check from About NEVER installs, restarts, or opens a link.
+                            if !matches!(
+                                self.updater.status(),
+                                UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+                            ) {
+                                self.updater.check_now();
+                                self.dispatch(RecordUpdateCheck(unix_now_sec()));
+                            }
+                            if let Some(win) = &mut self.settings {
+                                win.apply(&widgets::settings_with_update(
+                                    &self.sm.state().config,
+                                    &self.updater.status(),
+                                ));
+                            }
+                        }
+                        SettingsAction::ApplyUpdate => {
                             match self.updater.status() {
                                 UpdateStatus::Available(_) => self.updater.install_available(),
                                 UpdateStatus::ReadOnlyDir { html_url, .. } => {
@@ -515,10 +610,7 @@ impl App {
                                         );
                                     }
                                 }
-                                _ => {
-                                    self.updater.check_now();
-                                    self.dispatch(RecordUpdateCheck(unix_now_sec()));
-                                }
+                                _ => {}
                             }
                             if let Some(win) = &mut self.settings {
                                 win.apply(&widgets::settings_with_update(
@@ -527,7 +619,49 @@ impl App {
                                 ));
                             }
                         }
+                        SettingsAction::OpenRepo => {
+                            let url_w = windows::core::HSTRING::from(
+                                "https://github.com/ajimikoo/GogoIsland",
+                            );
+                            unsafe {
+                                let _ = windows::Win32::UI::Shell::ShellExecuteW(
+                                    Some(self.hwnd),
+                                    w!("open"),
+                                    &url_w,
+                                    windows::core::PCWSTR::null(),
+                                    windows::core::PCWSTR::null(),
+                                    SW_SHOWNORMAL,
+                                );
+                            }
+                        }
+                        SettingsAction::OpenChangelog => {
+                            let url_w = windows::core::HSTRING::from(
+                                "https://github.com/ajimikoo/GogoIsland/blob/main/CHANGELOG.md",
+                            );
+                            unsafe {
+                                let _ = windows::Win32::UI::Shell::ShellExecuteW(
+                                    Some(self.hwnd),
+                                    w!("open"),
+                                    &url_w,
+                                    windows::core::PCWSTR::null(),
+                                    windows::core::PCWSTR::null(),
+                                    SW_SHOWNORMAL,
+                                );
+                            }
+                        }
+                        SettingsAction::MarkChangelogSeen => {
+                            self.dispatch(MarkChangelogSeen(env!("CARGO_PKG_VERSION").to_string()));
+                            if let Some(win) = &mut self.settings {
+                                win.apply(&widgets::settings_with_update(
+                                    &self.sm.state().config,
+                                    &self.updater.status(),
+                                ));
+                            }
+                        }
                         other => {
+                            if matches!(other, SettingsAction::ResetDefaults) {
+                                let _ = set_startup_enabled(true);
+                            }
                             if let Some(e) = widgets::setting_event(other, &self.sm.state().config)
                             {
                                 self.dispatch(e);
@@ -589,16 +723,33 @@ impl App {
                         &mut size,
                         std::mem::size_of::<RAWINPUTHEADER>() as u32,
                     );
-                    if read != u32::MAX
-                        && raw.header.dwType == RIM_TYPEKEYBOARD.0
-                        && raw.data.keyboard.VKey == VK_CAPITAL.0
-                    {
+                    if read != u32::MAX && raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+                        let vkey = raw.data.keyboard.VKey;
                         let down = raw.data.keyboard.Flags & 1 == 0;
-                        if down && !self.caps_down {
-                            self.caps_on = !self.caps_on;
-                            self.dispatch(CapsLock(self.caps_on));
+                        if vkey == VK_CAPITAL.0 {
+                            if down && !self.caps_down {
+                                self.caps_on = !self.caps_on;
+                                self.dispatch(CapsLock(self.caps_on));
+                            }
+                            self.caps_down = down;
+                        } else if vkey == VK_ESCAPE.0 && down {
+                            let s = self.sm.state();
+                            let has_persistent_hud =
+                                s.hud.as_ref().is_some_and(|h| h.expires_ms == u64::MAX);
+                            if s.config.open_mode == IslandOpenMode::Click
+                                && (s.panel_open || s.fullscreen_peeked)
+                                && !has_persistent_hud
+                            {
+                                let fg = GetForegroundWindow();
+                                let mut fg_pid = 0u32;
+                                GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                                if fg_pid
+                                    != windows::Win32::System::Threading::GetCurrentProcessId()
+                                {
+                                    self.dispatch(EscapePressed);
+                                }
+                            }
                         }
-                        self.caps_down = down;
                     }
                 }
                 return None;

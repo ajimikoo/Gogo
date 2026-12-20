@@ -43,7 +43,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "autostart"; Description: "Start GogoIsland automatically with Windows"; GroupDescription: "Startup:"; Flags: unchecked
+Name: "autostart"; Description: "Start GogoIsland automatically with Windows"; GroupDescription: "Startup:"
 
 [Files]
 Source: "{#ExePath}"; DestDir: "{app}"; DestName: "GogoIsland.exe"; Flags: ignoreversion

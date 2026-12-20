@@ -24,8 +24,8 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
 
 use crate::core::model::{
-    AppConfig, FullscreenStyle, Language, OverlayShape, PanelScale, PanelTab, SurfaceSkin,
-    DEFAULT_WIDGET_ORDER,
+    AppConfig, FullscreenStyle, IslandOpenMode, Language, OverlayShape, PanelScale, PanelTab,
+    SurfaceSkin, DEFAULT_HOVER_OPEN_DELAY_MS, DEFAULT_WIDGET_ORDER,
 };
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -68,12 +68,15 @@ struct ConfigDto<'a> {
     auto_hide_fullscreen: bool,
     fullscreen_style: FullscreenStyle,
     hover_open_delay_ms: u32,
+    open_mode: IslandOpenMode,
+    auto_hide_maximized: bool,
     auto_check_updates: bool,
     last_update_check_sec: u64,
     quiet_focus_mode: bool,
     daily_focus_date: &'a str,
     daily_focus_sessions: u32,
     daily_focus_minutes: u32,
+    last_seen_changelog_version: &'a str,
 }
 
 impl<'a> ConfigDto<'a> {
@@ -83,6 +86,8 @@ impl<'a> ConfigDto<'a> {
             OverlayShape::Capsule => "capsule",
         };
         let scale = match cfg.scale {
+            PanelScale::Tiny => "tiny",
+            PanelScale::ExtraSmall => "extra_small",
             PanelScale::Small => "small",
             PanelScale::Standard => "standard",
             PanelScale::Large => "large",
@@ -113,12 +118,15 @@ impl<'a> ConfigDto<'a> {
             auto_hide_fullscreen: cfg.auto_hide_fullscreen,
             fullscreen_style: cfg.fullscreen_style,
             hover_open_delay_ms: cfg.hover_open_delay_ms,
+            open_mode: cfg.open_mode,
+            auto_hide_maximized: cfg.auto_hide_maximized,
             auto_check_updates: cfg.auto_check_updates,
             last_update_check_sec: cfg.last_update_check_sec,
             quiet_focus_mode: cfg.quiet_focus_mode,
             daily_focus_date: cfg.daily_focus_date.as_str(),
             daily_focus_sessions: cfg.daily_focus_sessions,
             daily_focus_minutes: cfg.daily_focus_minutes,
+            last_seen_changelog_version: cfg.last_seen_changelog_version.as_str(),
         }
     }
 }
@@ -231,10 +239,11 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     let mut cfg = fallback.clone();
     if let Some(skin) = obj
         .get("surface_skin")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .and_then(|v| serde_json::from_value::<SurfaceSkin>(v.clone()).ok())
     {
-        cfg.surface_skin = skin;
+        cfg.surface_skin = skin.normalize_supported();
     }
+    cfg.surface_skin = cfg.surface_skin.normalize_supported();
     if let Some(order) = obj
         .get("widget_order")
         .and_then(|v| serde_json::from_value::<[PanelTab; 3]>(v.clone()).ok())
@@ -260,6 +269,8 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     }
     if let Some(s) = obj.get("scale").and_then(|v| v.as_str()) {
         match s.to_ascii_lowercase().as_str() {
+            "tiny" => cfg.scale = PanelScale::Tiny,
+            "extra_small" => cfg.scale = PanelScale::ExtraSmall,
             "small" => cfg.scale = PanelScale::Small,
             "large" => cfg.scale = PanelScale::Large,
             "auto" => cfg.scale = PanelScale::Standard,
@@ -314,6 +325,9 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     if let Some(b) = obj.get("auto_hide_fullscreen").and_then(|v| v.as_bool()) {
         cfg.auto_hide_fullscreen = b;
     }
+    if let Some(b) = obj.get("auto_hide_maximized").and_then(|v| v.as_bool()) {
+        cfg.auto_hide_maximized = b;
+    }
     if let Some(s) = obj.get("fullscreen_style").and_then(|v| v.as_str()) {
         match s.to_ascii_lowercase().as_str() {
             "smart_peek" | "smartpeek" => cfg.fullscreen_style = FullscreenStyle::SmartPeek,
@@ -321,13 +335,14 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
             _ => {}
         }
     }
-    if let Some(ms) = obj.get("hover_open_delay_ms").and_then(|v| v.as_u64()) {
-        match ms {
-            60 | 100 | 200 | 290 => cfg.hover_open_delay_ms = ms as u32,
-            280 => cfg.hover_open_delay_ms = 200,
+    if let Some(s) = obj.get("open_mode").and_then(|v| v.as_str()) {
+        match s.to_ascii_lowercase().as_str() {
+            "hover" => cfg.open_mode = IslandOpenMode::Hover,
+            "click" => cfg.open_mode = IslandOpenMode::Click,
             _ => {}
         }
     }
+    cfg.hover_open_delay_ms = DEFAULT_HOVER_OPEN_DELAY_MS;
     if let Some(b) = obj.get("auto_check_updates").and_then(|v| v.as_bool()) {
         cfg.auto_check_updates = b;
     }
@@ -345,6 +360,12 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     }
     if let Some(n) = obj.get("daily_focus_minutes").and_then(|v| v.as_u64()) {
         cfg.daily_focus_minutes = n.min(u32::MAX as u64) as u32;
+    }
+    if let Some(s) = obj
+        .get("last_seen_changelog_version")
+        .and_then(|v| v.as_str())
+    {
+        cfg.last_seen_changelog_version = s.to_string();
     }
 
     LoadedSettings {
@@ -599,12 +620,19 @@ mod tests {
     #[test]
     fn scale_migrates_auto_to_standard() {
         use PanelScale::*;
-        assert_eq!(AppConfig::default().scale, Standard);
+        assert_eq!(AppConfig::default().scale, Small);
+        assert!(!AppConfig::default().hotkey_enabled);
+        assert_eq!(
+            PanelScale::ALL.map(PanelScale::factor),
+            [0.7, 0.8, 0.9, 1.0, 1.2]
+        );
         assert_eq!(Large.factor(), 1.2);
         let dir = std::env::temp_dir().join(format!("gogo-scale-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         for (key, scale) in [
+            ("tiny", Tiny),
+            ("extra_small", ExtraSmall),
             ("small", Small),
             ("standard", Standard),
             ("large", Large),
@@ -613,9 +641,40 @@ mod tests {
             fs::write(&path, format!(r#"{{"scale":"{key}"}}"#)).unwrap();
             let cfg = load_config_from_path(&path, &AppConfig::default());
             assert_eq!(cfg.scale, scale);
+            assert!(save_config_to_path(&path, &cfg));
+            assert_eq!(
+                load_config_from_path(&path, &AppConfig::default()).scale,
+                scale
+            );
         }
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn legacy_skin_and_hover_delay_auto_migrate() {
+        let dir = temp_test_dir("legacy_skin_and_delay");
+        let path = dir.join("settings.json");
+
+        for (raw_skin, raw_delay, expected_skin) in [
+            ("frosted_glass", 290, SurfaceSkin::AppleOled),
+            ("frost_light", 200, SurfaceSkin::WarmPaper),
+            ("warm_paper", 100, SurfaceSkin::WarmPaper),
+            ("apple_oled", 280, SurfaceSkin::AppleOled),
+        ] {
+            fs::write(
+                &path,
+                format!(
+                    r#"{{"version": 1, "surface_skin": "{raw_skin}", "hover_open_delay_ms": {raw_delay}}}"#
+                ),
+            )
+            .unwrap();
+            let loaded = load_config_from_path(&path, &AppConfig::default());
+            assert_eq!(loaded.surface_skin, expected_skin);
+            assert_eq!(loaded.hover_open_delay_ms, DEFAULT_HOVER_OPEN_DELAY_MS);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn all_nondefault_config() -> AppConfig {
         AppConfig {
             surface_skin: SurfaceSkin::WarmPaper,
@@ -636,14 +695,17 @@ mod tests {
             lyrics_enabled: true,
             lyrics_online_enabled: true,
             auto_hide_fullscreen: false,
+            auto_hide_maximized: true,
             fullscreen_style: FullscreenStyle::TotalHide,
-            hover_open_delay_ms: 200,
+            open_mode: IslandOpenMode::Click,
+            hover_open_delay_ms: DEFAULT_HOVER_OPEN_DELAY_MS,
             auto_check_updates: false,
             last_update_check_sec: 1_700_000_123,
             quiet_focus_mode: true,
             daily_focus_date: "2026-12-20".to_string(),
             daily_focus_sessions: 3,
             daily_focus_minutes: 150,
+            last_seen_changelog_version: "0.3.6".to_string(),
         }
     }
 
@@ -683,6 +745,8 @@ mod tests {
             "\"auto_hide_fullscreen\"",
             "\"fullscreen_style\"",
             "\"hover_open_delay_ms\"",
+            "\"open_mode\"",
+            "\"auto_hide_maximized\"",
         ];
         let mut last = 0usize;
         for key in keys {
@@ -701,7 +765,7 @@ mod tests {
         assert!(save_config_to_path(&default_path, &AppConfig::default()));
         let default_text = fs::read_to_string(&default_path).unwrap();
         assert!(default_text.contains("\"shape\": \"notch\""));
-        assert!(default_text.contains("\"scale\": \"standard\""));
+        assert!(default_text.contains("\"scale\": \"small\""));
         assert!(default_text.contains("\"language\": \"id\""));
 
         let _ = fs::remove_dir_all(&dir);
@@ -742,6 +806,40 @@ mod tests {
         let empty_path = dir.join("empty.json");
         fs::write(&empty_path, "{}").unwrap();
         assert_eq!(load_config_from_path(&empty_path, &fallback), fallback);
+
+        // Legacy settings without open_mode or auto_hide_maximized load defaults.
+        let legacy_path = dir.join("legacy.json");
+        fs::write(
+            &legacy_path,
+            r#"{"version": 1, "auto_hide_fullscreen": false, "hover_open_delay_ms": 100}"#,
+        )
+        .unwrap();
+        let legacy = load_config_from_path(&legacy_path, &AppConfig::default());
+        assert_eq!(legacy.open_mode, IslandOpenMode::Hover);
+        assert!(!legacy.auto_hide_maximized);
+        assert!(!legacy.auto_hide_fullscreen);
+        assert_eq!(legacy.hover_open_delay_ms, DEFAULT_HOVER_OPEN_DELAY_MS);
+
+        // Case-insensitive open_mode and invalid values preserve fallback.
+        let case_path = dir.join("open_mode_case.json");
+        fs::write(
+            &case_path,
+            r#"{"version": 1, "open_mode": "Click", "auto_hide_maximized": true}"#,
+        )
+        .unwrap();
+        let parsed = load_config_from_path(&case_path, &AppConfig::default());
+        assert_eq!(parsed.open_mode, IslandOpenMode::Click);
+        assert!(parsed.auto_hide_maximized);
+
+        let bad_path = dir.join("open_mode_bad.json");
+        fs::write(
+            &bad_path,
+            r#"{"version": 1, "open_mode": "double_click", "auto_hide_maximized": "yes"}"#,
+        )
+        .unwrap();
+        let kept = load_config_from_path(&bad_path, &parsed);
+        assert_eq!(kept.open_mode, IslandOpenMode::Click);
+        assert!(kept.auto_hide_maximized);
 
         // Missing file returns fallback silently without creating a backup.
         let missing = dir.join("does-not-exist.json");

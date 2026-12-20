@@ -602,8 +602,34 @@ impl Worker {
         let deadline = Instant::now() + Duration::from_millis(1500);
         match action {
             Action::PlayPause => {
-                if let Ok(op) = session.TryTogglePlayPauseAsync() {
-                    let _ = wait_completed(&op, deadline, &self.shared);
+                let playback_info = session.GetPlaybackInfo().ok();
+                let playing = playback_info
+                    .as_ref()
+                    .and_then(|info| info.PlaybackStatus().ok())
+                    .map(|status| {
+                        status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+                    })
+                    .unwrap_or(false);
+                let controls = playback_info.as_ref().and_then(|info| info.Controls().ok());
+                let (can_toggle, can_pause, can_play) = match controls {
+                    Some(c) => (
+                        c.IsPlayPauseToggleEnabled().unwrap_or(false),
+                        c.IsPauseEnabled().unwrap_or(false),
+                        c.IsPlayEnabled().unwrap_or(false),
+                    ),
+                    None => (false, false, false),
+                };
+                for &method in choose_play_pause_methods(playing, can_toggle, can_pause, can_play) {
+                    let op = match method {
+                        PlayPauseMethod::Pause => session.TryPauseAsync(),
+                        PlayPauseMethod::Play => session.TryPlayAsync(),
+                        PlayPauseMethod::Toggle => session.TryTogglePlayPauseAsync(),
+                    };
+                    if let Ok(op) = op {
+                        if wait_completed(&op, deadline, &self.shared) == Some(true) {
+                            break;
+                        }
+                    }
                 }
                 self.shared.schedule_refresh(false);
             }
@@ -1131,6 +1157,32 @@ fn controls_are_controllable(
         || controls.IsPlaybackPositionEnabled().unwrap_or(false)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayPauseMethod {
+    Pause,
+    Play,
+    Toggle,
+}
+
+fn choose_play_pause_methods(
+    playing: bool,
+    _can_toggle: bool,
+    can_pause: bool,
+    can_play: bool,
+) -> &'static [PlayPauseMethod] {
+    if playing {
+        if can_pause {
+            &[PlayPauseMethod::Pause, PlayPauseMethod::Toggle]
+        } else {
+            &[PlayPauseMethod::Toggle, PlayPauseMethod::Pause]
+        }
+    } else if can_play {
+        &[PlayPauseMethod::Play, PlayPauseMethod::Toggle]
+    } else {
+        &[PlayPauseMethod::Toggle, PlayPauseMethod::Play]
+    }
+}
+
 fn controls_flags(
     controls: Option<&GlobalSystemMediaTransportControlsSessionPlaybackControls>,
 ) -> (bool, bool, bool, bool) {
@@ -1409,6 +1461,28 @@ mod tests {
         bridge.stop();
         bridge.send_play_pause("after-stop");
         let _ = bridge.latest_snapshot();
+    }
+
+    #[test]
+    fn choose_play_pause_methods_handles_chromium_youtube() {
+        // Chromium/YouTube often reports toggle=false, pause=true, play=true.
+        assert_eq!(
+            choose_play_pause_methods(true, false, true, true),
+            &[PlayPauseMethod::Pause, PlayPauseMethod::Toggle]
+        );
+        assert_eq!(
+            choose_play_pause_methods(false, false, true, true),
+            &[PlayPauseMethod::Play, PlayPauseMethod::Toggle]
+        );
+        // When only toggle is advertised, try toggle first.
+        assert_eq!(
+            choose_play_pause_methods(true, true, false, false),
+            &[PlayPauseMethod::Toggle, PlayPauseMethod::Pause]
+        );
+        assert_eq!(
+            choose_play_pause_methods(false, true, false, false),
+            &[PlayPauseMethod::Toggle, PlayPauseMethod::Play]
+        );
     }
 
     #[test]

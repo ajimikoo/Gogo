@@ -135,13 +135,30 @@ jobs:
           $zipSha = "${{ steps.pack.outputs.zip_sha256 }}"
           $setupName = "${{ steps.pack.outputs.setup_name }}"
           $setupSha = "${{ steps.pack.outputs.setup_sha256 }}"
+          # Include only the published tag, never the next or previous release.
+          $changes = @()
+          $inRelease = $false
+          foreach ($line in Get-Content -LiteralPath CHANGELOG.md -Encoding utf8) {
+            if ($line -match '^##\s+\[([^\]]+)\]') {
+              if ($inRelease) { break }
+              $inRelease = $Matches[1] -eq $tag
+            } elseif ($inRelease -and $line -match '^[-*]\s+') {
+              $changes += $line
+            }
+          }
           $notesLines = @(
             "## GogoIsland $tag ($kindLabel)",
+            ""
+          )
+          if ($changes.Count) {
+            $notesLines += @("### What's New", "") + $changes + @("")
+          }
+          $notesLines += @(
+            "### Windows x64 (Rust Native)",
             "",
             "Commit sumber terverifikasi: ``$sha``",
             "",
-            "### Windows x64 (Rust Native)",
-            "Pengguna versi sebelumnya dapat memperbarui langsung 1 klik lewat **Settings -> Tentang -> Cek Update** (verifikasi SHA-256 otomatis). Untuk pemasangan baru, pilih **Installer per-user tanpa UAC** (``$setupName``) atau **Portable ZIP** (``$zipName``). Build belum ditandatangani secara digital.",
+            "Buka **Settings -> Tentang** untuk memeriksa pembaruan, lalu pilih **Pasang** di bagian Pembaruan (verifikasi SHA-256 otomatis). Untuk pemasangan baru, pilih **Installer per-user tanpa UAC** (``$setupName``) atau **Portable ZIP** (``$zipName``). Build belum ditandatangani secara digital.",
             "- SHA-256 Installer: ``$setupSha``",
             "- SHA-256 Portable ZIP: ``$zipSha``",
             "",

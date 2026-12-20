@@ -67,7 +67,7 @@ pub fn snapshot_with_target(
         skin: if s.high_contrast {
             SurfaceSkin::AppleOled
         } else {
-            c.surface_skin
+            c.surface_skin.normalize_supported()
         },
         hover: s.hover_inside,
         hovered_zone: s.hovered_zone,
@@ -241,11 +241,183 @@ fn time(ui: &mut UiState, s: &AppState, now: u64) {
     ui.stopwatch_running = s.stopwatch.running;
 }
 
+/// Projected text, enablement, and tone for the About check control and sidebar update action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatePresentation {
+    pub manual_button_text: String,
+    pub manual_button_enabled: bool,
+    pub status_text: String,
+    pub status_tone: crate::ui::settings_window::UpdateStatusTone,
+    pub sidebar_button_text: String,
+    pub sidebar_button_enabled: bool,
+}
+
+/// Map `UpdateStatus` into strictly separated manual-check and sidebar-action UI state.
+///
+/// The manual About button only ever triggers a release check; the sidebar button
+/// stays disabled unless a native install (`Available`) or release link (`ReadOnlyDir`)
+/// is actionable.
+pub fn project_update_ui(
+    update: &crate::platform::updater::UpdateStatus,
+    en: bool,
+    check_label: &str,
+) -> UpdatePresentation {
+    use crate::platform::updater::UpdateStatus;
+    use crate::ui::settings_window::UpdateStatusTone as Tone;
+    match update {
+        UpdateStatus::Idle => UpdatePresentation {
+            manual_button_text: check_label.to_string(),
+            manual_button_enabled: true,
+            status_text: if en {
+                "Not checked in this session.".into()
+            } else {
+                "Belum diperiksa pada sesi ini.".into()
+            },
+            status_tone: Tone::Neutral,
+            sidebar_button_text: if en {
+                "Not checked".into()
+            } else {
+                "Belum diperiksa".into()
+            },
+            sidebar_button_enabled: false,
+        },
+        UpdateStatus::Checking => UpdatePresentation {
+            manual_button_text: if en {
+                "Checking...".into()
+            } else {
+                "Memeriksa...".into()
+            },
+            manual_button_enabled: false,
+            status_text: if en {
+                "Checking GitHub Releases...".into()
+            } else {
+                "Memeriksa rilis di GitHub...".into()
+            },
+            status_tone: Tone::Neutral,
+            sidebar_button_text: if en {
+                "Checking...".into()
+            } else {
+                "Memeriksa...".into()
+            },
+            sidebar_button_enabled: false,
+        },
+        UpdateStatus::UpToDate { version } => UpdatePresentation {
+            manual_button_text: check_label.to_string(),
+            manual_button_enabled: true,
+            status_text: if en {
+                format!("Up to date (v{version}).")
+            } else {
+                format!("Sudah terbaru (v{version}).")
+            },
+            status_tone: Tone::Success,
+            sidebar_button_text: if en {
+                "Up to date".into()
+            } else {
+                "Sudah terbaru".into()
+            },
+            sidebar_button_enabled: false,
+        },
+        UpdateStatus::Available(info) => UpdatePresentation {
+            manual_button_text: check_label.to_string(),
+            manual_button_enabled: true,
+            status_text: if en {
+                format!(
+                    "v{} is available. Use Install v{} in the sidebar to download, verify, and restart.",
+                    info.version, info.version
+                )
+            } else {
+                format!(
+                    "v{} tersedia. Klik Pasang v{} di bilah samping untuk mengunduh, verifikasi, dan mulai ulang.",
+                    info.version, info.version
+                )
+            },
+            status_tone: Tone::Warning,
+            sidebar_button_text: if en {
+                format!("Install v{}", info.version)
+            } else {
+                format!("Pasang v{}", info.version)
+            },
+            sidebar_button_enabled: true,
+        },
+        UpdateStatus::Downloading { version } => UpdatePresentation {
+            manual_button_text: check_label.to_string(),
+            manual_button_enabled: false,
+            status_text: if en {
+                format!("Downloading & verifying v{version}...")
+            } else {
+                format!("Mengunduh & memverifikasi v{version}...")
+            },
+            status_tone: Tone::Neutral,
+            sidebar_button_text: if en {
+                format!("Installing v{version}...")
+            } else {
+                format!("Memasang v{version}...")
+            },
+            sidebar_button_enabled: false,
+        },
+        UpdateStatus::ReadyToRestart { version } => UpdatePresentation {
+            manual_button_text: check_label.to_string(),
+            manual_button_enabled: false,
+            status_text: if en {
+                format!("v{version} installed. Restarting GogoIsland...")
+            } else {
+                format!("v{version} terpasang. Memulai ulang GogoIsland...")
+            },
+            status_tone: Tone::Success,
+            sidebar_button_text: if en {
+                "Restarting...".into()
+            } else {
+                "Memulai ulang...".into()
+            },
+            sidebar_button_enabled: false,
+        },
+        UpdateStatus::ReadOnlyDir { version, .. } => UpdatePresentation {
+            manual_button_text: check_label.to_string(),
+            manual_button_enabled: true,
+            status_text: if en {
+                format!(
+                    "v{version} is available, but this folder is read-only. Open the release page from the sidebar."
+                )
+            } else {
+                format!(
+                    "v{version} tersedia, namun folder aplikasi hanya-baca. Buka halaman rilis dari bilah samping."
+                )
+            },
+            status_tone: Tone::Warning,
+            sidebar_button_text: if en {
+                format!("View v{version} ↗")
+            } else {
+                format!("Lihat v{version} ↗")
+            },
+            sidebar_button_enabled: true,
+        },
+        UpdateStatus::Error(msg) => UpdatePresentation {
+            manual_button_text: check_label.to_string(),
+            manual_button_enabled: true,
+            status_text: if msg.trim().is_empty() {
+                if en {
+                    "Could not check for updates.".into()
+                } else {
+                    "Gagal memeriksa pembaruan.".into()
+                }
+            } else {
+                msg.clone()
+            },
+            status_tone: Tone::Error,
+            sidebar_button_text: if en {
+                "Check failed".into()
+            } else {
+                "Cek gagal".into()
+            },
+            sidebar_button_enabled: false,
+        },
+    }
+}
+
 pub fn settings_with_update(
     c: &AppConfig,
     update: &crate::platform::updater::UpdateStatus,
 ) -> SettingsState {
-    use crate::platform::updater::UpdateStatus;
     let monitors = refresh_monitors()
         .into_iter()
         .map(|m| {
@@ -255,89 +427,20 @@ pub fn settings_with_update(
         .collect();
     let en = c.language as i32 == 1;
     let labels = SettingsLabels::from_language(c.language as i32);
-    let (update_button_text, update_status_text, update_button_enabled) = match update {
-        UpdateStatus::Idle => (labels.about_check_update.clone(), String::new(), true),
-        UpdateStatus::Checking => (
-            if en {
-                "Checking...".into()
-            } else {
-                "Memeriksa...".into()
-            },
-            if en {
-                "Checking GitHub Releases for updates...".into()
-            } else {
-                "Memeriksa pembaruan di GitHub Releases...".into()
-            },
-            false,
-        ),
-        UpdateStatus::UpToDate { version } => (
-            labels.about_check_update.clone(),
-            if en {
-                format!("GogoIsland is up to date (v{version}).")
-            } else {
-                format!("GogoIsland sudah versi terbaru (v{version}).")
-            },
-            true,
-        ),
-        UpdateStatus::Available(info) => {
-            (
-                if en {
-                    format!("Install v{}", info.version)
-                } else {
-                    format!("Pasang v{}", info.version)
-                },
-                if en {
-                    format!("New version v{} is available! Click to download, verify SHA-256, and restart.", info.version)
-                } else {
-                    format!("Versi baru v{} tersedia! Klik untuk mengunduh, verifikasi SHA-256, dan mulai ulang.", info.version)
-                },
-                true,
-            )
+    let upd = project_update_ui(update, en, &labels.about_check_update);
+    let (available_update_version, available_update_notes) = match update {
+        crate::platform::updater::UpdateStatus::Available(info) => {
+            (Some(info.version.clone()), info.body.clone())
         }
-        UpdateStatus::Downloading { version } => (
-            if en {
-                "Installing...".into()
-            } else {
-                "Memasang...".into()
-            },
-            if en {
-                format!("Downloading & verifying v{version}...")
-            } else {
-                format!("Mengunduh & memverifikasi v{version}...")
-            },
-            false,
-        ),
-        UpdateStatus::ReadyToRestart { version } => (
-            if en {
-                "Restarting...".into()
-            } else {
-                "Memulai ulang...".into()
-            },
-            if en {
-                format!("v{version} installed. Restarting GogoIsland...")
-            } else {
-                format!("v{version} terpasang. Memulai ulang GogoIsland...")
-            },
-            false,
-        ),
-        UpdateStatus::ReadOnlyDir { version, .. } => (
-            if en {
-                "Open Release Page".into()
-            } else {
-                "Buka Halaman Rilis".into()
-            },
-            if en {
-                format!("v{version} is available, but this folder is read-only. Click to open GitHub Releases.")
-            } else {
-                format!("v{version} tersedia, namun folder aplikasi tidak bisa ditulis. Klik untuk buka GitHub Releases.")
-            },
-            true,
-        ),
-        UpdateStatus::Error(msg) => (labels.about_check_update.clone(), msg.clone(), true),
+        _ => (None, None),
     };
+    let has_new_changelog = crate::core::changelog::has_unseen_changelog(
+        &c.last_seen_changelog_version,
+        env!("CARGO_PKG_VERSION"),
+    );
     SettingsState {
         shape: c.shape as i32,
-        skin: c.surface_skin as i32,
+        skin: c.surface_skin.normalize_supported() as i32,
         widget_order: c.widget_order,
         scale: c.scale as i32,
         language: c.language as i32,
@@ -349,14 +452,22 @@ pub fn settings_with_update(
         lyrics_online_enabled: c.lyrics_online_enabled,
         monitor_device: c.monitor_device.clone(),
         monitors,
-        hover_open_delay_ms: c.hover_open_delay_ms,
+        hover_open_delay_ms: DEFAULT_HOVER_OPEN_DELAY_MS,
+        open_mode: c.open_mode,
         auto_hide_fullscreen: c.auto_hide_fullscreen,
+        auto_hide_maximized: c.auto_hide_maximized,
         fullscreen_style: c.fullscreen_style,
         startup_enabled: is_startup_enabled(),
         auto_check_updates: c.auto_check_updates,
-        update_status_text,
-        update_button_text,
-        update_button_enabled,
+        update_status_text: upd.status_text,
+        update_status_tone: upd.status_tone,
+        update_button_text: upd.manual_button_text,
+        update_button_enabled: upd.manual_button_enabled,
+        sidebar_update_text: upd.sidebar_button_text,
+        sidebar_update_enabled: upd.sidebar_button_enabled,
+        has_new_changelog,
+        available_update_version,
+        available_update_notes,
         labels,
     }
 }
@@ -365,13 +476,14 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
     use SettingsAction as A;
     Some(match a {
         A::SetSkin(v) => SetSurfaceSkin(
-            *[
+            (*[
                 SurfaceSkin::AppleOled,
                 SurfaceSkin::FrostedGlass,
                 SurfaceSkin::WarmPaper,
                 SurfaceSkin::FrostLight,
             ]
-            .get(v as usize)?,
+            .get(v as usize)?)
+            .normalize_supported(),
         ),
         A::SetWidgetOrder(order) => SetWidgetOrder(order),
         A::SetShape(v) => SetShape(if v == 1 {
@@ -379,11 +491,7 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
         } else {
             OverlayShape::Notch
         }),
-        A::SetScale(v) => SetScale(match v {
-            0 => PanelScale::Small,
-            2 => PanelScale::Large,
-            _ => PanelScale::Standard,
-        }),
+        A::SetScale(v) => SetScale(*PanelScale::ALL.get(v as usize)?),
         A::SetLanguage(v) => SetLanguage(if v == 1 { Language::En } else { Language::Id }),
         A::SetHideWhenIdle(v) => SetHideWhenIdle(v),
         A::SetQuietFocusMode(v) => SetQuietFocusMode(v),
@@ -393,8 +501,10 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
         A::SetAutoCheckUpdates(v) => SetAutoCheckUpdates(v),
         A::SetLyricsEnabled(v) if v != c.lyrics_enabled => ToggleLyricsClicked,
         A::SetMonitorDevice(dev) => SetMonitorDevice(dev),
-        A::SetHoverOpenDelayMs(ms) => SetHoverOpenDelayMs(ms),
+        A::SetHoverOpenDelayMs(_) => SetHoverOpenDelayMs(DEFAULT_HOVER_OPEN_DELAY_MS),
+        A::SetOpenMode(mode) => SetOpenMode(mode),
         A::SetAutoHideFullscreen(v) => SetAutoHideFullscreen(v),
+        A::SetAutoHideMaximized(v) => SetAutoHideMaximized(v),
         A::SetFullscreenStyle(style) => SetFullscreenStyle(style),
         A::ResetDefaults => ResetDefaults {
             language: c.language,
@@ -509,5 +619,178 @@ mod tests {
         state.active_mode = PanelMode::Device;
         let view_device = snapshot(&state, &OverlayGeometry::default(), 0);
         assert_eq!(view_device.active_mode_accent, (10, 132, 255));
+    }
+
+    #[test]
+    fn project_update_ui_separates_manual_check_from_sidebar_action() {
+        use crate::platform::updater::{ReleaseInfo, UpdateStatus};
+        use crate::ui::settings_window::UpdateStatusTone as Tone;
+
+        let sample_info = ReleaseInfo {
+            version: "0.4.0".into(),
+            html_url: "https://github.com/ajimikoo/GogoIsland/releases/tag/v0.4.0".into(),
+            asset_name: "GogoIsland-v0.4.0-win-x64.zip".into(),
+            is_zip: true,
+            download_url: "https://github.com/ajimikoo/GogoIsland/releases/download/v0.4.0/GogoIsland-v0.4.0-win-x64.zip".into(),
+            sha256: None,
+            sha256_url: None,
+            body: Some("• Add click mode".into()),
+        };
+
+        for (en, check_lbl, up_to_date_lbl, install_lbl, view_lbl) in [
+            (
+                false,
+                "Cek pembaruan",
+                "Sudah terbaru",
+                "Pasang v0.4.0",
+                "Lihat v0.4.0 ↗",
+            ),
+            (
+                true,
+                "Check for Updates",
+                "Up to date",
+                "Install v0.4.0",
+                "View v0.4.0 ↗",
+            ),
+        ] {
+            let idle = project_update_ui(&UpdateStatus::Idle, en, check_lbl);
+            assert!(idle.manual_button_enabled);
+            assert_eq!(idle.manual_button_text, check_lbl);
+            assert!(!idle.sidebar_button_enabled);
+            assert_eq!(idle.status_tone, Tone::Neutral);
+
+            let checking = project_update_ui(&UpdateStatus::Checking, en, check_lbl);
+            assert!(!checking.manual_button_enabled);
+            assert!(!checking.sidebar_button_enabled);
+
+            let current = project_update_ui(
+                &UpdateStatus::UpToDate {
+                    version: "0.3.6".into(),
+                },
+                en,
+                check_lbl,
+            );
+            assert!(current.manual_button_enabled);
+            assert_eq!(current.manual_button_text, check_lbl);
+            assert!(!current.sidebar_button_enabled);
+            assert_eq!(current.sidebar_button_text, up_to_date_lbl);
+            assert_eq!(current.status_tone, Tone::Success);
+
+            let avail =
+                project_update_ui(&UpdateStatus::Available(sample_info.clone()), en, check_lbl);
+            assert!(avail.manual_button_enabled);
+            assert_eq!(avail.manual_button_text, check_lbl);
+            assert!(avail.sidebar_button_enabled);
+            assert_eq!(avail.sidebar_button_text, install_lbl);
+            assert_eq!(avail.status_tone, Tone::Warning);
+
+            let dl = project_update_ui(
+                &UpdateStatus::Downloading {
+                    version: "0.4.0".into(),
+                },
+                en,
+                check_lbl,
+            );
+            assert!(!dl.manual_button_enabled);
+            assert!(!dl.sidebar_button_enabled);
+
+            let restart = project_update_ui(
+                &UpdateStatus::ReadyToRestart {
+                    version: "0.4.0".into(),
+                },
+                en,
+                check_lbl,
+            );
+            assert!(!restart.manual_button_enabled);
+            assert!(!restart.sidebar_button_enabled);
+
+            let ro = project_update_ui(
+                &UpdateStatus::ReadOnlyDir {
+                    version: "0.4.0".into(),
+                    html_url: sample_info.html_url.clone(),
+                },
+                en,
+                check_lbl,
+            );
+            assert!(ro.manual_button_enabled);
+            assert_eq!(ro.manual_button_text, check_lbl);
+            assert!(ro.sidebar_button_enabled);
+            assert_eq!(ro.sidebar_button_text, view_lbl);
+            assert_eq!(ro.status_tone, Tone::Warning);
+
+            let err = project_update_ui(&UpdateStatus::Error("offline".into()), en, check_lbl);
+            assert!(err.manual_button_enabled);
+            assert_eq!(err.manual_button_text, check_lbl);
+            assert!(!err.sidebar_button_enabled);
+            assert_eq!(err.status_text, "offline");
+            assert_eq!(err.status_tone, Tone::Error);
+        }
+    }
+
+    #[test]
+    fn scale_options_round_trip_through_settings() {
+        for (index, scale) in PanelScale::ALL.into_iter().enumerate() {
+            let cfg = AppConfig {
+                scale,
+                ..Default::default()
+            };
+            let ui = settings_with_update(&cfg, &UpdateStatus::Idle);
+            assert_eq!(ui.scale, index as i32);
+            assert_eq!(
+                setting_event(SettingsAction::SetScale(ui.scale), &cfg),
+                Some(AppEvent::SetScale(scale))
+            );
+        }
+    }
+
+    #[test]
+    fn setting_event_leaves_update_and_repo_actions_to_app_handler() {
+        let cfg = AppConfig::default();
+        assert!(setting_event(SettingsAction::CheckUpdate, &cfg).is_none());
+        assert!(setting_event(SettingsAction::ApplyUpdate, &cfg).is_none());
+        assert!(setting_event(SettingsAction::OpenRepo, &cfg).is_none());
+        assert!(setting_event(SettingsAction::OpenChangelog, &cfg).is_none());
+        assert!(setting_event(SettingsAction::MarkChangelogSeen, &cfg).is_none());
+        assert!(setting_event(SettingsAction::Close, &cfg).is_none());
+        assert_eq!(
+            setting_event(SettingsAction::SetOpenMode(IslandOpenMode::Click), &cfg),
+            Some(AppEvent::SetOpenMode(IslandOpenMode::Click))
+        );
+        assert_eq!(
+            setting_event(SettingsAction::SetAutoHideMaximized(true), &cfg),
+            Some(AppEvent::SetAutoHideMaximized(true))
+        );
+    }
+
+    #[test]
+    fn settings_with_update_projects_changelog_badge_and_preview_from_existing_status() {
+        use crate::platform::updater::{ReleaseInfo, UpdateStatus};
+        let mut cfg = AppConfig::default();
+        let st_first_run = settings_with_update(&cfg, &UpdateStatus::Idle);
+        assert!(!st_first_run.has_new_changelog);
+        assert_eq!(st_first_run.available_update_version, None);
+        assert_eq!(st_first_run.available_update_notes, None);
+
+        cfg.last_seen_changelog_version = "0.3.5".into();
+        let avail = UpdateStatus::Available(ReleaseInfo {
+            version: "0.4.0".into(),
+            html_url: "https://github.com/ajimikoo/GogoIsland/releases/tag/v0.4.0".into(),
+            asset_name: "GogoIsland-v0.4.0-win-x64.zip".into(),
+            is_zip: true,
+            download_url: "https://github.com/ajimikoo/GogoIsland/releases/download/v0.4.0/GogoIsland-v0.4.0-win-x64.zip".into(),
+            sha256: None,
+            sha256_url: None,
+            body: Some("• Faster hover transitions".into()),
+        });
+        let st_upgrade = settings_with_update(&cfg, &avail);
+        assert!(st_upgrade.has_new_changelog);
+        assert_eq!(
+            st_upgrade.available_update_version.as_deref(),
+            Some("0.4.0")
+        );
+        assert_eq!(
+            st_upgrade.available_update_notes.as_deref(),
+            Some("• Faster hover transitions")
+        );
     }
 }
