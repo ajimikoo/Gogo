@@ -55,4 +55,4 @@ cargo test --locked --lib -- --ignored --test-threads=1
 
 - `VERSION`, `Cargo.toml` (`package.version`), and `Cargo.lock` must stay strictly synchronized.
 - Never manually bump versions or create tags/releases unless explicitly instructed by the project owner.
-- PR labels `release:patch`, `release:minor`, `release:skip` govern automated `0.x` pre-release bumps; major releases (`>= 1.0.0`) are manual only.
+- Versions are bumped at release time via `.github/workflows/prepare-version.yml` (`workflow_dispatch` on `main`) or `tools/release.ps1` (major releases `>= 1.0.0` remain manual).
