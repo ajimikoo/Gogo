@@ -345,6 +345,19 @@ impl StateMachine {
         }
         let next = self.resolve_visual_state();
         self.state.visual_state = next;
+        if next != VisualState::Expanded || self.state.mode_grid_open {
+            self.state.pages_until = None;
+        }
+        if next != VisualState::CompactMusic
+            || self.state.hovered_zone != crate::core::layout::HitZone::PlayPause
+            || !matches!(
+                self.state.signal(),
+                super::model::Signal::Wave | super::model::Signal::Pause
+            )
+            || self.state.caller.is_some()
+        {
+            effects.visual_changed |= self.state.compact_action_width.take().is_some();
+        }
         if !self.state.panel_open {
             self.state.music_volume_open = false;
             self.state.mode_grid_open = false;
@@ -392,6 +405,7 @@ impl StateMachine {
         let mut fx = AppEffects::default();
         let prev = self.state.visual_state;
         let was_open = self.state.panel_open;
+        let previous_mode = self.state.active_mode;
         self.apply_event(ev, now_ms, &mut fx);
         if !was_open
             && self.state.panel_open
@@ -418,6 +432,18 @@ impl StateMachine {
         }
 
         self.sync_visual_and_effects(prev, &mut fx);
+        if self.state.visual_state == VisualState::Expanded
+            && !self.state.mode_grid_open
+            && previous_mode != self.state.active_mode
+            && (was_open
+                || matches!(
+                    ev,
+                    AppEvent::CycleModeStep(_) | AppEvent::SelectTab(_) | AppEvent::SelectMode(_)
+                ))
+        {
+            self.state.pages_until = Some(now_ms.saturating_add(1650));
+            fx.header_changed = true;
+        }
         fx
     }
 
@@ -621,6 +647,7 @@ impl StateMachine {
                 let normalized = match *ms {
                     0..=80 => 60,
                     81..=150 => 100,
+                    290 => 290,
                     _ => 200,
                 };
                 if self.state.config.hover_open_delay_ms != normalized {
@@ -679,6 +706,11 @@ impl StateMachine {
                     }
                     fx.clock_changed = true;
                 }
+            }
+            AppEvent::CompactActionEntered(width) => {
+                self.state.hovered_zone = crate::core::layout::HitZone::PlayPause;
+                self.state.compact_action_width = Some(*width);
+                fx.hover_changed = true;
             }
             AppEvent::PointerZoneChanged(zone) => {
                 if self.state.hovered_zone != *zone {
@@ -1781,6 +1813,10 @@ impl StateMachine {
             self.state.charge_until = None;
             fx.visual_changed = true;
         }
+        if self.state.pages_until.is_some_and(|d| now_ms >= d) {
+            self.state.pages_until = None;
+            fx.header_changed = true;
+        }
         if self.state.flash_until.is_some_and(|d| now_ms >= d) {
             self.state.flash_until = None;
             fx.device_changed = true;
@@ -1858,6 +1894,9 @@ impl StateMachine {
             });
         };
         if let Some(d) = self.state.charge_until {
+            consider(d);
+        }
+        if let Some(d) = self.state.pages_until {
             consider(d);
         }
         if let Some(d) = self.state.flash_until {

@@ -366,7 +366,7 @@ pub enum FullscreenStyle {
     TotalHide,
 }
 
-pub const HOVER_DELAY_PRESETS_MS: [u32; 3] = [60, 100, 200];
+pub const HOVER_DELAY_PRESETS_MS: [u32; 4] = [60, 100, 200, 290];
 
 pub const WIDGET_ORDERS: [[PanelTab; 3]; 6] = {
     use PanelTab::*;
@@ -429,7 +429,7 @@ impl Default for AppConfig {
             lyrics_online_enabled: true,
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
-            hover_open_delay_ms: 100,
+            hover_open_delay_ms: 290,
             auto_check_updates: true,
             last_update_check_sec: 0,
         }
@@ -583,6 +583,7 @@ pub struct AppState {
     pub charge_until: Option<u64>,
     pub low_pending: bool,
     pub flash_until: Option<u64>,
+    pub pages_until: Option<u64>,
     pub connected: Option<Peripheral>,
     pub device: DeviceStatus,
     pub clock_hour: u8,
@@ -597,6 +598,7 @@ pub struct AppState {
     pub system_reduced_motion: bool,
     pub hover_inside: bool,
     pub hovered_zone: crate::core::layout::HitZone,
+    pub compact_action_width: Option<f32>,
     pub panel_open: bool,
     pub panel_pinned: bool,
     pub music_volume_open: bool,
@@ -633,6 +635,7 @@ impl Default for AppState {
             charge_until: None,
             low_pending: false,
             flash_until: None,
+            pages_until: None,
             connected: None,
             device: DeviceStatus::default(),
             clock_hour: 9,
@@ -647,6 +650,7 @@ impl Default for AppState {
             system_reduced_motion: false,
             hover_inside: false,
             hovered_zone: crate::core::layout::HitZone::Outside,
+            compact_action_width: None,
             panel_open: false,
             panel_pinned: false,
             music_volume_open: false,
@@ -721,6 +725,7 @@ pub enum AppEvent {
     },
     PointerHoverChanged(bool),
     PointerZoneChanged(crate::core::layout::HitZone),
+    CompactActionEntered(f32),
     SummonFromKeyboard,
     EscapePressed,
     ClickedOutside,

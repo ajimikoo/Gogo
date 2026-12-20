@@ -314,7 +314,7 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     }
     if let Some(ms) = obj.get("hover_open_delay_ms").and_then(|v| v.as_u64()) {
         match ms {
-            60 | 100 | 200 => cfg.hover_open_delay_ms = ms as u32,
+            60 | 100 | 200 | 290 => cfg.hover_open_delay_ms = ms as u32,
             280 => cfg.hover_open_delay_ms = 200,
             _ => {}
         }

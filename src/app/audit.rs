@@ -9,6 +9,7 @@ use crate::core::model::{
     DeviceStatus, Language, MediaSessionInfo, OverlayShape, PanelMode, PanelScale,
 };
 use crate::runtime::metrics;
+use crate::shell::geometry::HitZone;
 use crate::ui::snapshot::save_overlay_png;
 
 use super::{now, widgets, App};
@@ -102,6 +103,11 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     // 04. Expanded music (single session, lyrics off)
     app.sm.handle_event(&PointerHoverChanged(true), t0);
     capture(app, "04_expanded_music")?;
+    app.sm
+        .handle_event(&PointerZoneChanged(HitZone::HeaderMode), t0);
+    capture(app, "header_hover")?;
+    app.sm
+        .handle_event(&PointerZoneChanged(HitZone::Outside), t0);
 
     // 08. Multiple media sessions (Spotify + YouTube)
     if let Some(track) = app.sm.state().playlist.first().cloned() {
@@ -202,7 +208,7 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
         &RealDeviceUpdated {
             device: DeviceStatus {
                 audio_available: true,
-                volume_pct: 72,
+                volume_pct: 61,
                 ..Default::default()
             },
             suppress_hud: false,
@@ -226,8 +232,8 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     }
     for (name, kind, pct) in [
         ("caps", HudKind::CapsLock, 0),
-        ("charging", HudKind::Charging, 84),
-        ("bluetooth", HudKind::BluetoothConnected, 78),
+        ("charging", HudKind::Charging, 76),
+        ("bluetooth", HudKind::BluetoothConnected, 84),
         ("warning", HudKind::BatteryWarning, 20),
         ("battery", HudKind::LowBattery, 12),
         ("focus_done", HudKind::PomodoroDone, 0),
@@ -248,16 +254,16 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
         });
         s.visual_state = crate::core::model::VisualState::Hud;
         s.connected = Some(Peripheral {
-            name: "WH-1000XM5".into(),
-            battery: Some(78),
+            name: "AirPods Pro".into(),
+            battery: Some(84),
             ..Default::default()
         });
-        s.timer.sessions_done = 2;
+        s.timer.sessions_done = 1;
         s.call_source = Some("Discord".into());
         s.device.brightness_supported = true;
         s.device.brightness_pct = 45;
-        s.caller = Some("Raka".into());
-        s.incoming = Some("Raka".into());
+        s.caller = (kind == HudKind::ConnectedCall).then(|| "Ayu".into());
+        s.incoming = (kind == HudKind::IncomingCall).then(|| "Ayu".into());
         capture(app, name)?;
     }
     println!("snapshots saved to {}", out_dir.display());

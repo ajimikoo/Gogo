@@ -763,10 +763,10 @@ fn geometry_with_status(
         g.wave_y = ly + body_h * 0.5 - 7.0;
         if state == VisualState::CompactMusic && has_media {
             g.play_hit = RectDip {
-                x: lx + body_w - 37. * f,
-                y: ly + (body_h - 26. * f) * 0.5,
-                width: 26. * f,
-                height: 26. * f,
+                x: lx + body_w - 42. * f,
+                y: ly + (body_h - 32. * f) * 0.5,
+                width: 32. * f,
+                height: 32. * f,
             };
         }
     }
@@ -774,14 +774,13 @@ fn geometry_with_status(
     if state == VisualState::Expanded {
         let head_pad = 16. * f;
         let pad_h = if work_area.width <= 400. { 16. } else { 24. } * f;
-        let pad_top = 3. * f;
 
         let cx = g.local_body.center_x();
 
         // Laguna Activity-First header: Pin left, Date·Time center (click opens Picker), Settings right.
         let hdr_cy = ly + 19. * f;
-        let hdr_h = (30.0 * f).max(MIN_BUTTON_TARGET_DIP);
-        let hdr_y = (ly + pad_top).max(hdr_cy - hdr_h * 0.5);
+        let hdr_h = 30. * f;
+        let hdr_y = hdr_cy - hdr_h * 0.5;
         let hdr_btn_w = 30. * f;
         g.header_pin_hit = RectDip {
             x: lx + head_pad,
@@ -811,7 +810,7 @@ fn geometry_with_status(
             height: 18.0 * f,
         };
 
-        let clk_w = 152.0 * f;
+        let clk_w = choose_w;
         g.header_clock_rect = RectDip {
             x: cx - clk_w * 0.5,
             y: hdr_cy - 8.5 * f,
@@ -1042,11 +1041,11 @@ pub fn compute_geometry_for_state_with_width(
 ) -> OverlayGeometry {
     let f = state.config.scale.factor();
     let compact_width_override_dip = match state.visual_state {
-        VisualState::CompactMusic => match state.signal() {
+        VisualState::CompactMusic => state.compact_action_width.unwrap_or(match state.signal() {
             super::model::Signal::Pause => PAUSED_WIDTH_DIP * f,
             super::model::Signal::Timer => COMPACT_MUSIC_WIDTH_DIP * f,
             _ => compact_width_override_dip,
-        },
+        }),
 
         _ => compact_width_override_dip,
     };
@@ -1083,6 +1082,17 @@ pub fn compute_geometry_for_state_with_width(
         g.timer_reset = RectDip::default();
     }
     g
+}
+
+impl OverlayGeometry {
+    pub fn compact_slot_contains(&self, x: f32, y: f32) -> bool {
+        self.state == VisualState::CompactMusic
+            && self.play_hit.width > 0.
+            && (self.play_hit.contains(x, y)
+                || self
+                    .play_hit
+                    .contains(2. * self.local_body.center_x() - x, y))
+    }
 }
 
 pub fn point_in_rounded_rect(px: f32, py: f32, r: RectDip, radius: f32) -> bool {

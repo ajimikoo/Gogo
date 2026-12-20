@@ -57,6 +57,7 @@ pub fn snapshot_with_target(
         pinned: s.panel_pinned,
         multi_session: s.has_multi_sessions(),
         mode_grid_open: s.mode_grid_open,
+        pages_visible: s.pages_until.is_some_and(|end| now < end),
         active_mode_name: strings.mode_names[mode_idx].into(),
         skin: if s.high_contrast {
             SurfaceSkin::AppleOled
@@ -138,8 +139,14 @@ pub fn snapshot_with_target(
                 "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
             ]
         };
+        let weekdays = if c.language == Language::Id {
+            ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+        } else {
+            ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        };
         ui.clock_text = format!(
-            "{} {}  {}",
+            "{}, {} {}  {}",
+            weekdays[lt.wDayOfWeek as usize],
             lt.wDay,
             months[lt.wMonth as usize - 1],
             ui.clock_text

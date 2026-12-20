@@ -2619,10 +2619,10 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
         assert_eq!(sm.next_deadline_ms(), deadline);
     };
     sm.handle_event(&AppEvent::CapsLock(true), 1);
-    check(&sm, HudKind::CapsLock, 177., 38., Some(1351));
+    check(&sm, HudKind::CapsLock, 178., 38., Some(1351));
     d.mic_muted = Some(true);
     sm.handle_event(&update(&d), 10);
-    check(&sm, HudKind::MicMute, 197., 40., Some(1660));
+    check(&sm, HudKind::MicMute, 198., 40., Some(1660));
     d.peripherals.push(Peripheral {
         id: "mouse1".into(),
         name: "Mouse".into(),
@@ -2662,7 +2662,7 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     assert!(sm.state().hud.is_none());
     d.charging = true;
     sm.handle_event(&update(&d), 90004);
-    check(&sm, HudKind::Charging, 219., 44., Some(92304));
+    check(&sm, HudKind::Charging, 211., 44., Some(92304));
     d.charging = false;
     sm.handle_event(&update(&d), 90005);
     let expected_low_width =

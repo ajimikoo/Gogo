@@ -130,28 +130,29 @@ pub fn hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
     let h = state.hud.as_ref()?;
     let id = state.config.language == Language::Id;
     let label = status_label(h.kind, h.flag, id);
-    let w = |s: &str| measure_line(s, 14.).unwrap_or(180.);
-    let detail_width = hud_detail(state)
-        .and_then(|s| measure_weighted(&s, 12., 400).ok())
-        .unwrap_or_default();
+    let w = |s: &str| measure_weighted(s, 14., 550).unwrap_or(180.);
     let width = match h.kind {
-        MicMute | CapsLock | CallEnded => w(label),
-        PowerSaver => w(label),
-        BatteryWarning => {
-            let txt = if id { "Baterai lemah" } else { "Low battery" };
-            w(txt) + 18. + measure_line(&format!("{}%", h.value_pct), 19.).unwrap_or(46.)
+        MicMute | CapsLock | CallEnded | PowerSaver => 36. + w(label),
+        BatteryWarning | Charging => {
+            let txt = if h.kind == Charging {
+                label
+            } else if id {
+                "Baterai lemah"
+            } else {
+                "Low battery"
+            };
+            46. + w(txt) + measure_line(&format!("{}%", h.value_pct), 19.).unwrap_or(46.)
         }
         LowBattery | PomodoroDone => {
             return decision_hud_width(state, work_area_width);
         }
         IncomingCall => {
-            return Some((w(state.incoming.as_deref()?).max(detail_width) + 180.).max(280.))
+            return Some((call_content_width(state, work_area_width)?.ceil() + 46.).max(280.))
         }
         ConnectedCall => {
             let prefix = if id { "Terhubung · " } else { "Connected · " };
-            w(&format!("{prefix}{}", state.caller.as_deref()?)) + 10.
+            w(&format!("{prefix}{}", state.caller.as_deref()?)) + 37.
         }
-        Charging => w(label) + 18. + measure_line(&format!("{}%", h.value_pct), 19.).unwrap_or(46.),
         BluetoothConnected => {
             let p = state.connected.as_ref()?;
             let sub = match (id, p.battery) {
@@ -160,11 +161,19 @@ pub fn hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
                 (true, None) => "Terhubung".into(),
                 (false, None) => "Connected".into(),
             };
-            w(&p.name).max(measure_weighted(&sub, 12., 400).unwrap_or(96.))
+            36. + w(&p.name).max(measure_weighted(&sub, 12., 550).unwrap_or(96.))
         }
         _ => return None,
     };
-    Some((width.round() + 82.).max(144.))
+    Some((width.ceil() + 46.).max(144.))
+}
+
+fn call_content_width(state: &AppState, screen: f32) -> Option<f32> {
+    let name = measure_weighted(state.incoming.as_deref()?, 15., 625).ok()?;
+    let source =
+        measure_weighted(state.call_source.as_deref().unwrap_or_default(), 12., 550).ok()?;
+    let gap = if screen <= 400. { 12. } else { 24. };
+    Some(38. + 10. + name.max(source) + gap + 36. + 10. + 36.)
 }
 
 fn decision_copy(state: &AppState) -> Option<(String, String, String, String)> {
@@ -240,20 +249,19 @@ fn decision_hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
     let padding = if work_area_width <= 400. { 8. } else { 13. };
     let actions_width = measure_weighted(&skip, 13., 550).ok()?
         + measure_weighted(&primary, 13., 550).ok()?
-        + padding * 2.
+        + padding * 4.
         + 7.;
     let row_width = match hud.kind {
         HudKind::LowBattery => {
-            26. + 8.
-                + measure_weighted(&title, 15., 600).ok()?
+            26. + 8. + measure_weighted(&title, 15., 625).ok()? - 0.3 * title.chars().count() as f32
                 + 8.
                 + measure_weighted(&detail, 16., 600).ok()?
         }
         HudKind::PomodoroDone => {
             37. + 10.
-                + measure_weighted(&title, 15., 600)
+                + measure_weighted(&title, 15., 625)
                     .ok()?
-                    .max(measure_weighted(&detail, 12., 400).ok()?)
+                    .max(measure_weighted(&detail, 12., 550).ok()?)
         }
         _ => return None,
     };
@@ -265,26 +273,31 @@ fn decision_action_geometry(g: &mut OverlayGeometry, state: &AppState, work_area
     let Some(hud) = state.hud.as_ref() else {
         return;
     };
+    let f = g.ui_scale;
+    if hud.kind == HudKind::IncomingCall {
+        if let Some(width) = call_content_width(state, work_area_width) {
+            let end = g.local_body.center_x() + (width * f).min(g.local_body.width - 46. * f) * 0.5;
+            g.done_actions[0].x = end - 82. * f;
+            g.done_actions[1].x = end - 36. * f;
+        }
+        return;
+    }
     if !matches!(hud.kind, HudKind::LowBattery | HudKind::PomodoroDone) {
         return;
     }
-    let Some((skip, primary, _, _)) = decision_copy(state) else {
+    let Some((skip, _, _, _)) = decision_copy(state) else {
         return;
     };
-    let f = g.ui_scale;
     let padding = if work_area_width <= 400. { 8. } else { 13. } * f;
     let Ok(skip_text) = measure_weighted(&skip, 13. * f, 550) else {
         return;
     };
-    let Ok(primary_text) = measure_weighted(&primary, 13. * f, 550) else {
-        return;
-    };
-    let skip_width = skip_text + padding * 2.;
-    let primary_width = primary_text + padding * 2.;
     let gap = 7. * f;
-    let group_width = skip_width + gap + primary_width;
-    let y = g.local_body.y + g.local_body.height - 38. * f;
-    let x = g.local_body.x + (g.local_body.width - group_width) * 0.5;
+    let available = (g.local_body.width - 46. * f - gap).max(0.);
+    let skip_width = (skip_text + padding * 2.).min(available * 0.5);
+    let primary_width = available - skip_width;
+    let y = g.local_body.y + if g.low_battery { 41.5 } else { 56. } * f;
+    let x = g.local_body.x + 23. * f;
     g.done_actions = [
         RectDip {
             x,
@@ -328,7 +341,7 @@ fn narrow_pomodoro_modes(g: &mut OverlayGeometry, state: &AppState) {
 pub(crate) fn measure_line(text: &str, size: f32) -> windows::core::Result<f32> {
     measure_weighted(text, size, 600)
 }
-fn measure_weighted(text: &str, size: f32, weight: i32) -> windows::core::Result<f32> {
+pub(crate) fn measure_weighted(text: &str, size: f32, weight: i32) -> windows::core::Result<f32> {
     thread_local! {static ADVANCES:std::cell::RefCell<std::collections::VecDeque<(String,f32,i32,f32)>>=const{std::cell::RefCell::new(std::collections::VecDeque::new())};}
     ADVANCES.with_borrow_mut(|cache| {
         if let Some((_, _, _, width)) = cache
@@ -351,7 +364,7 @@ fn directwrite_width(text: &str, size: f32, weight: i32) -> windows::core::Resul
     use windows::{core::w, Win32::Graphics::DirectWrite::*};
     thread_local! {static FORMAT:windows::core::Result<(IDWriteFactory,IDWriteTextFormat)>=(||unsafe{
     let factory:IDWriteFactory=DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-    let format=factory.CreateTextFormat(w!("Segoe UI"),None,DWRITE_FONT_WEIGHT_SEMI_BOLD,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,12.,w!(""))?;
+    let format=factory.CreateTextFormat(w!("Segoe UI Variable"),None,DWRITE_FONT_WEIGHT_SEMI_BOLD,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,12.,w!("en-us"))?;
     Ok((factory,format))})(); }
     FORMAT.with(|pair| unsafe {
         let (factory, format) = pair.as_ref().map_err(Clone::clone)?;

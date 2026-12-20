@@ -40,16 +40,11 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
         u.skin,
         crate::core::model::SurfaceSkin::WarmPaper | crate::core::model::SurfaceSkin::FrostLight
     ) {
-        let incoming_call = u
-            .hud
-            .as_ref()
-            .is_some_and(|h| h.kind == crate::core::model::HudKind::IncomingCall);
         for item in &mut items {
             if matches!(
                 item.id,
-                ElementId::TimeBtnLabel(2) | ElementId::DoneLabel(_)
-            ) || (incoming_call && item.id == ElementId::HudIcon)
-            {
+                ElementId::TimeBtnLabel(2) | ElementId::DoneLabel(_) | ElementId::HudAvatarContent
+            ) {
                 continue;
             }
             let color = match &mut item.ink {
@@ -424,11 +419,14 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
     const POSITIVE: Rgba = (53, 204, 128, 255); // #35cc80
     const NEGATIVE: Rgba = (255, 101, 93, 255); // #ff655d
     const BT_BLUE: Rgba = (65, 159, 255, 255); // #419fff
-    const CALL_ACCEPT: Rgba = (45, 201, 101, 255); // #2dc965
+    const CALL_ACCEPT: Rgba = (40, 201, 101, 255);
     const CALL_ACCEPT_HOVER: Rgba = (33, 182, 93, 255); // #21b65d
     const CALL_DECLINE: Rgba = (255, 69, 66, 255); // #ff4542
     const CALL_DECLINE_HOVER: Rgba = (232, 56, 53, 255);
-    const CALL_AVATAR: Rgba = (138, 121, 182, 255); // #b2a3d9 -> #625192
+    let cell = GlyphKind::Cell(
+        hud.value_pct.clamp(0, 100) as u8,
+        hud.kind == HudKind::Charging,
+    );
     let light = matches!(
         u.skin,
         crate::core::model::SurfaceSkin::WarmPaper | crate::core::model::SurfaceSkin::FrostLight
@@ -436,6 +434,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
     if matches!(
         hud.kind,
         HudKind::PowerSaver
+            | HudKind::Charging
             | HudKind::BatteryWarning
             | HudKind::CallEnded
             | HudKind::IncomingCall
@@ -448,17 +447,20 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                 .next()
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_else(|| "?".into());
-            b.pill(
+            let inset = w - (u.layout.done_actions[1].x + u.layout.done_actions[1].w) / f;
+            let avatar = rect(inset, 14., 38., 38.);
+            b.gradient_tile(
                 HudAvatar,
-                rect(22., (h - 38.) / 2., 38., 38.),
-                CALL_AVATAR,
+                avatar,
+                (178, 163, 217, 255),
+                (98, 81, 146, 255),
                 19. * f,
                 None,
                 Chrome,
             );
             b.text(
-                HudIcon,
-                rect(22., (h - 38.) / 2., 38., 38.),
+                HudAvatarContent,
+                avatar,
                 initial,
                 18. * f,
                 600,
@@ -467,7 +469,8 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                 false,
                 Chrome,
             );
-            let end = w - 108.;
+            let start = inset + 48.;
+            let text_w = (u.layout.done_actions[0].x / f - start - 12.).max(1.);
             for (i, r) in u.layout.done_actions.iter().copied().enumerate() {
                 let hovered = u.hovered_zone == HitZone::Call(i == 1);
                 let fill = match (i == 1, hovered) {
@@ -480,7 +483,11 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                 b.glyph(
                     DoneLabel(i as u8),
                     centered(r, 19. * f),
-                    GlyphKind::Handset,
+                    if i == 0 {
+                        GlyphKind::Decline
+                    } else {
+                        GlyphKind::Handset
+                    },
                     WHITE,
                     Controls,
                 );
@@ -488,10 +495,10 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             if let Some(detail) = &u.hud_detail {
                 b.text(
                     HudDetail,
-                    rect(70., h / 2. + 3., end - 70., 16.),
+                    rect(start, h / 2. + 2.5, text_w, 16.),
                     detail,
                     12. * f,
-                    400,
+                    550,
                     FG_SECONDARY,
                     TextAlign::Left,
                     false,
@@ -499,10 +506,10 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                 );
                 b.text(
                     HudValue,
-                    rect(70., h / 2. - 18., end - 70., 20.),
+                    rect(start, h / 2. - 18.5, text_w, 20.),
                     label,
                     15. * f,
-                    600,
+                    625,
                     WHITE,
                     TextAlign::Left,
                     false,
@@ -511,7 +518,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             } else {
                 b.text(
                     HudValue,
-                    rect(70., 0., end - 70., h),
+                    rect(start, 0., text_w, h),
                     label,
                     15. * f,
                     600,
@@ -532,22 +539,22 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             };
             b.pill(
                 HudAvatar,
-                rect(22., (h - 27.) / 2., 27., 27.),
+                rect(23., (h - 27.) / 2., 27., 27.),
                 (39, 185, 101, 255), // #27b965
                 13.5 * f,
                 None,
                 Chrome,
             );
             b.glyph(
-                HudIcon,
-                rect(27., (h - 17.) / 2., 17., 17.),
+                HudAvatarContent,
+                rect(28., (h - 17.) / 2., 17., 17.),
                 GlyphKind::Handset,
                 WHITE,
                 Chrome,
             );
             b.text(
                 HudValue,
-                rect(59., 0., w - 78., h),
+                rect(60., 0., w - 83., h),
                 text,
                 14. * f,
                 550,
@@ -558,18 +565,20 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             );
             return;
         }
-        if hud.kind == HudKind::BatteryWarning {
-            b.glyph(
-                HudIcon,
-                rect(23., (h - 22.) / 2., 22., 22.),
-                GlyphKind::Battery,
-                (255, 96, 86, 255), // #ff6056
-                Chrome,
-            );
+        if matches!(hud.kind, HudKind::BatteryWarning | HudKind::Charging) {
+            let pct = format!("{}%", hud.value_pct);
+            let pct_w = crate::shell::geometry::measure_line(&pct, 19.).unwrap_or(46.);
+            b.glyph(HudIcon, rect(23., 13., 26., 18.), cell, WHITE, Chrome);
             b.text(
                 HudDetail,
-                rect(55., 0., w - 122., h),
-                if id { "Baterai lemah" } else { "Low battery" },
+                rect(59., 0., w - 92. - pct_w, h),
+                if hud.kind == HudKind::Charging {
+                    crate::shell::geometry::status_label(hud.kind, on, id)
+                } else if id {
+                    "Baterai lemah"
+                } else {
+                    "Low battery"
+                },
                 14. * f,
                 550,
                 WHITE,
@@ -579,8 +588,8 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             );
             b.text(
                 HudStatus,
-                rect(w - 72., 0., 50., h),
-                format!("{}%", hud.value_pct),
+                rect(w - 27. - pct_w, 0., pct_w + 4., h),
+                pct,
                 19. * f,
                 600,
                 WHITE,
@@ -606,14 +615,14 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         };
         b.glyph(
             HudIcon,
-            rect(23., (h - 22.) / 2., 22., 22.),
+            rect(23., (h - 22.) / 2., 26., 22.),
             glyph,
             tint,
             Chrome,
         );
         b.text(
             HudValue,
-            rect(55., 0., w - 75., h),
+            rect(59., 0., w - 82., h),
             label,
             14. * f,
             550,
@@ -642,16 +651,10 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             }
         };
         if low {
-            b.glyph(
-                HudIcon,
-                rect(22., 12., 22., 22.),
-                GlyphKind::Battery,
-                (255, 96, 86, 255),
-                Chrome,
-            );
+            b.glyph(HudIcon, rect(23., 14., 26., 18.), cell, WHITE, Chrome);
             b.text(
                 HudValue,
-                rect(54., 12., w - 122., 22.),
+                rect(57., 12., w - 115., 22.),
                 if id { "Baterai lemah" } else { "Low battery" },
                 15. * f,
                 600,
@@ -662,7 +665,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             );
             b.text(
                 HudStatus,
-                rect(w - 68., 12., 46., 22.),
+                rect(w - 69., 12., 46., 22.),
                 format!("{pct}%"),
                 16. * f,
                 600,
@@ -707,22 +710,15 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                 ),
             };
             b.glyph(
-                TimeRing,
-                rect(20., 11., 35., 35.),
-                GlyphKind::Ring(100),
-                POSITIVE,
-                Chrome,
-            );
-            b.glyph(
                 HudIcon,
-                rect(28.5, 19.5, 18., 18.),
-                GlyphKind::Check,
+                rect(23., 10.5, 37., 37.),
+                GlyphKind::Complete,
                 POSITIVE,
                 Chrome,
             );
             b.text(
                 HudValue,
-                rect(65., 10., w - 85., 20.),
+                rect(70., 10.5, w - 93., 20.),
                 title,
                 15. * f,
                 600,
@@ -733,10 +729,10 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             );
             b.text(
                 HudDetail,
-                rect(65., 30., w - 85., 16.),
+                rect(70., 31.5, w - 93., 16.),
                 detail,
                 12. * f,
-                400,
+                550,
                 FG_SECONDARY,
                 TextAlign::Left,
                 false,
@@ -784,7 +780,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                 r,
                 text,
                 13. * f,
-                600,
+                550,
                 text_col,
                 TextAlign::Center,
                 false,
@@ -808,7 +804,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         };
         b.glyph(
             HudIcon,
-            rect(23., (h - 22.) / 2., 22., 22.),
+            rect(23., (h - 22.) / 2., 26., 22.),
             if mic {
                 GlyphKind::Mic(on)
             } else {
@@ -819,7 +815,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         );
         b.text(
             HudStatus,
-            rect(55., 0., w - 75., h),
+            rect(59., 0., w - 82., h),
             crate::shell::geometry::status_label(hud.kind, on, id),
             14. * f,
             550,
@@ -834,21 +830,17 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         let Some(p) = &u.connected else { return };
         b.glyph(
             HudIcon,
-            rect(23., (h - 22.) / 2., 22., 22.),
-            if p.mouse {
-                GlyphKind::Mouse
-            } else {
-                GlyphKind::Device
-            },
+            rect(23., (h - 22.) / 2., 26., 22.),
+            GlyphKind::Device,
             BT_BLUE,
             Chrome,
         );
         b.text(
             HudValue,
-            rect(55., 9., w - 75., 19.),
+            rect(59., 9., w - 82., 19.),
             &p.name,
             14. * f,
-            600,
+            550,
             WHITE,
             TextAlign::Left,
             false,
@@ -862,44 +854,12 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         };
         b.text(
             HudStatus,
-            rect(55., 28., w - 75., 16.),
+            rect(59., 29., w - 78., 16.),
             sub,
             12. * f,
-            400,
+            550,
             FG_SECONDARY,
             TextAlign::Left,
-            false,
-            Primary,
-        );
-        return;
-    }
-    if hud.kind == HudKind::Charging {
-        b.glyph(
-            HudIcon,
-            rect(23., (h - 22.) / 2., 22., 22.),
-            GlyphKind::Bolt,
-            (57, 207, 128, 255), // #39cf80
-            Chrome,
-        );
-        b.text(
-            HudDetail,
-            rect(55., 0., w - 122., h),
-            crate::shell::geometry::status_label(hud.kind, on, id),
-            14. * f,
-            550,
-            WHITE,
-            TextAlign::Left,
-            false,
-            Primary,
-        );
-        b.text(
-            HudStatus,
-            rect(w - 72., 0., 50., h),
-            format!("{}%", hud.value_pct),
-            19. * f,
-            600,
-            WHITE,
-            TextAlign::Right,
             false,
             Primary,
         );
@@ -914,7 +874,8 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
     let icon_sz = 22.0 * f;
     let gap = 10.0 * f;
     let track_w = (122.0 * f).min((u.body_w - 68.0 * f).max(64.0 * f));
-    let total_w = icon_sz + gap + track_w;
+    let icon_w = 26. * f;
+    let total_w = icon_w + gap + track_w;
     let start_x = (u.body_w - total_w) * 0.5;
     let cy = u.body_h * 0.5;
     b.glyph(
@@ -922,14 +883,14 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         UiRect {
             x: start_x,
             y: cy - icon_sz * 0.5,
-            w: icon_sz,
+            w: icon_w,
             h: icon_sz,
         },
         kind_glyph,
         WHITE,
         RevealGroup::Chrome,
     );
-    let track_x = start_x + icon_sz + gap;
+    let track_x = start_x + icon_w + gap;
     let track_h = 5.0 * f;
     let track_y = cy - track_h * 0.5;
     b.pill(
@@ -981,7 +942,6 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
     let pin_hover = u.hovered_zone == HitZone::HeaderPin;
     let mode_hover = u.hovered_zone == HitZone::HeaderMode;
     let settings_hover = u.hovered_zone == HitZone::HeaderSettings;
-    let width = |s, size| crate::shell::geometry::measure_line(s, size).unwrap_or(38.) * f;
     if pin_hover {
         b.pill(
             ElementId::HoverPill(0),
@@ -1038,26 +998,35 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
     }
     let mut clock = l.header_clock;
     let time = if let Some((date, time)) = u.clock_text.split_once("  ") {
-        let date_width = width(date, 12.);
-        let time_width = width(time, 13.1);
+        use crate::shell::geometry::measure_weighted;
+        // The painter uses tabular digits. Keep both anchors stable as minutes change.
+        let date_sample = date.replace(|c: char| c.is_ascii_digit(), "0");
+        let date_width = measure_weighted(&date_sample, 12., 500)
+            .unwrap_or(64.)
+            .ceil()
+            * f;
+        let time_width = measure_weighted("00:00", 13.12, 600).unwrap_or(35.).ceil() * f;
+        let bleed = 3. * f;
         let gap = 7. * f;
-        let split = clock.x + (clock.w + date_width - time_width - gap) / 2.;
+        let center = l.header_mode.x + l.header_mode.w * 0.5;
+        let start = center - (date_width + gap + time_width) * 0.5;
         b.text(
             ElementId::HeaderDate,
             UiRect {
-                w: split - clock.x,
+                x: start - bleed,
+                w: date_width + 2. * bleed,
                 ..clock
             },
             date,
             12. * f,
             500,
             if mode_hover { WHITE } else { FG_SECONDARY },
-            TextAlign::Right,
+            TextAlign::Center,
             false,
             RevealGroup::Shared,
         );
-        clock.w -= split + gap - clock.x;
-        clock.x = split + gap;
+        clock.w = time_width + 2. * bleed;
+        clock.x = start + date_width + gap - bleed;
         time
     } else {
         &u.clock_text
@@ -1066,28 +1035,16 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
         ElementId::HeaderClock,
         clock,
         time,
-        13.1 * f,
+        13.12 * f,
         600,
         WHITE,
-        if clock.x == l.header_clock.x {
-            TextAlign::Center
-        } else {
-            TextAlign::Left
-        },
+        TextAlign::Center,
         false,
         RevealGroup::Shared,
     );
     if !u.mode_grid_open && !u.grid_items.is_empty() {
         let gap = 5. * f;
         let dot_h = 4. * f;
-        let mode_rect = crate::core::layout::RectDip {
-            x: u.body_x + l.header_mode.x,
-            y: u.body_y + l.header_mode.y,
-            width: l.header_mode.w,
-            height: l.header_mode.h,
-        };
-        let mode_focused =
-            u.focus.width > 0. && mode_rect.contains(u.focus.center_x(), u.focus.center_y());
         let total_w: f32 = u
             .grid_items
             .iter()
@@ -1095,12 +1052,7 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
             .sum::<f32>()
             + gap * (u.grid_items.len().saturating_sub(1) as f32);
         let mut x = (u.body_w - total_w) * 0.5;
-        let dots_op =
-            if mode_focused || matches!(u.hovered_zone, HitZone::HeaderMode | HitZone::Footer(_)) {
-                0.8
-            } else {
-                0.0
-            };
+        let dots_op = if u.pages_visible { 0.8 } else { 0.0 };
         for (i, item) in u.grid_items.iter().enumerate() {
             let w = if item.selected { 15. } else { 4. } * f;
             b.push(
@@ -1112,7 +1064,11 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
                     h: dot_h,
                 },
                 Ink::Pill {
-                    fill: if item.selected { WHITE } else { FG_DIM },
+                    fill: if item.selected {
+                        WHITE
+                    } else {
+                        (150, 150, 153, 136)
+                    },
                     radius: dot_h * 0.5,
                     border: None,
                     border_width: 0.0,
@@ -2201,6 +2157,18 @@ mod tests {
         };
         assert_eq!((hover.x, hover.y, hover.w, hover.h), (100., 3., 128., 30.));
         assert!((radius - 15.).abs() < 0.001);
+        let mut centers = vec![];
+        for time in ["11:11", "07:51", "00:00", "22:58"] {
+            u.clock_text = format!("Min, 20 Des  {time}");
+            let scene = build_full_scene(&u);
+            let rect = |id| scene.iter().find(|item| item.id == id).unwrap().rect;
+            let clock = rect(ElementId::HeaderClock);
+            let date = rect(ElementId::HeaderDate);
+            assert!(clock.w >= 39., "tabular time needs space at 125% DPI");
+            assert_eq!((date.x + clock.x + clock.w) * 0.5, 164.);
+            centers.push(clock.x + clock.w / 2.);
+        }
+        assert!(centers.windows(2).all(|v| v[0] == v[1]));
     }
 
     #[test]
@@ -2240,7 +2208,7 @@ mod tests {
     }
 
     #[test]
-    fn page_indicators_are_hidden_until_the_activity_control_is_hovered() {
+    fn laguna_page_indicators_ignore_clock_hover_and_focus() {
         let mut u = base_ui(visual_state::EXPANDED);
         u.grid_items = vec![
             GridModeView {
@@ -2268,9 +2236,7 @@ mod tests {
         };
         assert!(indicators(&u).iter().all(|item| item.opacity == 0.));
         u.hovered_zone = crate::core::layout::HitZone::HeaderMode;
-        assert!(indicators(&u)
-            .iter()
-            .all(|item| (item.opacity - 0.8).abs() < 0.01));
+        assert!(indicators(&u).iter().all(|item| item.opacity == 0.));
         u.hovered_zone = crate::core::layout::HitZone::Outside;
         u.layout.header_mode = UiRect {
             x: 100.,
@@ -2284,6 +2250,10 @@ mod tests {
             width: 128.,
             height: 30.,
         };
+        assert!(indicators(&u).iter().all(|item| item.opacity == 0.));
+        u.hovered_zone = crate::core::layout::HitZone::Footer(0);
+        assert!(indicators(&u).iter().all(|item| item.opacity == 0.));
+        u.pages_visible = true;
         assert!(indicators(&u)
             .iter()
             .all(|item| (item.opacity - 0.8).abs() < 0.01));
@@ -2385,12 +2355,97 @@ mod tests {
         ));
     }
     #[test]
+    fn laguna_hud_reference_sizes_and_anchors() {
+        use crate::core::{layout::*, model::*};
+        use HudKind::*;
+        let mut widths = vec![];
+        let mut anchors = vec![];
+        for (kind, pct, height) in [
+            (MicMute, 0, 40.),
+            (CapsLock, 0, 38.),
+            (Volume, 61, 38.),
+            (Charging, 76, 44.),
+            (BluetoothConnected, 84, 54.),
+            (BatteryWarning, 20, 44.),
+            (LowBattery, 12, 82.),
+            (PowerSaver, 0, 44.),
+            (PomodoroDone, 0, 94.),
+            (IncomingCall, 0, 66.),
+            (ConnectedCall, 0, 46.),
+            (CallEnded, 0, 42.),
+        ] {
+            let s = AppState {
+                visual_state: VisualState::Hud,
+                hud: Some(HudState {
+                    kind,
+                    flag: kind != MicMute,
+                    value_pct: pct,
+                    expires_ms: 0,
+                }),
+                incoming: Some("Ayu".into()),
+                caller: Some("Ayu".into()),
+                call_source: Some("Discord".into()),
+                connected: Some(Peripheral {
+                    name: "AirPods Pro".into(),
+                    battery: Some(84),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let g =
+                crate::shell::geometry::compute_geometry_for_state(&s, WorkAreaDip::default(), 1.);
+            assert_eq!(g.metrics.height, height);
+            widths.push(g.metrics.width as i32);
+            let scene = build_full_scene(&crate::app::widgets::snapshot(&s, &g, 0));
+            if matches!(kind, IncomingCall | ConnectedCall) {
+                assert!(
+                    !scene.iter().any(|i| i.id == ElementId::HudIcon),
+                    "a previously retained HUD icon sits behind the avatar"
+                );
+            }
+            if matches!(kind, BatteryWarning | BluetoothConnected) {
+                let status = scene.iter().find(|i| i.id == ElementId::HudStatus).unwrap();
+                assert!(
+                    status.rect.w >= if kind == BatteryWarning { 39. } else { 94. },
+                    "allow for tabular digits and fractional DPI"
+                );
+            }
+            let icon = scene
+                .iter()
+                .find(|i| matches!(i.id, ElementId::HudIcon | ElementId::HudAvatarContent))
+                .unwrap()
+                .rect;
+            anchors.push((icon.x.round() as i32, icon.w.round() as i32));
+        }
+        assert_eq!(
+            widths,
+            [173, 178, 246, 214, 174, 217, 209, 191, 240, 280, 188, 191]
+        );
+        assert_eq!(
+            anchors,
+            [
+                (23, 26),
+                (23, 26),
+                (44, 26),
+                (23, 26),
+                (23, 26),
+                (23, 26),
+                (23, 26),
+                (23, 26),
+                (23, 37),
+                (42, 38),
+                (28, 17),
+                (23, 26)
+            ]
+        );
+    }
+    #[test]
     fn contextual_huds_have_distinct_solid_symbols_and_status() {
         use crate::core::{layout::*, model::*};
         for (kind, icon) in [
-            (HudKind::Charging, GlyphKind::Bolt),
-            (HudKind::BluetoothConnected, GlyphKind::Mouse),
-            (HudKind::LowBattery, GlyphKind::Battery),
+            (HudKind::Charging, GlyphKind::Cell(12, true)),
+            (HudKind::BluetoothConnected, GlyphKind::Device),
+            (HudKind::LowBattery, GlyphKind::Cell(12, false)),
             (HudKind::CapsLock, GlyphKind::Caps),
             (HudKind::MicMute, GlyphKind::Mic(true)),
         ] {

@@ -202,7 +202,7 @@ fn microphone_remeasures_both_directions_and_expanded_keeps_the_header() {
         let g = compute_geometry_for_state(sm.state(), screen(1366.), 1.25);
         assert_eq!(
             g.metrics.width + 2. * g.metrics.shoulder,
-            if muted { 225. } else { 200. }
+            if muted { 226. } else { 201. }
         );
         assert_eq!(g.metrics.height, 40.);
         assert_eq!(sm.next_deadline_ms(), Some(n * 40 + 1650));
@@ -280,6 +280,73 @@ fn repeated_reversal_preserves_derivative_and_center_at_every_sample() {
     }
     assert!(motion.is_settled(6000));
     assert_eq!(motion.sample(6000).width, 434.);
+}
+
+#[test]
+fn laguna_header_is_centered_in_the_38_dip_row() {
+    let g = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Expanded,
+        PanelScale::Standard,
+        screen(1920.),
+        1.,
+        false,
+        PanelTab::Music,
+        true,
+    );
+    for r in [g.header_pin_hit, g.header_mode_hit, g.header_settings_hit] {
+        assert_eq!((r.y - g.local_body.y, r.height), (4., 30.));
+    }
+    assert_eq!(g.header_mode_hit.center_x(), g.local_body.center_x());
+}
+
+#[test]
+fn laguna_page_switch_restarts_a_single_deadline() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&PointerHoverChanged(true), 0);
+    sm.handle_event(&PointerZoneChanged(HitZone::HeaderMode), 1);
+    assert_eq!(sm.next_deadline_ms(), None);
+    sm.handle_event(&CycleModeStep(1), 100);
+    assert_eq!(sm.next_deadline_ms(), Some(1750));
+    sm.handle_event(&SelectTab(PanelTab::Music), 500);
+    assert_eq!(sm.next_deadline_ms(), Some(2150));
+    assert!(sm.tick(2150).header_changed);
+    assert_eq!(sm.next_deadline_ms(), None);
+}
+
+#[test]
+fn compact_waveform_keeps_the_second_click_inside_the_island() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&ToggleSimulatedMedia, 0);
+    let s = sm.state_mut();
+    s.config.lyrics_enabled = true;
+    s.lyrics.status = LyricsStatus::Synced;
+    s.lyrics.lines = vec![LyricLine {
+        time_ms: 0,
+        text: "Laguna ".repeat(50),
+    }];
+    s.active_lyric_idx = 0;
+    let geom = |s: &AppState| compute_geometry_for_state(s, screen(1920.), 1.25);
+    let before = geom(sm.state());
+    let x = before.local_body.right() - 26.;
+    let y = before.local_body.center_y();
+    assert!(before.compact_slot_contains(before.cover_x + 10., y));
+    assert!(!before.compact_slot_contains(before.local_body.center_x(), y));
+    sm.handle_event(&CompactActionEntered(before.local_body.width), 1);
+    sm.handle_event(&PlayPauseClicked, 2);
+    assert_eq!(sm.state().signal(), Signal::Pause);
+    assert_eq!(
+        hit_test_local_dip(&geom(sm.state()), x, y, PanelTab::Music),
+        HitZone::PlayPause
+    );
+    sm.handle_event(&PlayPauseClicked, 3);
+    assert_eq!(sm.state().signal(), Signal::Wave);
+    assert!(!sm.state().panel_open);
+    assert_eq!(before.play_hit.width, 32.);
+    sm.handle_event(&PlayPauseClicked, 4);
+    sm.handle_event(&PointerHoverChanged(false), 5);
+    assert_eq!(geom(sm.state()).local_body.width, 174.);
+    assert_eq!(sm.state().config.hover_open_delay_ms, 290);
 }
 
 #[test]

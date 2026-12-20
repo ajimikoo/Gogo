@@ -85,7 +85,8 @@ const ID_BTN_MONITOR: i32 = 3401;
 const ID_HOVER_60: i32 = 3402;
 const ID_HOVER_100: i32 = 3403;
 const ID_HOVER_200: i32 = 3404;
-const ID_CHK_AUTO_HIDE_FS: i32 = 3405;
+const ID_HOVER_290: i32 = 3405;
+const ID_CHK_AUTO_HIDE_FS: i32 = 3499;
 const ID_FS_SMART_PEEK: i32 = 3406;
 const ID_FS_TOTAL_HIDE: i32 = 3407;
 const ID_CHK_STARTUP: i32 = 3408;
@@ -375,7 +376,7 @@ impl Default for SettingsState {
             lyrics_online_enabled: true,
             monitor_device: String::new(),
             monitors: Vec::new(),
-            hover_open_delay_ms: 100,
+            hover_open_delay_ms: 290,
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
             startup_enabled: false,
@@ -488,7 +489,7 @@ struct WindowHost {
 
     // Tab 2: Perilaku
     btn_monitor: HWND,
-    btn_hover: [HWND; 3],
+    btn_hover: [HWND; 4],
     chk_auto_hide_fs: HWND,
     btn_fs_smart: HWND,
     btn_fs_total: HWND,
@@ -544,6 +545,7 @@ impl WindowHost {
                 self.btn_hover[0],
                 self.btn_hover[1],
                 self.btn_hover[2],
+                self.btn_hover[3],
                 self.chk_auto_hide_fs,
                 self.btn_fs_smart,
                 self.btn_fs_total,
@@ -651,6 +653,7 @@ impl WindowHost {
             self.btn_hover[0],
             self.btn_hover[1],
             self.btn_hover[2],
+            self.btn_hover[3],
             self.chk_auto_hide_fs,
             self.btn_fs_smart,
             self.btn_fs_total,
@@ -794,7 +797,7 @@ impl SettingsHost {
             chk_lyrics: HWND::default(),
             chk_lyrics_online: HWND::default(),
             btn_monitor: HWND::default(),
-            btn_hover: [HWND::default(); 3],
+            btn_hover: [HWND::default(); 4],
             chk_auto_hide_fs: HWND::default(),
             btn_fs_smart: HWND::default(),
             btn_fs_total: HWND::default(),
@@ -1017,8 +1020,8 @@ impl SettingsHost {
                 h.font_body,
             );
 
-            let hover_ids = [ID_HOVER_60, ID_HOVER_100, ID_HOVER_200];
-            let hv_w = (mon_w - chip_gap * 2.0) / 3.0;
+            let hover_ids = [ID_HOVER_60, ID_HOVER_100, ID_HOVER_200, ID_HOVER_290];
+            let hv_w = (mon_w - chip_gap * 3.0) / 4.0;
             for (i, &id) in hover_ids.iter().enumerate() {
                 h.btn_hover[i] = create_owner_btn(
                     hwnd,
@@ -2285,8 +2288,8 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
             );
         }
-        ID_HOVER_60 | ID_HOVER_100 | ID_HOVER_200 => {
-            let idx = (id - ID_HOVER_60).clamp(0, 2) as usize;
+        ID_HOVER_60..=ID_HOVER_290 => {
+            let idx = (id - ID_HOVER_60) as usize;
             let ms = HOVER_DELAY_PRESETS_MS[idx];
             draw_segmented_chip(
                 host,
@@ -2664,14 +2667,8 @@ unsafe extern "system" fn settings_wnd_proc(
                         };
                         host.emit(SettingsAction::SetMonitorDevice(next));
                     }
-                    ID_HOVER_60 => host.emit(SettingsAction::SetHoverOpenDelayMs(
-                        HOVER_DELAY_PRESETS_MS[0],
-                    )),
-                    ID_HOVER_100 => host.emit(SettingsAction::SetHoverOpenDelayMs(
-                        HOVER_DELAY_PRESETS_MS[1],
-                    )),
-                    ID_HOVER_200 => host.emit(SettingsAction::SetHoverOpenDelayMs(
-                        HOVER_DELAY_PRESETS_MS[2],
+                    ID_HOVER_60..=ID_HOVER_290 => host.emit(SettingsAction::SetHoverOpenDelayMs(
+                        HOVER_DELAY_PRESETS_MS[(id - ID_HOVER_60) as usize],
                     )),
                     ID_CHK_AUTO_HIDE_FS => {
                         let next = !host.state.borrow().auto_hide_fullscreen;
@@ -2776,7 +2773,7 @@ mod tests {
             s.widget_order,
             [PanelTab::Music, PanelTab::Time, PanelTab::Device]
         );
-        assert_eq!(s.hover_open_delay_ms, 100);
+        assert_eq!(s.hover_open_delay_ms, 290);
         assert!(s.auto_hide_fullscreen);
         assert_eq!(s.fullscreen_style, FullscreenStyle::SmartPeek);
         assert!(!s.lyrics_enabled);
