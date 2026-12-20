@@ -90,9 +90,9 @@ switch ($Action) {
 
         Push-Location $RepoRoot
         try {
-            & cargo update --workspace --offline
+            & cargo update --workspace
             if ($LASTEXITCODE -ne 0) {
-                throw "cargo update --workspace --offline failed with exit code $LASTEXITCODE"
+                throw "cargo update --workspace failed with exit code $LASTEXITCODE"
             }
         }
         finally {

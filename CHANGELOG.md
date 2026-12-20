@@ -2,6 +2,12 @@
 
 Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
+<!-- release-pr:32 -->
+## [v0.3.5] (Pre-release · Prototipe)
+
+- fix(ui): stabilize Compact Music, center the header and align 12 Laguna HUDs (#32)
+<!-- /release-pr -->
+
 <!-- release-pr:30 -->
 ## [v0.3.4] (Pre-release · Prototipe)
 
