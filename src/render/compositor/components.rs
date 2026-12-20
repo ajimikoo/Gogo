@@ -68,7 +68,8 @@ pub(super) enum ElementId {
     // Shared & Idle
     MascotEye(u8),
     ClockDigits(bool),
-    CompactClock,
+    CompactLyric,
+    CompactColon,
     MiniRing,
     VisualizerBar(u8),
 
@@ -171,7 +172,8 @@ impl ElementId {
                 | Self::BatteryRing(_)
                 | Self::TimeRing
                 | Self::TimeMainDisplay
-                | Self::CompactClock
+                | Self::CompactLyric
+                | Self::CompactColon
                 | Self::ClockDigits(_)
                 | Self::MusicVolThumb
                 | Self::MusicVolTrack
@@ -214,7 +216,10 @@ impl ElementId {
                 | Self::TimeElapsed
                 | Self::TimeDuration
                 | Self::ClockDigits(_)
-                | Self::CompactClock
+                | Self::CompactLyric
+                | Self::LyricsActive
+                | Self::LyricsPrev
+                | Self::LyricsNext
                 | Self::HeaderDate
                 | Self::HeaderClock
                 | Self::HudValue

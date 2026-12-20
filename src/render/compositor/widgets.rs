@@ -131,7 +131,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         let (hh, mm) = u.clock_text.split_once(':').unwrap_or(("00", "00"));
         for (id, dx, w, text) in [
             (ElementId::ClockDigits(true), -24.5, 22., hh),
-            (ElementId::CompactClock, -2.5, 5., ":"),
+            (ElementId::CompactColon, -2.5, 5., ":"),
             (ElementId::ClockDigits(false), 2.5, 22., mm),
         ] {
             b.text(
@@ -161,7 +161,11 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         };
         let inset = 36. * f;
         b.text(
-            ElementId::CompactClock,
+            if lyric {
+                ElementId::CompactLyric
+            } else {
+                ElementId::TimeMainDisplay
+            },
             UiRect {
                 x: inset,
                 y: 0.,
@@ -2012,6 +2016,8 @@ mod tests {
         u.playing = true;
         let has = |u: &UiState, id| build_full_scene(u).iter().any(|i| i.id == id);
         assert!(has(&u, ElementId::VisualizerBar(0)));
+        assert!(has(&u, ElementId::CompactColon));
+        assert!(!has(&u, ElementId::CompactLyric));
         u.lyrics_enabled = true;
         u.lyrics_status = lyric_status::SYNCED;
         u.lyrics_line = "Laguna".into();
@@ -2020,11 +2026,14 @@ mod tests {
         assert_eq!(
             build_full_scene(&u)
                 .iter()
-                .filter(|i| i.id == ElementId::CompactClock)
+                .filter(|i| i.id == ElementId::CompactLyric)
                 .count(),
             1
         );
         u.timer_running = true;
+        u.timer_text = "09:54".into();
+        assert!(has(&u, ElementId::TimeMainDisplay));
+        assert!(!has(&u, ElementId::CompactLyric));
         let scene = build_full_scene(&u);
         let ring = scene.iter().find(|i| i.id == ElementId::MiniRing).unwrap();
         assert_eq!((ring.rect.w, ring.rect.h), (21., 21.));

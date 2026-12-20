@@ -1162,6 +1162,130 @@ mod recovery_tests {
     }
 
     #[test]
+    #[ignore = "requires interactive Windows Graphics Capture"]
+    fn live_text_stays_visible_across_ticks() {
+        use crate::ui::{view_model::lyric_status, UiRect};
+        use std::time::{Duration, Instant};
+        let mut host = Host::new().unwrap();
+        host.set_canvas(540., 282., 1.).unwrap();
+        host.set_position_px(80, 80);
+        host.content.clock_fixture = Some(windows::Win32::Foundation::SYSTEMTIME {
+            wHour: 9,
+            wMinute: 53,
+            wSecond: 59,
+            wMilliseconds: 200,
+            ..Default::default()
+        });
+        let mut u = UiState {
+            visible: true,
+            has_media: true,
+            playing: true,
+            lyrics_enabled: true,
+            lyrics_status: lyric_status::SYNCED,
+            lyrics_panel_open: true,
+            corner_radius: 18.,
+            canvas_w: 540.,
+            canvas_h: 282.,
+            ..Default::default()
+        };
+        u.layout.ui_scale = 1.;
+        u.layout.header_mode = UiRect {
+            x: 140.,
+            y: 0.,
+            w: 140.,
+            h: 32.,
+        };
+        u.layout.header_clock = u.layout.header_mode;
+        u.layout.lyric_box = UiRect {
+            x: 100.,
+            y: 110.,
+            w: 220.,
+            h: 100.,
+        };
+        u.layout.timer_display = UiRect {
+            x: 130.,
+            y: 65.,
+            w: 160.,
+            h: 64.,
+        };
+        for (name, expanded, timer, x, y, w, h) in [
+            ("compact timer", false, true, 246, 6, 48, 24),
+            ("expanded timer", true, true, 202, 65, 136, 64),
+            ("header", true, false, 288, 4, 44, 24),
+            ("expanded lyrics", true, false, 163, 135, 200, 50),
+            ("compact lyrics", false, false, 220, 5, 100, 26),
+            ("compact clock", false, false, 244, 5, 52, 26),
+        ] {
+            u.visual_state = if expanded {
+                visual_state::EXPANDED
+            } else {
+                visual_state::COMPACT_MUSIC
+            };
+            u.active_tab = if timer { 1 } else { 0 };
+            u.timer_running = timer;
+            u.lyrics_enabled = name != "compact clock";
+            u.body_h = if expanded { 230. } else { 36. };
+            u.body_w = if expanded { 420. } else { 190. };
+            u.body_x = (540. - u.body_w) / 2.;
+            u.timer_text = "09:54".into();
+            u.clock_text = if expanded {
+                "Sun, 20 Dec  09:53"
+            } else {
+                "09:53"
+            }
+            .into();
+            u.lyrics_line = "First line".into();
+            host.apply(&u);
+            assert!(host.render_now_timed().presented);
+            let recorder = host.recorder().unwrap();
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(650) {
+                capture::pump_capture();
+                recorder.next().unwrap();
+            }
+            u.timer_text = "09:53".into();
+            u.clock_text = if expanded {
+                "Sun, 20 Dec  09:54"
+            } else {
+                "09:54"
+            }
+            .into();
+            u.lyrics_line = "A longer second line".into();
+            if name == "compact lyrics" {
+                u.body_w = 260.;
+                u.body_x = 140.;
+            }
+            host.apply(&u);
+            assert!(host.render_now_timed().presented);
+            let start = Instant::now();
+            let mut samples = Vec::new();
+            while start.elapsed() < Duration::from_millis(450) {
+                capture::pump_capture();
+                if let Some((stride, _, pixels)) = recorder.next().unwrap() {
+                    let mut bright = 0;
+                    let top = y + u.body_y as i32;
+                    for row in top..top + h {
+                        for col in x..x + w {
+                            if pixels[((row * stride + col) * 4 + 1) as usize] > 80 {
+                                bright += 1;
+                            }
+                        }
+                    }
+                    samples.push(bright);
+                }
+            }
+            eprintln!("{name}: {samples:?}");
+            assert!(
+                samples.len() >= 2
+                    && samples.iter().all(|&n| n > 10)
+                    && samples.first() != samples.last(),
+                "{name}: {samples:?}"
+            );
+        }
+        assert_eq!(host.stats().rebuilds, 0);
+    }
+
+    #[test]
     #[ignore = "requires interactive Windows composition and D3D hardware"]
     fn marquee_and_pomodoro_submit_without_rebuild() {
         let mut host = Host::new().unwrap();
@@ -1534,7 +1658,7 @@ mod recovery_tests {
     #[test]
     fn volatile_text_ids_are_classified_correctly() {
         use super::components::ElementId;
-        assert!(ElementId::CompactClock.is_volatile_text());
+        assert!(ElementId::CompactLyric.is_volatile_text());
         assert!(ElementId::HeaderClock.is_volatile_text());
         assert!(ElementId::TimeElapsed.is_volatile_text());
         assert!(ElementId::TimeDuration.is_volatile_text());

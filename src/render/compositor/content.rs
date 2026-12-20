@@ -370,7 +370,7 @@ fn entrance(
     let shared = match id {
         Cover | TimeRing | MiniRing => Some(35.),
         HeaderDate => Some(80.),
-        HeaderClock | ClockDigits(_) | TimeMainDisplay | CompactClock => Some(48.),
+        HeaderClock | ClockDigits(_) | TimeMainDisplay | CompactColon | CompactLyric => Some(48.),
         CallIcon | HudAvatar | HudAvatarContent => Some(40.),
         BatteryRing(_) => Some(28.),
         Indicator(super::components::GlyphKind::Battery)
@@ -543,8 +543,30 @@ impl ProgressRing {
     }
 }
 
+type TextSurface = (
+    CompositionDrawingSurface,
+    CompositionSurfaceBrush,
+    (i32, i32),
+);
+
+fn swap_columns(id: ElementId, old: &str, new: &str, animate: bool) -> Option<Vec<bool>> {
+    use ElementId::*;
+    if !animate || old == new {
+        return None;
+    }
+    let numeric = |s: &str| matches!(s.as_bytes(), [a,b,b':',c,d] if [a,b,c,d].iter().all(|n| n.is_ascii_digit()));
+    match id {
+        CompactLyric | LyricsPrev | LyricsActive | LyricsNext | HeaderDate => Some(vec![true]),
+        TimeMainDisplay | HeaderClock if numeric(old) && numeric(new) => {
+            Some(old.bytes().zip(new.bytes()).map(|(a, b)| a != b).collect())
+        }
+        _ => None,
+    }
+}
+
 struct RetainedLayer {
-    digits: Vec<SpriteVisual>,
+    strips: Vec<[SpriteVisual; 2]>,
+    previous: Option<TextSurface>,
     countdown_size: Option<(SpringScalar, Instant)>,
     feedback: Option<(SpringScalar, Instant)>,
     loop_active: bool,
@@ -553,11 +575,7 @@ struct RetainedLayer {
     visible: bool,
     exiting: bool,
     exit_end: Option<Instant>,
-    owned_surface: Option<(
-        CompositionDrawingSurface,
-        CompositionSurfaceBrush,
-        (i32, i32),
-    )>,
+    owned_surface: Option<TextSurface>,
     ink: Ink,
     px_dim: (i32, i32),
     dpi: f32,
@@ -672,81 +690,102 @@ impl RetainedLayer {
         CounterBank::inc(&counters.animation_starts);
         Ok(())
     }
-    // Clip a single tabular DirectWrite surface at glyph boundaries. All five
-    // strips reuse that surface; only changed columns receive animations.
-    fn countdown(
+    fn reset_text(&mut self) -> Result<()> {
+        if !self.strips.is_empty() {
+            self.sprite.Children()?.RemoveAll()?;
+            self.strips.clear();
+            if let Some((_, brush, _)) = &self.owned_surface {
+                self.sprite.SetBrush(brush)?;
+            }
+        }
+        self.previous = None;
+        Ok(())
+    }
+
+    // Keep the parent available for shell motion. Only its children crossfade.
+    fn swap_text(
         &mut self,
         c: &Compositor,
-        next: &Ink,
-        instant: bool,
+        changed: &[bool],
+        easing: &CubicBezierEasingFunction,
         counters: &CounterBank,
     ) -> Result<()> {
-        let (
-            Ink::Text {
-                text: old, size, ..
-            },
-            Ink::Text { text: new, .. },
-        ) = (&self.ink, next)
+        let (Ink::Text { size, .. }, Some((_, old, _)), Some((_, brush, (w, h)))) =
+            (&self.ink, &self.previous, &self.owned_surface)
         else {
             return Ok(());
         };
-        if instant || new.len() != 5 || old.len() != 5 || !new.is_ascii() || !old.is_ascii() {
-            if !self.digits.is_empty() {
-                self.sprite.Children()?.RemoveAll()?;
-                self.digits.clear();
-                if let Some((_, brush, _)) = &self.owned_surface {
-                    self.sprite.SetBrush(brush)?;
-                }
-            }
-            return Ok(());
-        }
-        if old == new {
-            if !self.digits.is_empty() {
-                self.sprite.SetBrush(None::<&CompositionBrush>)?;
-            }
-            return Ok(());
-        }
-        let Some((_, brush, _)) = &self.owned_surface else {
-            return Ok(());
-        };
-        let em = size * self.dpi;
-        if self.digits.is_empty() {
+        let digits = changed.len() == 5;
+        if self.strips.is_empty() {
             let width = self.px_dim.0 as f32;
-            let digit = crate::shell::geometry::measure_line("0", *size)? * self.dpi;
-            let colon = crate::shell::geometry::measure_line(":", *size)? * self.dpi;
-            let mid = width / 2.;
-            let edges = [
-                0.,
-                (mid - colon / 2. - digit).round(),
-                (mid - colon / 2.).round(),
-                (mid + colon / 2.).round(),
-                (mid + colon / 2. + digit).round(),
-                width,
-            ];
+            let edges = if digits {
+                let digit = crate::shell::geometry::measure_weighted("0", *size, 600)? * self.dpi;
+                let colon = crate::shell::geometry::measure_weighted(":", *size, 600)? * self.dpi;
+                let mid = width / 2.;
+                vec![
+                    0.,
+                    (mid - colon / 2. - digit).round(),
+                    (mid - colon / 2.).round(),
+                    (mid + colon / 2.).round(),
+                    (mid + colon / 2. + digit).round(),
+                    width,
+                ]
+            } else {
+                vec![0., width]
+            };
             for pair in edges.windows(2) {
-                let strip = c.CreateSpriteVisual()?;
-                strip.SetSize(self.sprite.Size()?)?;
-                strip.SetBrush(brush)?;
-                let clip = c.CreateInsetClip()?;
-                clip.SetLeftInset(pair[0])?;
-                clip.SetRightInset(width - pair[1])?;
-                strip.SetClip(&clip)?;
-                self.sprite.Children()?.InsertAtTop(&strip)?;
-                self.digits.push(strip);
-                CounterBank::inc(&counters.layer_creations);
+                let strips = [c.CreateSpriteVisual()?, c.CreateSpriteVisual()?];
+                for strip in &strips {
+                    strip.SetSize(self.sprite.Size()?)?;
+                    let clip = c.CreateInsetClip()?;
+                    clip.SetLeftInset(pair[0])?;
+                    clip.SetRightInset(width - pair[1])?;
+                    strip.SetClip(&clip)?;
+                    self.sprite.Children()?.InsertAtTop(strip)?;
+                    CounterBank::inc(&counters.layer_creations);
+                }
+                self.strips.push(strips);
             }
         }
         self.sprite.SetBrush(None::<&CompositionBrush>)?;
-        for ((before, after), strip) in old.bytes().zip(new.bytes()).zip(&self.digits) {
-            if before == after {
+        for (&change, [outgoing, incoming]) in changed.iter().zip(&self.strips) {
+            if !digits {
+                incoming.SetSize(Vector2 {
+                    x: *w as f32,
+                    y: *h as f32,
+                })?;
+                outgoing.SetSize(Vector2 {
+                    x: self.px_dim.0 as f32,
+                    y: self.px_dim.1 as f32,
+                })?;
+                outgoing.SetOffset(Vector3 {
+                    x: (*w - self.px_dim.0) as f32 * 0.5,
+                    y: 0.,
+                    z: 0.,
+                })?;
+            }
+            incoming.SetBrush(brush)?;
+            outgoing.SetIsVisible(change)?;
+            if !change {
+                incoming.StopAnimation(&HSTRING::from("Opacity"))?;
+                incoming.StopAnimation(&HSTRING::from("Offset.Y"))?;
+                incoming.SetOpacity(1.)?;
+                incoming.SetOffset(Vector3::default())?;
                 continue;
             }
-            for (key, from, to) in [("Opacity", 0.68, 1.), ("Offset.Y", -0.065 * em, 0.)] {
+            outgoing.SetBrush(old)?;
+            let alpha = if digits { 0.68 } else { 0. };
+            let dy = if digits { -0.065 * size } else { 2. } * self.dpi;
+            for (strip, key, from, to) in [
+                (outgoing, "Opacity", 1. - alpha, 0.),
+                (incoming, "Opacity", alpha, 1.),
+                (incoming, "Offset.Y", dy, 0.),
+            ] {
                 let animation = c.CreateScalarKeyFrameAnimation()?;
                 animation.InsertKeyFrame(0., from)?;
-                animation.InsertKeyFrame(1., to)?;
+                animation.InsertKeyFrameWithEasingFunction(1., to, easing)?;
                 let mut duration = animation.Duration()?;
-                duration.duration = 165 * TICKS_PER_MS;
+                duration.duration = if digits { 165 } else { 170 } * TICKS_PER_MS;
                 animation.SetDuration(duration)?;
                 strip.StartAnimation(&HSTRING::from(key), &animation)?;
                 CounterBank::inc(&counters.animation_creations);
@@ -821,7 +860,8 @@ impl RetainedLayer {
 }
 
 pub(super) struct ContentScene {
-    last_header: Option<(u64, CompositionSurfaceBrush)>,
+    #[cfg(test)]
+    pub(super) clock_fixture: Option<windows::Win32::Foundation::SYSTEMTIME>,
     ring: Option<ProgressRing>,
     reduced_motion: bool,
     previous_tab: Option<usize>,
@@ -842,7 +882,8 @@ impl ContentScene {
         CounterBank::add(&counters.animation_creations, 2);
         Ok(Self {
             ring: None,
-            last_header: None,
+            #[cfg(test)]
+            clock_fixture: None,
             reduced_motion: false,
             previous_tab: None,
             reveals: Reveals::new(c, counters)?,
@@ -861,7 +902,6 @@ impl ContentScene {
     pub(super) fn clear(&mut self, container: &ContainerVisual) -> Result<()> {
         container.Children()?.RemoveAll()?;
         self.ring = None;
-        self.last_header = None;
         self.layers.clear();
         self.active_count = 0;
         self.brush_cache.clear();
@@ -893,7 +933,7 @@ impl ContentScene {
         let volatile_bytes: usize = self
             .layers
             .values()
-            .filter_map(|l| l.owned_surface.as_ref())
+            .flat_map(|l| l.owned_surface.iter().chain(l.previous.iter()))
             .map(|(_, _, (w, h))| (*w as usize).saturating_mul(*h as usize).saturating_mul(4))
             .sum();
         self.surface_cache
@@ -977,17 +1017,8 @@ impl ContentScene {
             if item.id == ElementId::MiniRing {
                 item.id = ElementId::TimeRing;
             }
-            if split_clock && item.id == ElementId::CompactClock {
-                item.id = ElementId::HeaderClock;
-            }
             if item.id == ElementId::CallIcon {
                 item.id = ElementId::HudAvatarContent;
-            }
-            if item.id == ElementId::CompactClock
-                && ui.timer_running
-                && matches!(&item.ink,Ink::Text{text,..} if text==&ui.timer_text)
-            {
-                item.id = ElementId::TimeMainDisplay;
             }
         }
         let tab = (ui.visual_state == crate::ui::view_model::visual_state::EXPANDED
@@ -1026,7 +1057,11 @@ impl ContentScene {
                     )
                 })
         };
-        let clock_anchor = anchor(ElementId::HeaderClock);
+        let clock_anchor = anchor(if header_clock {
+            ElementId::CompactColon
+        } else {
+            ElementId::HeaderClock
+        });
         let art_anchor = anchor(ElementId::Cover);
         let ring_anchor = anchor(ElementId::TimeRing);
         let span_ticks = (animate_ms.max(1) as i64) * TICKS_PER_MS;
@@ -1112,30 +1147,44 @@ impl ContentScene {
                     any_changed = true;
                 }
 
-                let ink_changed = ((motion_changed || was_hidden || was_exiting)
-                    && item.id == ElementId::TrackTitle)
+                // The compact atlas advances independently of incidental UI snapshots.
+                if matches!(item.id, ElementId::ClockDigits(_)) && !was_hidden && !was_exiting {
+                    if let (Ink::Text { text: old, .. }, Ink::Text { text: new, .. }) =
+                        (&mut existing.ink, &item.ink)
+                    {
+                        old.clone_from(new);
+                    }
+                }
+                let ink_changed = (motion_changed && matches!(item.id, ElementId::ClockDigits(_)))
+                    || ((motion_changed || was_hidden || was_exiting)
+                        && item.id == ElementId::TrackTitle)
                     || existing.ink != item.ink
                     || (existing.dpi - dpi).abs() > 0.01;
                 let size_repaint = !item.id.animates_size()
                     && !matches!(item.ink, Ink::Solid(_))
                     && existing.px_dim != px_dim;
 
-                let is_lyric_swap = ink_changed
-                    && !was_hidden
-                    && !self.reduced_motion
-                    && matches!(
-                        item.id,
-                        ElementId::LyricsPrev | ElementId::LyricsActive | ElementId::LyricsNext
-                    )
-                    && matches!(&item.ink, Ink::Text { text, .. } if text != ":" && !text.is_empty());
-
                 let reset_digits = animate_ms == 0
                     || was_hidden
                     || was_exiting
-                    || size_repaint
+                    || (size_repaint
+                        && !matches!(item.id, ElementId::CompactLyric | ElementId::HeaderDate))
                     || existing.dpi != dpi;
-                if reset_digits && !existing.digits.is_empty() {
-                    existing.countdown(c, &item.ink, true, counters)?;
+                let swap = match (&existing.ink, &item.ink) {
+                    (
+                        Ink::Text {
+                            text: old, size: a, ..
+                        },
+                        Ink::Text {
+                            text: new, size: b, ..
+                        },
+                    ) => swap_columns(item.id, old, new, !reset_digits && a == b),
+                    _ => None,
+                };
+                if swap.is_some() {
+                    std::mem::swap(&mut existing.previous, &mut existing.owned_surface);
+                } else if reset_digits || ink_changed {
+                    existing.reset_text()?;
                 }
                 if item.id == ElementId::TimeMainDisplay && (ink_changed || reset_digits) {
                     let instant = animate_ms == 0 || was_hidden || existing.dpi != dpi;
@@ -1156,55 +1205,13 @@ impl ContentScene {
                         dpi,
                         counters,
                     )?;
-                    if item.id == ElementId::TimeMainDisplay && !reset_digits {
-                        existing.countdown(c, &item.ink, false, counters)?;
+                    if let Some(changed) = swap {
+                        existing.swap_text(c, &changed, &self.reveals.easing, counters)?;
                     }
                     existing.ink = item.ink;
                     existing.px_dim = px_dim;
                     existing.dpi = dpi;
                     any_changed = true;
-                    if is_lyric_swap {
-                        // Smooth 170ms GPU fade + 3px upward slide matching laguna mockup #lyric animation.
-                        existing.pulse = None;
-                        self.reveals.prepare(0.0, item.opacity, 170, 0)?;
-                        existing.sprite.SetOpacity(item.opacity)?;
-                        existing
-                            .sprite
-                            .StartAnimation(&self.reveals.opacity, &self.reveals.fade)?;
-                        existing.opacity_track = ScalarTrack {
-                            from: 0.0,
-                            to: item.opacity,
-                            start: now,
-                            duration_ms: 170,
-                        };
-                        let start_off = Vector3 {
-                            x: target_off.x,
-                            y: target_off.y + 3.0 * dpi,
-                            z: 0.0,
-                        };
-                        let anim = &c.CreateVector3KeyFrameAnimation()?;
-                        anim.InsertKeyFrame(0.0, start_off)?;
-                        anim.InsertKeyFrameWithEasingFunction(
-                            1.0,
-                            target_off,
-                            &self.reveals.easing,
-                        )?;
-                        let mut dur = anim.Duration()?;
-                        dur.duration = 170 * TICKS_PER_MS;
-                        anim.SetDuration(dur)?;
-                        existing.sprite.SetOffset(target_off)?;
-                        existing
-                            .sprite
-                            .StartAnimation(&HSTRING::from("Offset"), anim)?;
-                        existing.offset_track = Vec3Track {
-                            path: None,
-                            from: start_off,
-                            to: target_off,
-                            start: now,
-                            duration_ms: 170,
-                        };
-                        CounterBank::add(&counters.animation_starts, 2);
-                    }
                 }
 
                 let anim_t0 = Instant::now();
@@ -1406,7 +1413,8 @@ impl ContentScene {
                 self.layers.insert(
                     item.id,
                     RetainedLayer {
-                        digits: Vec::new(),
+                        strips: Vec::new(),
+                        previous: None,
                         countdown_size: None,
                         feedback: None,
                         loop_active: false,
@@ -1439,7 +1447,10 @@ impl ContentScene {
                 let sprite = &layer.sprite;
                 let handoff = match item.id {
                     ElementId::HeaderDate if header_clock => clock_anchor,
-                    ElementId::ClockDigits(_) if split_clock => clock_anchor,
+                    ElementId::HeaderClock if header_clock => clock_anchor,
+                    ElementId::ClockDigits(_) | ElementId::CompactColon if split_clock => {
+                        clock_anchor
+                    }
                     ElementId::Cover if slide != 0. => ring_anchor.filter(|a| a.2 > 0.25),
                     ElementId::TimeRing if slide != 0. => art_anchor.filter(|a| a.2 > 0.25),
                     _ => None,
@@ -1454,9 +1465,16 @@ impl ContentScene {
                     if item.id == ElementId::HeaderDate {
                         from.x = target_off.x + center.x - clock_center.unwrap_or(center.x);
                     }
-                    if matches!(item.id, ElementId::ClockDigits(_)) {
-                        from.x +=
-                            target_off.x + target_sz.x / 2. - (ui.body_x + ui.body_w / 2.) * dpi;
+                    if matches!(
+                        item.id,
+                        ElementId::ClockDigits(_)
+                            | ElementId::CompactColon
+                            | ElementId::HeaderClock
+                    ) {
+                        if item.id != ElementId::HeaderClock {
+                            from.x += target_off.x + target_sz.x / 2.
+                                - (ui.body_x + ui.body_w / 2.) * dpi;
+                        }
                         sprite.StopAnimation(&self.reveals.opacity)?;
                         sprite.SetOpacity(alpha)?;
                         layer.pulse = None;
@@ -1699,7 +1717,9 @@ impl ContentScene {
                     }
                 }
                 if animate_ms == 0
-                    || (header_clock && matches!(id, ElementId::ClockDigits(_)))
+                    || (header_clock
+                        && matches!(id, ElementId::ClockDigits(_) | ElementId::CompactColon))
+                    || (split_clock && id == ElementId::HeaderClock)
                     || (layer.exiting && layer.exit_end.is_none_or(|e| now >= e))
                 {
                     if layer.pulse.is_none() {
@@ -2070,6 +2090,8 @@ impl ContentScene {
                 // compositor. No Win32 clock deadline is needed while compact.
                 if let ElementId::ClockDigits(hour) = id {
                     let lt = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+                    #[cfg(test)]
+                    let lt = self.clock_fixture.unwrap_or(lt);
                     let (count, step, first) = if hour {
                         (24, 3600000i64, lt.wHour as i32)
                     } else {
@@ -2113,18 +2135,29 @@ impl ContentScene {
                     brush.SetVerticalAlignmentRatio(0.)?;
                     let ticks = c.CreateVector2KeyFrameAnimation()?;
                     let hold = c.CreateStepEasingFunctionWithStepCount(1)?;
+                    hold.SetIsFinalStepSingleFrame(true)?;
                     ticks.InsertKeyFrame(0., Vector2::default())?;
                     let period = step * count as i64;
                     for i in 1..=count {
                         let fraction = (step * i as i64 - elapsed) as f32 / period as f32;
+                        let y = -h * (i % count) as f32;
+                        let settle = fraction + 165. / period as f32;
+                        let slide = !self.reduced_motion && settle < 1.;
                         ticks.InsertKeyFrameWithEasingFunction(
                             fraction,
                             Vector2 {
                                 x: 0.,
-                                y: -h * (i % count) as f32,
+                                y: if slide { y - 0.065 * size * dpi } else { y },
                             },
                             &hold,
                         )?;
+                        if slide {
+                            ticks.InsertKeyFrameWithEasingFunction(
+                                settle,
+                                Vector2 { x: 0., y },
+                                &self.reveals.easing,
+                            )?;
+                        }
                     }
                     let mut duration = ticks.Duration()?;
                     duration.duration = period * TICKS_PER_MS;
@@ -2132,23 +2165,10 @@ impl ContentScene {
                     ticks.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
                     brush.StartAnimation(&HSTRING::from("Offset"), &ticks)?;
                     sprite.SetBrush(&brush)?;
-                    *owned_surface = Some((surface, brush, px_dim));
+                    *owned_surface = Some((surface, brush, (px_dim.0, px_dim.1 * count)));
                     return Ok(());
                 }
-                // Compact's colon and the expanded clock alternate on one visual.
-                // Reuse their differently sized brushes across rapid reversals.
-                let header = id == ElementId::HeaderClock && text != ":";
-                let header_key = header.then(|| ink.surface_cache_key(px_dim, dpi)).flatten();
-                if let Some((_, brush)) = self
-                    .last_header
-                    .as_ref()
-                    .filter(|(key, _)| Some(*key) == header_key)
-                {
-                    sprite.SetBrush(brush)?;
-                    CounterBank::inc(&counters.surface_reuses);
-                    return Ok(());
-                }
-                if id.is_volatile_text() && (id != ElementId::HeaderClock || header) {
+                if id.is_volatile_text() {
                     let need_new = owned_surface
                         .as_ref()
                         .is_none_or(|(_, _, dim)| *dim != px_dim);
@@ -2179,9 +2199,6 @@ impl ContentScene {
                             }
                             paint_text_dc(write, dc, ox, oy, w, h, text, &fmt, *tracking, *color)
                         })?;
-                        if let Some(key) = header_key {
-                            self.last_header = Some((key, brush.clone()));
-                        }
                         sprite.SetBrush(brush)?;
                     }
                     return Ok(());
@@ -2249,6 +2266,32 @@ impl ContentScene {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn only_changed_text_animates() {
+        use ElementId::*;
+        for id in [
+            CompactLyric,
+            LyricsPrev,
+            LyricsActive,
+            LyricsNext,
+            HeaderDate,
+        ] {
+            assert_eq!(swap_columns(id, "one", "two", true), Some(vec![true]));
+            assert_eq!(swap_columns(id, "one", "one", true), None);
+            assert_eq!(swap_columns(id, "one", "two", false), None);
+        }
+        for id in [HeaderClock, TimeMainDisplay] {
+            assert_eq!(
+                swap_columns(id, "09:54", "09:53", true),
+                Some(vec![false, false, false, false, true])
+            );
+            assert_eq!(
+                swap_columns(id, "09:59", "10:00", true),
+                Some(vec![true, true, false, true, true])
+            );
+            assert_eq!(swap_columns(id, "09:54", "09:53", false), None);
+        }
+    }
     #[test]
     fn interrupted_opacity_samples_quadratic_reveal() {
         let start = Instant::now();
