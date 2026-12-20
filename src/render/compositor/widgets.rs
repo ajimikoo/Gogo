@@ -1315,6 +1315,15 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     side_h,
                 )
             };
+            // Keep empty edge rows in the scene so the first and last
+            // lines can travel between rows without a separate reveal.
+            let row = |line: &String| {
+                if line.is_empty() {
+                    " ".to_owned()
+                } else {
+                    line.clone()
+                }
+            };
             b.text(
                 ElementId::LyricsPrev,
                 UiRect {
@@ -1323,7 +1332,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     w: lw,
                     h: prev_h,
                 },
-                &u.lyrics_prev_line,
+                row(&u.lyrics_prev_line),
                 13. * f,
                 550,
                 FG_SECONDARY,
@@ -1339,7 +1348,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     w: lw,
                     h: active_h,
                 },
-                &u.lyrics_line,
+                row(&u.lyrics_line),
                 16. * f,
                 550,
                 WHITE,
@@ -1355,7 +1364,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     w: lw,
                     h: next_h,
                 },
-                &u.lyrics_next_line,
+                row(&u.lyrics_next_line),
                 13. * f,
                 550,
                 FG_SECONDARY,

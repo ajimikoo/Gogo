@@ -564,6 +564,24 @@ fn swap_columns(id: ElementId, old: &str, new: &str, animate: bool) -> Option<Ve
     }
 }
 
+fn lyric_motion(id: ElementId, reduced: bool, adjacent: bool) -> Option<u64> {
+    if reduced || !adjacent {
+        return None;
+    }
+    match id {
+        ElementId::CompactLyric => Some(300),
+        ElementId::LyricsActive | ElementId::LyricsPrev | ElementId::LyricsNext => Some(380),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LineMotion {
+    ms: u64,
+    incoming: f32,
+    outgoing: f32,
+}
+
 struct RetainedLayer {
     strips: Vec<[SpriteVisual; 2]>,
     previous: Option<TextSurface>,
@@ -707,6 +725,7 @@ impl RetainedLayer {
         &mut self,
         c: &Compositor,
         changed: &[bool],
+        line: Option<LineMotion>,
         easing: &CubicBezierEasingFunction,
         counters: &CounterBank,
     ) -> Result<()> {
@@ -775,17 +794,24 @@ impl RetainedLayer {
             }
             outgoing.SetBrush(old)?;
             let alpha = if digits { 0.68 } else { 0. };
-            let dy = if digits { -0.065 * size } else { 2. } * self.dpi;
+            let dy = line.map_or(if digits { -0.065 * size } else { 2. } * self.dpi, |l| {
+                l.incoming
+            });
             for (strip, key, from, to) in [
                 (outgoing, "Opacity", 1. - alpha, 0.),
                 (incoming, "Opacity", alpha, 1.),
                 (incoming, "Offset.Y", dy, 0.),
+                (outgoing, "Offset.Y", 0., line.map_or(0., |l| l.outgoing)),
             ] {
+                if from == to {
+                    continue;
+                }
                 let animation = c.CreateScalarKeyFrameAnimation()?;
                 animation.InsertKeyFrame(0., from)?;
                 animation.InsertKeyFrameWithEasingFunction(1., to, easing)?;
                 let mut duration = animation.Duration()?;
-                duration.duration = if digits { 165 } else { 170 } * TICKS_PER_MS;
+                duration.duration =
+                    line.map_or(if digits { 165 } else { 170 }, |l| l.ms as i64) * TICKS_PER_MS;
                 animation.SetDuration(duration)?;
                 strip.StartAnimation(&HSTRING::from(key), &animation)?;
                 CounterBank::inc(&counters.animation_creations);
@@ -860,6 +886,8 @@ impl RetainedLayer {
 }
 
 pub(super) struct ContentScene {
+    lyric_track_key: String,
+    lyric_index: i32,
     #[cfg(test)]
     pub(super) clock_fixture: Option<windows::Win32::Foundation::SYSTEMTIME>,
     ring: Option<ProgressRing>,
@@ -882,6 +910,8 @@ impl ContentScene {
         CounterBank::add(&counters.animation_creations, 2);
         Ok(Self {
             ring: None,
+            lyric_track_key: String::new(),
+            lyric_index: -1,
             #[cfg(test)]
             clock_fixture: None,
             reduced_motion: false,
@@ -903,6 +933,8 @@ impl ContentScene {
         container.Children()?.RemoveAll()?;
         self.ring = None;
         self.layers.clear();
+        self.lyric_track_key.clear();
+        self.lyric_index = -1;
         self.active_count = 0;
         self.brush_cache.clear();
         self.surface_cache.clear();
@@ -1003,6 +1035,26 @@ impl ContentScene {
         let motion_changed = self.reduced_motion != ui.reduced_motion;
         self.reduced_motion = ui.reduced_motion;
         let mut items = build_full_scene(ui);
+        let adjacent = !ui.lyric_track_key.is_empty()
+            && self.lyric_track_key == ui.lyric_track_key
+            && ui.lyric_index >= 0
+            && ui.lyric_index.checked_sub(1) == Some(self.lyric_index);
+        self.lyric_track_key.clone_from(&ui.lyric_track_key);
+        self.lyric_index = ui.lyric_index;
+        let center = |id| {
+            items
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| (i.rect.y + i.rect.h * 0.5) * dpi)
+        };
+        let active = center(ElementId::LyricsActive);
+        let above = active
+            .zip(center(ElementId::LyricsPrev))
+            .map_or(0., |(a, b)| a - b);
+        let below = active
+            .zip(center(ElementId::LyricsNext))
+            .map_or(0., |(a, b)| b - a);
+        let edge = 7. * ui.layout.ui_scale * dpi;
         let split_clock = items.iter().any(|i| i.id == ElementId::ClockDigits(true));
         let header_clock = items.iter().any(|i| i.id == ElementId::HeaderClock);
         let clock_center = items
@@ -1170,6 +1222,20 @@ impl ContentScene {
                     || (size_repaint
                         && !matches!(item.id, ElementId::CompactLyric | ElementId::HeaderDate))
                     || existing.dpi != dpi;
+                let line = lyric_motion(item.id, ui.reduced_motion, adjacent).map(|ms| {
+                    let (incoming, outgoing) = match item.id {
+                        ElementId::LyricsPrev => (above, -edge),
+                        ElementId::LyricsActive => (below, -above),
+                        ElementId::LyricsNext => (edge, -below),
+                        _ => (edge, -edge),
+                    };
+                    LineMotion {
+                        ms,
+                        incoming,
+                        outgoing,
+                    }
+                });
+                let can_swap = line.is_some() || lyric_motion(item.id, false, true).is_none();
                 let swap = match (&existing.ink, &item.ink) {
                     (
                         Ink::Text {
@@ -1178,12 +1244,12 @@ impl ContentScene {
                         Ink::Text {
                             text: new, size: b, ..
                         },
-                    ) => swap_columns(item.id, old, new, !reset_digits && a == b),
+                    ) => swap_columns(item.id, old, new, can_swap && !reset_digits && a == b),
                     _ => None,
                 };
                 if swap.is_some() {
                     std::mem::swap(&mut existing.previous, &mut existing.owned_surface);
-                } else if reset_digits || ink_changed {
+                } else if reset_digits || ink_changed || size_repaint {
                     existing.reset_text()?;
                 }
                 if item.id == ElementId::TimeMainDisplay && (ink_changed || reset_digits) {
@@ -1206,7 +1272,7 @@ impl ContentScene {
                         counters,
                     )?;
                     if let Some(changed) = swap {
-                        existing.swap_text(c, &changed, &self.reveals.easing, counters)?;
+                        existing.swap_text(c, &changed, line, &self.reveals.easing, counters)?;
                     }
                     existing.ink = item.ink;
                     existing.px_dim = px_dim;
@@ -2266,6 +2332,21 @@ impl ContentScene {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn lyric_motion_timing() {
+        use ElementId::*;
+        for (id, ms) in [
+            (CompactLyric, 300),
+            (LyricsPrev, 380),
+            (LyricsActive, 380),
+            (LyricsNext, 380),
+        ] {
+            assert_eq!(lyric_motion(id, false, true), Some(ms));
+            assert_eq!(lyric_motion(id, true, true), None);
+            assert_eq!(lyric_motion(id, false, false), None);
+        }
+        assert_eq!(lyric_motion(TimeMainDisplay, false, true), None);
+    }
     #[test]
     fn only_changed_text_animates() {
         use ElementId::*;

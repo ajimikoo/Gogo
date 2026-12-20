@@ -1235,6 +1235,10 @@ mod recovery_tests {
             }
             .into();
             u.lyrics_line = "First line".into();
+            u.lyrics_next_line = "A longer second line".into();
+            u.lyrics_prev_line.clear();
+            u.lyric_index = 0;
+            u.lyric_track_key = "fixture".into();
             host.apply(&u);
             assert!(host.render_now_timed().presented);
             let recorder = host.recorder().unwrap();
@@ -1251,6 +1255,9 @@ mod recovery_tests {
             }
             .into();
             u.lyrics_line = "A longer second line".into();
+            u.lyrics_prev_line = "First line".into();
+            u.lyrics_next_line.clear();
+            u.lyric_index = 1;
             if name == "compact lyrics" {
                 u.body_w = 260.;
                 u.body_x = 140.;
@@ -1259,22 +1266,31 @@ mod recovery_tests {
             assert!(host.render_now_timed().presented);
             let start = Instant::now();
             let mut samples = Vec::new();
+            let mut centers = Vec::new();
             while start.elapsed() < Duration::from_millis(450) {
                 capture::pump_capture();
                 if let Some((stride, _, pixels)) = recorder.next().unwrap() {
                     let mut bright = 0;
+                    let mut sum_y = 0;
                     let top = y + u.body_y as i32;
                     for row in top..top + h {
                         for col in x..x + w {
                             if pixels[((row * stride + col) * 4 + 1) as usize] > 80 {
                                 bright += 1;
+                                sum_y += row - top;
                             }
                         }
                     }
                     samples.push(bright);
+                    centers.push(sum_y as f32 / bright.max(1) as f32);
                 }
             }
             eprintln!("{name}: {samples:?}");
+            if name.ends_with("lyrics") {
+                let min = centers.iter().copied().fold(f32::INFINITY, f32::min);
+                let max = centers.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                assert!(max - min > 1., "{name} {centers:?}");
+            }
             assert!(
                 samples.len() >= 2
                     && samples.iter().all(|&n| n > 10)

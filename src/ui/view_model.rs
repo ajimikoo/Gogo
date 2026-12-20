@@ -446,6 +446,8 @@ pub struct UiState {
     pub cover: Option<CoverImage>,
     pub lyrics_prev_line: String,
     pub lyrics_line: String,
+    pub lyric_index: i32,
+    pub lyric_track_key: String,
     pub lyrics_next_line: String,
     pub lyrics_enabled: bool,
     /// One of the values in [`lyric_status`].
@@ -540,6 +542,8 @@ impl Default for UiState {
             cover: None,
             lyrics_prev_line: String::new(),
             lyrics_line: String::new(),
+            lyric_index: -1,
+            lyric_track_key: String::new(),
             lyrics_next_line: String::new(),
             lyrics_enabled: false,
             lyrics_status: lyric_status::DISABLED,

@@ -195,6 +195,8 @@ fn music(ui: &mut UiState, s: &AppState, m: &MediaTrack, now: u64) {
         });
     }
     ui.lyrics_enabled = s.config.lyrics_enabled;
+    ui.lyric_index = s.active_lyric_idx;
+    ui.lyric_track_key.clone_from(&s.lyrics.track_key);
     ui.lyrics_status = s.lyrics.status as i32;
     ui.lyrics_panel_open = s.lyrics_panel_open();
     if !s.lyrics.lines.is_empty() {
