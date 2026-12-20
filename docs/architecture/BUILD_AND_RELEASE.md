@@ -24,7 +24,6 @@ Replaces the retired C++ `release_tool.exe`:
 
 ## GitHub Actions Workflows
 
-- `.github/workflows/ci.yml`: Validates workflows (`actionlint`), tests `.github/scripts/pr-version.test.mjs`, checks `VERSION`/`Cargo.toml` sync, runs `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, builds Release + portable package, verifies `--renderer` rejection, and uploads `GogoIsland.exe`, `GogoIsland.zip`, and `SHA256SUMS.txt`.
-- `.github/workflows/pr-version.yml` + `.github/scripts/pr-version.mjs`: Preserves `release:patch`, `release:minor`, `release:skip`, and manual major policy, synchronizing `VERSION`, `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md`.
+- `.github/workflows/ci.yml`: Validates workflows (`actionlint`), checks `VERSION`/`Cargo.toml` sync, runs `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, builds Release + portable package, verifies `--renderer` rejection, and uploads `GogoIsland.exe`, `GogoIsland.zip`, and `SHA256SUMS.txt`.
 - `.github/workflows/prepare-version.yml`: Manual `main`-only version preparation PR workflow.
 - `.github/workflows/release.yml`: Automated `0.x` pre-release and manual stable publishing with draft-upload-verify-publish checksum gates.

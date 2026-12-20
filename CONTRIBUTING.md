@@ -42,4 +42,4 @@ cargo run --example click_receiver -- .\build\GogoIsland.exe --motion
 
 - Keep commits focused and logical.
 - Do not manually edit `VERSION` or create Git tags in feature PRs.
-- Apply one release label (`release:patch`, `release:minor`, or `release:skip`) when ready for review; CI automatically synchronizes `VERSION`, `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` for `0.x` pre-releases.
+- Feature PRs do not bump versions; versions and `CHANGELOG.md` are prepared at release time via `.github/workflows/prepare-version.yml` (`workflow_dispatch` on `main`).
