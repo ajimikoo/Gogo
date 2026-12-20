@@ -44,17 +44,20 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         None,
         pill,
     );
-    let r = tabs[selected];
+    // Split the padded track once so the highlight and labels share centers.
+    let inset = 3. * f;
+    let segments = std::array::from_fn::<_, 2, _>(|i| UiRect {
+        x: tabs[i].x + if i == 0 { inset } else { 0. },
+        y: tabs[i].y + inset,
+        w: tabs[i].w - inset,
+        h: tabs[i].h - 2. * inset,
+    });
+    let r = segments[selected];
     b.pill(
         ElementId::NotesTabSelected,
-        UiRect {
-            x: r.x + 2. * f,
-            y: r.y + 2. * f,
-            w: r.w - 4. * f,
-            h: r.h - 4. * f,
-        },
+        r,
         p.selected,
-        14. * f,
+        r.h / 2.,
         None,
         pill,
     );
@@ -64,10 +67,10 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
     {
         b.text(
             ElementId::NotesTabLabel(i as u8),
-            tabs[i],
+            segments[i],
             text,
             12. * f,
-            if selected == i { 600 } else { 400 },
+            600,
             if selected == i {
                 p.primary
             } else {
@@ -471,6 +474,44 @@ mod tests {
             model::{AppState, PanelMode, PanelTab, VisualState},
         },
     };
+
+    #[test]
+    fn note_segments_mirror_each_other_at_every_scale() {
+        let mut state = AppState {
+            active_mode: PanelMode::Notes,
+            active_tab: PanelTab::Notes,
+            visual_state: VisualState::Expanded,
+            panel_open: true,
+            ..Default::default()
+        };
+        for scale in crate::core::model::PanelScale::ALL {
+            state.config.scale = scale;
+            for tab in [NotesTab::Note, NotesTab::Clipboard] {
+                state.notes.tab = tab;
+                let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
+                let ui = snapshot_with_target(&state, &g, &g, 2);
+                let scene = super::super::widgets::build_full_scene(&ui);
+                let rect = |id| scene.iter().find(|item| item.id == id).unwrap().rect;
+                let track = rect(ElementId::NotesTabs);
+                let left = rect(ElementId::NotesTabLabel(0));
+                let right = rect(ElementId::NotesTabLabel(1));
+                let active = rect(ElementId::NotesTabSelected);
+                let near = |a: f32, b: f32| assert!((a - b).abs() < 0.001);
+                let pad = 3. * scale.factor();
+                near(left.x - track.x, pad);
+                near(track.x + track.w - right.x - right.w, pad);
+                near(left.x + left.w, right.x);
+                near(left.w, right.w);
+                near(active.y - track.y, pad);
+                near(track.y + track.h - active.y - active.h, pad);
+                let label = if tab == NotesTab::Note { left } else { right };
+                near(active.x, label.x);
+                near(active.w, label.w);
+                near(active.y, label.y);
+                near(active.h, label.h);
+            }
+        }
+    }
 
     #[test]
     fn private_text_only_enters_the_scene_for_its_expanded_subtab() {
