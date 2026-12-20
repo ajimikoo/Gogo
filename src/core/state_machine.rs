@@ -66,6 +66,9 @@ impl StateMachine {
             .copied()
             .map(PanelMode::from_tab)
             .collect();
+        if !initial.grid_modes.contains(&PanelMode::Today) {
+            initial.grid_modes.push(PanelMode::Today);
+        }
         initial.active_tab = initial.active_mode.tab();
         initial.grid_focus_idx = grid_index_for_mode(&initial.grid_modes, initial.active_mode);
         if let Some(media) = initial.media.as_mut() {
@@ -157,6 +160,7 @@ impl StateMachine {
                     || self.state.power_visible()
                     || (self.state.config.lyrics_enabled && self.state.media.is_some())
                     || self.state.media.as_ref().is_some_and(|m| m.playing)
+                    || (!self.state.config.hide_when_idle && self.state.tasks.remaining_count() > 0)
                 {
                     return VisualState::CompactMusic;
                 }
@@ -173,7 +177,11 @@ impl StateMachine {
         if self.state.hud.is_some() {
             return VisualState::Hud;
         }
-        if self.state.timer.running || self.state.power_visible() || self.state.media.is_some() {
+        if self.state.timer.running
+            || self.state.power_visible()
+            || self.state.media.is_some()
+            || (!self.state.config.hide_when_idle && self.state.tasks.remaining_count() > 0)
+        {
             return VisualState::CompactMusic;
         }
         // PRD idle rule: paused media with no active HUD/panel yields Idle/Hidden.
@@ -284,6 +292,9 @@ impl StateMachine {
         self.state.grid_focus_idx = grid_index_for_mode(&self.state.grid_modes, mode);
 
         if self.state.active_mode != mode {
+            if mode != PanelMode::Today {
+                self.state.tasks.input_focused = false;
+            }
             fx.mode_switch_dir = if from_grid {
                 0
             } else if self.state.grid_focus_idx
@@ -381,6 +392,7 @@ impl StateMachine {
         if !self.state.panel_open {
             self.state.music_volume_open = false;
             self.state.mode_grid_open = false;
+            self.state.tasks.input_focused = false;
         }
         if prev != next {
             effects.visual_changed = true;
@@ -394,6 +406,7 @@ impl StateMachine {
         if active {
             self.state.panel_open = false;
             self.state.panel_pinned = false;
+            self.state.tasks.input_focused = false;
             self.state.hover_inside = false;
             self.state.hovered_zone = crate::core::layout::HitZone::Outside;
             self.state.fullscreen_peeked = false;
@@ -584,12 +597,13 @@ impl StateMachine {
                 let seen_changelog = self.state.config.last_seen_changelog_version.clone();
                 self.state.config = AppConfig::default();
                 self.state.config.last_seen_changelog_version = seen_changelog;
-                self.state.grid_modes = vec![PanelMode::Music, PanelMode::Focus];
+                self.state.grid_modes = vec![PanelMode::Music, PanelMode::Focus, PanelMode::Today];
                 self.state.grid_focus_idx =
                     grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                 self.state.config.language = *language;
                 self.state.hud = None;
                 self.state.music_volume_open = false;
+                self.state.tasks.input_focused = false;
                 self.state.lyrics = LyricsState::default();
                 self.state.active_lyric_idx = -1;
                 self.hover_leave_deadline_ms = None;
@@ -612,6 +626,7 @@ impl StateMachine {
                     if self.state.tray_paused {
                         self.state.panel_open = false;
                         self.state.panel_pinned = false;
+                        self.state.tasks.input_focused = false;
                         self.state.hover_inside = false;
                         self.state.hud = None;
                         self.hover_leave_deadline_ms = None;
@@ -713,6 +728,7 @@ impl StateMachine {
                         self.state.mode_grid_open = false;
                         self.state.grid_keyboard_focus = false;
                         self.state.music_volume_open = false;
+                        self.state.tasks.input_focused = false;
                     } else {
                         self.state.fullscreen_peeked = true;
                         self.sync_projected_position(now_ms);
@@ -920,6 +936,7 @@ impl StateMachine {
                     self.state.mode_grid_open = false;
                     self.state.grid_keyboard_focus = false;
                     self.state.music_volume_open = false;
+                    self.state.tasks.input_focused = false;
                     fx.restore_previous_focus = true;
                 } else {
                     self.state.panel_open = true;
@@ -941,6 +958,11 @@ impl StateMachine {
                         self.state.timer.reset_to_configured(now_ms);
                     }
                     fx.hud_changed = true;
+                    return;
+                }
+                if self.state.tasks.input_focused {
+                    self.state.tasks.input_focused = false;
+                    fx.needs_redraw = true;
                     return;
                 }
                 if self.state.presets_open {
@@ -983,6 +1005,7 @@ impl StateMachine {
                     self.state.mode_grid_open = false;
                     self.state.grid_keyboard_focus = false;
                     self.state.music_volume_open = false;
+                    self.state.tasks.input_focused = false;
                 }
                 if self.is_window_hiding() && self.state.fullscreen_peeked {
                     self.state.fullscreen_peeked = false;
@@ -1006,6 +1029,9 @@ impl StateMachine {
                         .copied()
                         .map(PanelMode::from_tab)
                         .collect();
+                    if !self.state.grid_modes.contains(&PanelMode::Today) {
+                        self.state.grid_modes.push(PanelMode::Today);
+                    }
                     self.state.grid_focus_idx =
                         grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                     fx.header_changed = true;
@@ -1013,14 +1039,21 @@ impl StateMachine {
                 }
             }
             AppEvent::MoveWidget(from, to) => {
-                if self.state.mode_grid_open && *from < 2 && *to < 2 && from != to {
+                let len = self.state.grid_modes.len();
+                if self.state.mode_grid_open && *from < len && *to < len && from != to {
                     let mode = self.state.grid_modes.remove(*from);
                     self.state.grid_modes.insert(*to, mode);
-                    self.state.config.widget_order = [
-                        self.state.grid_modes[0].tab(),
-                        self.state.grid_modes[1].tab(),
-                        PanelTab::Device,
-                    ];
+                    let legacy: Vec<PanelTab> = self
+                        .state
+                        .grid_modes
+                        .iter()
+                        .copied()
+                        .map(PanelMode::tab)
+                        .filter(|t| matches!(t, PanelTab::Music | PanelTab::Time))
+                        .collect();
+                    if legacy.len() == 2 {
+                        self.state.config.widget_order = [legacy[0], legacy[1], PanelTab::Device];
+                    }
                     fx.header_changed = true;
                     self.state.grid_focus_idx = *to as i32;
                     fx.save_config = true;
@@ -1054,6 +1087,7 @@ impl StateMachine {
                 self.state.mode_grid_open = !self.state.mode_grid_open;
                 if self.state.mode_grid_open {
                     self.state.music_volume_open = false;
+                    self.state.tasks.input_focused = false;
                     self.state.grid_focus_idx =
                         grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                     self.state.grid_keyboard_focus = false;
@@ -1753,6 +1787,156 @@ impl StateMachine {
                     fx.header_changed = true;
                 }
             }
+            // ---- Quick Tasks / Mini Checklist ----
+            AppEvent::TaskAdd(title) => {
+                let before = (
+                    self.state
+                        .tasks
+                        .total_count()
+                        .min(super::tasks::VISIBLE_TASK_ROWS),
+                    self.state.tasks.all_done(),
+                );
+                if self.state.tasks.add_task(title) {
+                    let after = (
+                        self.state
+                            .tasks
+                            .total_count()
+                            .min(super::tasks::VISIBLE_TASK_ROWS),
+                        self.state.tasks.all_done(),
+                    );
+                    fx.tasks_dirty = true;
+                    fx.needs_redraw = true;
+                    if before != after {
+                        fx.visual_changed = true;
+                    }
+                }
+            }
+            AppEvent::TaskToggle(id) => {
+                let before = (
+                    self.state
+                        .tasks
+                        .total_count()
+                        .min(super::tasks::VISIBLE_TASK_ROWS),
+                    self.state.tasks.all_done(),
+                );
+                if self.state.tasks.toggle_task(*id) {
+                    if self.state.tasks.all_done() {
+                        self.state.tasks.input_focused = false;
+                    }
+                    let after = (
+                        self.state
+                            .tasks
+                            .total_count()
+                            .min(super::tasks::VISIBLE_TASK_ROWS),
+                        self.state.tasks.all_done(),
+                    );
+                    fx.tasks_dirty = true;
+                    fx.needs_redraw = true;
+                    if before != after {
+                        fx.visual_changed = true;
+                    }
+                }
+            }
+            AppEvent::TaskDelete(id) => {
+                let before = (
+                    self.state
+                        .tasks
+                        .total_count()
+                        .min(super::tasks::VISIBLE_TASK_ROWS),
+                    self.state.tasks.all_done(),
+                );
+                if self.state.tasks.delete_task(*id) {
+                    if self.state.tasks.all_done() {
+                        self.state.tasks.input_focused = false;
+                    }
+                    let after = (
+                        self.state
+                            .tasks
+                            .total_count()
+                            .min(super::tasks::VISIBLE_TASK_ROWS),
+                        self.state.tasks.all_done(),
+                    );
+                    fx.tasks_dirty = true;
+                    fx.needs_redraw = true;
+                    if before != after {
+                        fx.visual_changed = true;
+                    }
+                }
+            }
+            AppEvent::TaskClearCompleted => {
+                let before = (
+                    self.state
+                        .tasks
+                        .total_count()
+                        .min(super::tasks::VISIBLE_TASK_ROWS),
+                    self.state.tasks.all_done(),
+                );
+                if self.state.tasks.clear_completed() {
+                    let after = (
+                        self.state
+                            .tasks
+                            .total_count()
+                            .min(super::tasks::VISIBLE_TASK_ROWS),
+                        self.state.tasks.all_done(),
+                    );
+                    fx.tasks_dirty = true;
+                    fx.needs_redraw = true;
+                    if before != after {
+                        fx.visual_changed = true;
+                    }
+                }
+            }
+            AppEvent::TaskDraftChar(ch) => {
+                if self.state.tasks.push_draft_char(*ch) {
+                    fx.needs_redraw = true;
+                }
+            }
+            AppEvent::TaskDraftBackspace => {
+                if self.state.tasks.pop_draft_char() {
+                    fx.needs_redraw = true;
+                }
+            }
+            AppEvent::TaskDraftSubmit => {
+                let before = (
+                    self.state
+                        .tasks
+                        .total_count()
+                        .min(super::tasks::VISIBLE_TASK_ROWS),
+                    self.state.tasks.all_done(),
+                );
+                if self.state.tasks.commit_draft() {
+                    let after = (
+                        self.state
+                            .tasks
+                            .total_count()
+                            .min(super::tasks::VISIBLE_TASK_ROWS),
+                        self.state.tasks.all_done(),
+                    );
+                    fx.tasks_dirty = true;
+                    fx.needs_redraw = true;
+                    if before != after {
+                        fx.visual_changed = true;
+                    }
+                }
+            }
+            AppEvent::TaskDraftSet(s) => {
+                let prev_draft = self.state.tasks.draft.clone();
+                self.state.tasks.set_draft(s.clone());
+                if self.state.tasks.draft != prev_draft {
+                    fx.needs_redraw = true;
+                }
+            }
+            AppEvent::TaskInputFocus(focused) => {
+                if self.state.tasks.input_focused != *focused {
+                    self.state.tasks.input_focused = *focused;
+                    fx.needs_redraw = true;
+                }
+            }
+            AppEvent::TaskScrollDelta(delta) => {
+                if self.state.tasks.scroll_by(*delta) {
+                    fx.needs_redraw = true;
+                }
+            }
         }
     }
 
@@ -1986,6 +2170,7 @@ impl StateMachine {
                     && !self.state.hover_inside
                 {
                     self.state.panel_open = false;
+                    self.state.tasks.input_focused = false;
                 }
             }
         }
@@ -1999,6 +2184,7 @@ impl StateMachine {
                 {
                     self.state.fullscreen_peeked = false;
                     self.state.panel_open = false;
+                    self.state.tasks.input_focused = false;
                 }
             }
         }

@@ -63,6 +63,15 @@ pub struct UiStrings {
     pub time_subtab_timer: &'static str,
     pub time_subtab_stopwatch: &'static str,
     pub wellness_cues: [&'static str; 3],
+    pub tasks_title: &'static str,
+    pub tasks_left_suffix: &'static str,
+    pub tasks_clear_completed: &'static str,
+    pub tasks_placeholder: &'static str,
+    pub tasks_empty_title: &'static str,
+    pub tasks_empty_subtitle: &'static str,
+    pub tasks_all_done_title: &'static str,
+    pub tasks_completed_suffix: &'static str,
+    pub tasks_clear_action: &'static str,
 }
 
 static ID: UiStrings = UiStrings {
@@ -138,6 +147,15 @@ static ID: UiStrings = UiStrings {
         "Minum air & regangkan bahu",
         "Berdiri & peregangan sebentar",
     ],
+    tasks_title: "Tugas",
+    tasks_left_suffix: "tersisa",
+    tasks_clear_completed: "Hapus selesai",
+    tasks_placeholder: "Tugas baru…",
+    tasks_empty_title: "Belum ada tugas",
+    tasks_empty_subtitle: "Ketik di atas lalu tekan Enter.",
+    tasks_all_done_title: "Semua selesai",
+    tasks_completed_suffix: "tugas selesai",
+    tasks_clear_action: "Bersihkan",
 };
 
 static EN: UiStrings = UiStrings {
@@ -206,6 +224,15 @@ static EN: UiStrings = UiStrings {
         "Drink water & roll shoulders",
         "Stand up & stretch briefly",
     ],
+    tasks_title: "Tasks",
+    tasks_left_suffix: "left",
+    tasks_clear_completed: "Clear completed",
+    tasks_placeholder: "New task…",
+    tasks_empty_title: "No tasks",
+    tasks_empty_subtitle: "Type above and press Return to add.",
+    tasks_all_done_title: "All done",
+    tasks_completed_suffix: "tasks completed",
+    tasks_clear_action: "Clear",
 };
 
 pub fn wellness_cue(lang: Language, index: u32) -> &'static str {

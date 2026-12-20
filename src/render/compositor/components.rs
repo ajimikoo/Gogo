@@ -140,6 +140,32 @@ pub(super) enum ElementId {
     ModeGridTile(u8),
     ModeGridIcon(u8),
     ModeGridLabel(u8),
+    ModeGridSubtitle(u8),
+
+    // Quick Tasks (Revision 2 — Zero Glow, Apple HIG)
+    TaskCompactRing,
+    TaskCompactCount,
+    TaskHeaderTitle,
+    TaskHeaderCount,
+    TaskClearDone,
+    TaskInputBg,
+    TaskInputPlus,
+    TaskInputText,
+    TaskInputCaret,
+    TaskSubmitBg,
+    TaskSubmitIcon,
+    TaskEmptyTitle,
+    TaskEmptySubtitle,
+    TaskAllDoneIcon,
+    TaskAllDoneTitle,
+    TaskAllDoneSubtitle,
+    TaskRowBg(u8),
+    TaskRowCheck(u8),
+    TaskRowTitle(u8),
+    TaskRowStrike(u8),
+    TaskRowDivider(u8),
+    TaskRowDelete(u8),
+    TaskScrollThumb,
 
     // HUD (Volume / Mute / Brightness)
     HudAvatar,
@@ -184,6 +210,7 @@ impl ElementId {
                 | Self::MascotEye(_)
                 | Self::ModeGridIcon(_)
                 | Self::ModeGridLabel(_)
+                | Self::ModeGridSubtitle(_)
                 | Self::ModeGridTile(_)
                 | Self::HeaderModeIcon
                 | Self::HeaderModeDot(_)
@@ -225,6 +252,11 @@ impl ElementId {
                 | Self::HeaderClock
                 | Self::HudValue
                 | Self::MusicVolPct
+                | Self::TaskCompactCount
+                | Self::TaskHeaderCount
+                | Self::TaskInputText
+                | Self::TaskAllDoneSubtitle
+                | Self::ModeGridSubtitle(_)
         )
     }
 }
@@ -259,6 +291,11 @@ pub(super) enum GlyphKind {
     Device,
     Check,
     Break,
+    Tasks,
+    Plus,
+    ReturnArrow,
+    CheckCircle,
+    TaskRing { pct: u8, track_alpha: u8 },
 }
 
 #[derive(Clone, PartialEq)]
@@ -444,6 +481,31 @@ impl SceneBuilder {
                 radius,
                 border,
                 border_width: 1.5,
+            },
+            1.0,
+            reveal,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pill_bw(
+        &mut self,
+        id: ElementId,
+        rect: UiRect,
+        fill: Rgba,
+        radius: f32,
+        border: Option<Rgba>,
+        border_width: f32,
+        reveal: RevealGroup,
+    ) {
+        self.push(
+            id,
+            rect,
+            Ink::Pill {
+                fill,
+                radius,
+                border,
+                border_width,
             },
             1.0,
             reveal,
@@ -1296,6 +1358,107 @@ pub(super) fn paint_glyph_dc(
                 stroke24(&[(19.0, 17.0), (17.0, 17.0)], false, sw24)?;
                 quad24((7.0, 3.0), (5.0, 5.0), (7.0, 7.0), sw24)?;
                 quad24((12.0, 3.0), (10.0, 5.0), (12.0, 7.0), sw24)?;
+            }
+            GlyphKind::Tasks => {
+                // Monoline checklist icon (SF Symbols `checklist` style)
+                let sw = (1.75 * u).max(1.2 * dpi);
+                // Row 1 check
+                stroke24(&[(3.5, 6.2), (5.3, 8.0), (8.4, 4.6)], false, sw)?;
+                stroke24(&[(11.5, 6.3), (20.5, 6.3)], false, sw)?;
+                // Row 2 check
+                stroke24(&[(3.5, 12.2), (5.3, 14.0), (8.4, 10.6)], false, sw)?;
+                stroke24(&[(11.5, 12.3), (20.5, 12.3)], false, sw)?;
+                // Row 3 pending dot + line
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: p24(5.8, 18.2),
+                        radiusX: 1.35 * u,
+                        radiusY: 1.35 * u,
+                    },
+                    &brush,
+                );
+                stroke24(&[(11.5, 18.2), (20.5, 18.2)], false, sw)?;
+            }
+            GlyphKind::Plus => {
+                let sw = (1.9 * u).max(1.25 * dpi);
+                stroke24(&[(12.0, 5.0), (12.0, 19.0)], false, sw)?;
+                stroke24(&[(5.0, 12.0), (19.0, 12.0)], false, sw)?;
+            }
+            GlyphKind::ReturnArrow => {
+                let sw = (1.9 * u).max(1.2 * dpi);
+                stroke24(&[(18.5, 6.0), (18.5, 14.0), (5.5, 14.0)], false, sw)?;
+                stroke24(&[(9.5, 10.0), (5.5, 14.0), (9.5, 18.0)], false, sw)?;
+            }
+            GlyphKind::CheckCircle => {
+                // Solid green circle with crisp white checkmark — ZERO outer halo glow.
+                let r = s * 0.5;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { x: cx, y: cy },
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    &brush,
+                );
+                let white_brush = dc.CreateSolidColorBrush(&d2d_color(WHITE), None)?;
+                let check_sw = (2.15 * u).max(1.35 * dpi);
+                let path = factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.BeginFigure(p24(7.2, 12.3), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddLine(p24(10.5, 15.6));
+                sink.AddLine(p24(16.9, 8.8));
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                sink.Close()?;
+                dc.DrawGeometry(&path, &white_brush, check_sw, &round);
+            }
+            GlyphKind::TaskRing { pct, track_alpha } => {
+                // Monochrome circular progress ring (21 DIP outer, 2.5 DIP stroke).
+                let ring_sw = (2.5 / 21.0) * s;
+                let r = (s * 0.5 - ring_sw * 0.5).max(1.0);
+                let track_rgba = (color.0, color.1, color.2, track_alpha);
+                let track_brush = dc.CreateSolidColorBrush(&d2d_color(track_rgba), None)?;
+                dc.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { x: cx, y: cy },
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    &track_brush,
+                    ring_sw,
+                    None,
+                );
+                if pct >= 100 {
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { x: cx, y: cy },
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        &brush,
+                        ring_sw,
+                        None,
+                    );
+                } else if pct > 0 {
+                    let steps = 40usize;
+                    let sweep = 3.6 * pct as f32;
+                    let path = factory.CreatePathGeometry()?;
+                    let sink = path.Open()?;
+                    for i in 0..=steps {
+                        let a = (-90.0 + sweep * i as f32 / steps as f32).to_radians();
+                        let pt = Vector2 {
+                            x: cx + r * a.cos(),
+                            y: cy + r * a.sin(),
+                        };
+                        if i == 0 {
+                            sink.BeginFigure(pt, D2D1_FIGURE_BEGIN_HOLLOW);
+                        } else {
+                            sink.AddLine(pt);
+                        }
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink.Close()?;
+                    dc.DrawGeometry(&path, &brush, ring_sw, &round);
+                }
             }
         }
     }

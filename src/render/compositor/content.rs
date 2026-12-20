@@ -447,6 +447,7 @@ fn entrance(
         EXPANDED if matches!(group, Chrome | Shared) => (0., 0.),
         EXPANDED if ui.mode_grid_open => (24., 108. * f),
         EXPANDED if ui.active_tab == 1 => (20., 117. * f),
+        EXPANDED if ui.active_tab == 3 => (16., 108. * f),
         EXPANDED => (
             group.delay_ms() as f32,
             if matches!(group, Controls) {
@@ -483,7 +484,14 @@ fn should_spatial_reveal(
     }
     if matches!(
         id,
-        ElementId::HoverPill(_) | ElementId::FocusRing | ElementId::TimeMainDisplay
+        ElementId::HoverPill(_)
+            | ElementId::FocusRing
+            | ElementId::TimeMainDisplay
+            | ElementId::TaskInputCaret
+            | ElementId::TaskRowBg(_)
+            | ElementId::TaskRowDivider(_)
+            | ElementId::TaskRowStrike(_)
+            | ElementId::TaskScrollThumb
     ) {
         return false;
     }
@@ -683,6 +691,9 @@ fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> 
         TimeModePill(1) | TimeBtnLabel(1) => Z::BreakMode,
         TimeToggleBg | TimeBtnLabel(2) => Z::TimerToggle,
         TimePreset(i) | TimePresetText(i) => Z::FocusPreset(i),
+        TaskSubmitBg | TaskSubmitIcon => Z::TaskSubmit,
+        TaskClearDone => Z::TaskClearDone,
+        TaskRowCheck(i) => Z::TaskRow(i),
         SeekThumb => Z::SeekBar,
         MusicVolThumb => Z::MusicVolumeTrack,
         DoneAction(i) | DoneLabel(i) => match ui.hud.as_ref()?.kind {

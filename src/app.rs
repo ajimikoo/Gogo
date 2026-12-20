@@ -189,10 +189,13 @@ struct App {
     caps_down: bool,
     pressed: HitZone,
     compact_press: bool,
+    blind_task_tap: bool,
     mouse_hook: HHOOK,
     focus: HitZone,
     hand: bool,
     last_wheel: u64,
+    task_wheel_accum: i32,
+    pending_high_surrogate: Option<u16>,
     suppress_until: u64,
     summon: u32,
     collapsing: bool,
@@ -351,6 +354,17 @@ pub fn run() -> Result<(), String> {
         let loaded = load_settings_from_path(&path, &s.config);
         s.config = loaded.config;
         settings_can_write = loaded.can_write;
+        let persisted_tasks = crate::platform::tasks_store::load_tasks();
+        s.tasks.replace_items(
+            persisted_tasks
+                .into_iter()
+                .map(|t| crate::core::tasks::TaskItem {
+                    id: t.id,
+                    title: t.title,
+                    done: t.done,
+                })
+                .collect(),
+        );
         // Seed first-run / pre-feature configs to the installed version so users
         // never see a false "New" badge on About before their first upgrade.
         if settings_can_write && s.config.last_seen_changelog_version.trim().is_empty() {
@@ -442,10 +456,13 @@ pub fn run() -> Result<(), String> {
         caps_down: false,
         pressed: HitZone::Outside,
         compact_press: false,
+        blind_task_tap: false,
         mouse_hook: HHOOK::default(),
         focus: HitZone::Outside,
         hand: false,
         last_wheel: 0,
+        task_wheel_accum: 0,
+        pending_high_surrogate: None,
         suppress_until: now() + 1500,
         summon: registered_summon_message(),
         collapsing: false,
@@ -966,6 +983,9 @@ impl App {
         let prior = self.sm.state().into();
         let previous_notice = self.sm.state().hud.clone();
         let fx = self.sm.handle_event(&event, t);
+        if !self.sm.state().tasks.input_focused {
+            self.pending_high_surrogate = None;
+        }
         self.adaptive = self.adaptive.select(prior, self.sm.state().into());
         if self.sm.state().hud != previous_notice && matches!(prev, VisualState::Hud) {
             self.pressed = HitZone::Outside;
@@ -1023,6 +1043,19 @@ impl App {
             if fx.save_config {
                 sys.writer.request_save(&s.config);
             }
+            if fx.tasks_dirty {
+                let items: Vec<crate::platform::tasks_store::PersistedTask> = s
+                    .tasks
+                    .items
+                    .iter()
+                    .map(|t| crate::platform::tasks_store::PersistedTask {
+                        id: t.id,
+                        title: t.title.clone(),
+                        done: t.done,
+                    })
+                    .collect();
+                let _ = crate::platform::tasks_store::save_tasks(&items);
+            }
             if fx.sync_tray || fx.save_config {
                 self.sync_tray();
             }
@@ -1051,6 +1084,7 @@ impl App {
         }
         if fx.tab_changed || !s.panel_open {
             self.focus = HitZone::Outside;
+            self.task_wheel_accum = 0;
         }
         if fx.monitor_changed || matches!(event, SetScale(_)) {
             let _ = self.position();
@@ -1066,6 +1100,7 @@ impl App {
             || fx.clock_changed
             || fx.hud_changed
             || fx.device_changed
+            || fx.needs_redraw
             || (fx.playback_ticked && s.panel_open)
         {
             let g = self.geometry();

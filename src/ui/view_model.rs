@@ -100,6 +100,11 @@ pub struct UiLayout {
     pub presets: [UiRect; 3],
     pub pomodoro_modes: [UiRect; 2],
     pub done_actions: [UiRect; 2],
+    pub task_input: UiRect,
+    pub task_submit: UiRect,
+    pub task_clear_done: UiRect,
+    pub task_rows: [UiRect; 4],
+    pub task_deletes: [UiRect; 4],
 }
 
 impl Default for UiLayout {
@@ -173,6 +178,11 @@ impl UiLayout {
             presets: g.presets.map(rel),
             pomodoro_modes: g.pomodoro_modes.map(rel),
             done_actions: g.done_actions.map(rel),
+            task_input: rel(g.task_input),
+            task_submit: rel(g.task_submit),
+            task_clear_done: rel(g.task_clear_done),
+            task_rows: g.task_rows.map(rel),
+            task_deletes: g.task_deletes.map(rel),
         }
     }
 }
@@ -416,8 +426,9 @@ pub struct UiState {
     pub visual_state: i32,
     /// 0 Notch, 1 Capsule.
     pub shape: i32,
-    /// 0 Music, 1 Time, 2 Device.
+    /// 0 Music, 1 Time, 2 Device, 3 Tasks.
     pub active_tab: i32,
+    pub tasks: crate::core::tasks::TaskListState,
 
     pub canvas_w: f32,
     pub canvas_h: f32,
@@ -518,6 +529,7 @@ impl Default for UiState {
             visual_state: visual_state::HIDDEN,
             shape: 0,
             active_tab: 0,
+            tasks: Default::default(),
             canvas_w: 480.0,
             canvas_h: 272.0,
             body_x: 44.0,

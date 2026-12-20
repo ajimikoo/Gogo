@@ -6,6 +6,7 @@
 
 pub mod device;
 pub mod music;
+pub mod tasks;
 pub mod time;
 
 use crate::core::model::{AppEffects, AppEvent, AppState, PanelMode, PanelTab, VisualState};
@@ -15,6 +16,7 @@ use crate::runtime::scheduler::{DeadlineScheduler, TaskPriority};
 
 pub use device::DeviceWidget;
 pub use music::MusicWidget;
+pub use tasks::TasksWidget;
 pub use time::TimeWidget;
 
 /// Win32 timer ID backing the unified `DeadlineScheduler`.
@@ -161,6 +163,7 @@ pub struct BuiltInWidgets {
     pub music: MusicWidget,
     pub time: TimeWidget,
     pub device: DeviceWidget,
+    pub tasks: TasksWidget,
 }
 
 impl BuiltInWidgets {
@@ -169,6 +172,7 @@ impl BuiltInWidgets {
             music: MusicWidget::new(),
             time: TimeWidget::new(),
             device: DeviceWidget::new(),
+            tasks: TasksWidget::new(),
         }
     }
 
@@ -180,8 +184,8 @@ impl BuiltInWidgets {
         PRODUCTION_WIDGETS.entries().len()
     }
 
-    pub fn as_refs(&self) -> [&dyn IslandWidget; 3] {
-        [&self.music, &self.time, &self.device]
+    pub fn as_refs(&self) -> [&dyn IslandWidget; 4] {
+        [&self.music, &self.time, &self.device, &self.tasks]
     }
 }
 
@@ -200,6 +204,7 @@ impl WidgetRuntime {
         rt.register(Box::new(MusicWidget::new()));
         rt.register(Box::new(TimeWidget::new()));
         rt.register(Box::new(DeviceWidget::new()));
+        rt.register(Box::new(TasksWidget::new()));
         rt
     }
 
@@ -610,8 +615,8 @@ mod tests {
         let mut rt = WidgetRuntime::production();
         assert_eq!(
             rt.len(),
-            3,
-            "production build starts with Music, Time, Device"
+            4,
+            "production build starts with Music, Time, Device, Tasks"
         );
 
         let enabled = Rc::new(Cell::new(true));

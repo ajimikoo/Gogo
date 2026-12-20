@@ -391,6 +391,13 @@ impl Renderer {
                                     "Perangkat"
                                 }
                             }
+                            PanelTab::Tasks => {
+                                if en {
+                                    "Tasks"
+                                } else {
+                                    "Tugas"
+                                }
+                            }
                         },
                         13.,
                         false,

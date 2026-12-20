@@ -8,3 +8,4 @@ pub mod lyrics;
 pub mod model;
 pub mod motion;
 pub mod state_machine;
+pub mod tasks;

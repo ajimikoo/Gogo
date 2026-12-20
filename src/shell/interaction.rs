@@ -71,6 +71,19 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
         HitZone::TabMusic => Some(AppEvent::SelectTab(crate::core::model::PanelTab::Music)),
         HitZone::TabTime => Some(AppEvent::SelectTab(crate::core::model::PanelTab::Time)),
         HitZone::TabDevice => Some(AppEvent::SelectTab(crate::core::model::PanelTab::Device)),
+        HitZone::TaskInput => Some(AppEvent::TaskInputFocus(true)),
+        HitZone::TaskSubmit => Some(AppEvent::TaskDraftSubmit),
+        HitZone::TaskClearDone => Some(AppEvent::TaskClearCompleted),
+        HitZone::TaskRow(idx) => state
+            .tasks
+            .visible_slice()
+            .get(idx as usize)
+            .map(|item| AppEvent::TaskToggle(item.id)),
+        HitZone::TaskDelete(idx) => state
+            .tasks
+            .visible_slice()
+            .get(idx as usize)
+            .map(|item| AppEvent::TaskDelete(item.id)),
         HitZone::HeaderMode => Some(AppEvent::ToggleModeGrid),
         HitZone::HeaderPin => Some(AppEvent::TogglePinClicked),
         HitZone::HeaderSettings => Some(AppEvent::SettingsClicked),

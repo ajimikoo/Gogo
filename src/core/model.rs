@@ -59,6 +59,7 @@ pub enum PanelTab {
     Music,
     Time,
     Device,
+    Tasks,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +87,7 @@ impl PanelMode {
     ];
 
     pub fn implemented(self) -> bool {
-        matches!(self, PanelMode::Music | PanelMode::Focus)
+        matches!(self, PanelMode::Music | PanelMode::Focus | PanelMode::Today)
     }
 
     pub fn accent(self) -> Rgb {
@@ -138,6 +139,7 @@ impl PanelMode {
         match self {
             PanelMode::Device => PanelTab::Device,
             PanelMode::Focus => PanelTab::Time,
+            PanelMode::Today => PanelTab::Tasks,
             _ => PanelTab::Music,
         }
     }
@@ -147,6 +149,7 @@ impl PanelMode {
             PanelTab::Music => PanelMode::Music,
             PanelTab::Time => PanelMode::Focus,
             PanelTab::Device => PanelMode::Device,
+            PanelTab::Tasks => PanelMode::Today,
         }
     }
 
@@ -790,12 +793,13 @@ pub struct AppState {
     pub timer: TimerState,
     pub stopwatch: StopwatchState,
     pub time_subtab_stopwatch: bool,
+    pub tasks: crate::core::tasks::TaskListState,
 }
 
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            grid_modes: vec![PanelMode::Music, PanelMode::Focus],
+            grid_modes: vec![PanelMode::Music, PanelMode::Focus, PanelMode::Today],
             config: AppConfig::default(),
             visual_state: VisualState::Idle,
             active_tab: PanelTab::Music,
@@ -843,6 +847,7 @@ impl Default for AppState {
             timer: TimerState::default(),
             stopwatch: StopwatchState::default(),
             time_subtab_stopwatch: false,
+            tasks: crate::core::tasks::TaskListState::default(),
         }
     }
 }
@@ -976,6 +981,17 @@ pub enum AppEvent {
     StopwatchToggle,
     StopwatchReset,
     TimeSelectStopwatch(bool),
+    // Quick Tasks / Mini Checklist
+    TaskAdd(String),
+    TaskToggle(u64),
+    TaskDelete(u64),
+    TaskClearCompleted,
+    TaskDraftChar(char),
+    TaskDraftBackspace,
+    TaskDraftSubmit,
+    TaskDraftSet(String),
+    TaskInputFocus(bool),
+    TaskScrollDelta(i32),
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1024,6 +1040,10 @@ pub struct AppEffects {
     pub remote_session_id: String,
     /// Set once when the countdown timer transitions to finished.
     pub timer_finished: bool,
+    /// Set when persisted task list items changed.
+    pub tasks_dirty: bool,
+    /// Set when the current surface content requires a repaint.
+    pub needs_redraw: bool,
 }
 
 /// Device is retained only as a legacy serialized order entry.
