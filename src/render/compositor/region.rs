@@ -296,17 +296,75 @@ impl RegionController {
         }
     }
 
-    /// Updates the Win32 region for a new `ShellTarget`.
+    /// Pure decision logic with an optional elastic overshoot peak region.
+    /// Computes at most one immediate `SetWindowRgn` call covering both the
+    /// current region and overshoot peak, then defers shrinking to `final_key`
+    /// until the animation settles.
+    pub(super) fn plan_transition_with_peak(
+        &self,
+        final_key: RegionKey,
+        peak_key: Option<RegionKey>,
+        duration_ms: u64,
+    ) -> RegionDecision {
+        let Some(peak) = peak_key.filter(|p| *p != final_key && duration_ms > 0) else {
+            return self.plan_transition(final_key, duration_ms);
+        };
+        let settle_after_ms = duration_ms.saturating_add(SETTLE_GUARD_MS);
+        let Some(current) = self.applied else {
+            let immediate_key = if peak.encloses(final_key) {
+                peak
+            } else {
+                peak.union_with(final_key)
+            };
+            return RegionDecision::ExpandThenShrink {
+                immediate_key,
+                final_key,
+                settle_after_ms,
+            };
+        };
+        if current.encloses(peak) && current.encloses(final_key) {
+            return if current == final_key {
+                RegionDecision::NoChange
+            } else {
+                RegionDecision::DeferShrink {
+                    final_key,
+                    settle_after_ms,
+                }
+            };
+        }
+        let mut immediate_key = if peak.encloses(current) {
+            peak
+        } else {
+            current.union_with(peak)
+        };
+        if !immediate_key.encloses(final_key) {
+            immediate_key = immediate_key.union_with(final_key);
+        }
+        if immediate_key == final_key {
+            RegionDecision::ApplyNow(final_key)
+        } else {
+            RegionDecision::ExpandThenShrink {
+                immediate_key,
+                final_key,
+                settle_after_ms,
+            }
+        }
+    }
+
+    /// Updates the Win32 region for a new `ShellTarget` with an optional elastic
+    /// overshoot peak, applying `SetWindowRgn` at most once per transition.
     /// Returns `Some(delay_ms)` if a one-shot settle timer should be armed.
-    pub(super) fn on_target(
+    pub(super) fn on_target_with_peak(
         &mut self,
         hwnd: HWND,
         target: ShellTarget,
+        peak_target: Option<ShellTarget>,
         duration_ms: u64,
         counters: &CounterBank,
     ) -> Result<Option<u64>> {
-        let key = RegionKey::from_target(target);
-        match self.plan_transition(key, duration_ms) {
+        let final_key = RegionKey::from_target(target);
+        let peak_key = peak_target.map(RegionKey::from_target);
+        match self.plan_transition_with_peak(final_key, peak_key, duration_ms) {
             RegionDecision::NoChange => {
                 // If we were about to shrink back to something smaller, cancel that shrink
                 // because we just reversed back to the already-applied larger region!
@@ -480,6 +538,116 @@ mod tests {
         assert_eq!(
             ctrl.plan_transition(notch_compact(), 0),
             RegionDecision::ApplyNow(notch_compact())
+        );
+    }
+
+    #[test]
+    fn expand_with_peak_uses_single_expand_then_shrink_decision() {
+        let mut ctrl = RegionController::new();
+        let compact = notch_compact();
+        let expanded = notch_expanded();
+        let peak = RegionKey {
+            x: -6,
+            y: 0,
+            w: 404,
+            h: 192,
+            r: 11,
+            s: 16,
+        };
+        ctrl.applied = Some(compact);
+
+        // Peak encloses both compact and expanded -> single ExpandThenShrink to peak.
+        assert_eq!(
+            ctrl.plan_transition_with_peak(expanded, Some(peak), 240),
+            RegionDecision::ExpandThenShrink {
+                immediate_key: peak,
+                final_key: expanded,
+                settle_after_ms: 240 + SETTLE_GUARD_MS,
+            }
+        );
+
+        // Reduced motion ignores peak and applies final target directly.
+        assert_eq!(
+            ctrl.plan_transition_with_peak(expanded, Some(peak), 0),
+            RegionDecision::ApplyNow(expanded)
+        );
+
+        // If peak does not enclose current (e.g., orthogonal resize), union covers both in one call.
+        let wide_short = RegionKey {
+            x: 0,
+            y: 0,
+            w: 392,
+            h: 44,
+            r: 14,
+            s: 12,
+        };
+        let narrow_tall = RegionKey {
+            x: 100,
+            y: 0,
+            w: 220,
+            h: 160,
+            r: 20,
+            s: 12,
+        };
+        let narrow_tall_peak = RegionKey {
+            x: 94,
+            y: 0,
+            w: 232,
+            h: 168,
+            r: 14,
+            s: 12,
+        };
+        ctrl.applied = Some(wide_short);
+        assert_eq!(
+            ctrl.plan_transition_with_peak(narrow_tall, Some(narrow_tall_peak), 240),
+            RegionDecision::ExpandThenShrink {
+                immediate_key: wide_short.union_with(narrow_tall_peak),
+                final_key: narrow_tall,
+                settle_after_ms: 240 + SETTLE_GUARD_MS,
+            }
+        );
+
+        // Current already enclosing both peak and target defers shrink with zero SetWindowRgn calls.
+        let smaller_peak = RegionKey {
+            x: -3,
+            w: 398,
+            h: 186,
+            ..expanded
+        };
+        ctrl.applied = Some(peak);
+        assert_eq!(
+            ctrl.plan_transition_with_peak(expanded, Some(smaller_peak), 240),
+            RegionDecision::DeferShrink {
+                final_key: expanded,
+                settle_after_ms: 240 + SETTLE_GUARD_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn expand_with_peak_from_unset_applied_and_equal_peak() {
+        let ctrl = RegionController::new();
+        let expanded = notch_expanded();
+        let peak = RegionKey {
+            x: -6,
+            y: 0,
+            w: 404,
+            h: 192,
+            r: 11,
+            s: 16,
+        };
+        assert_eq!(
+            ctrl.plan_transition_with_peak(expanded, Some(peak), 200),
+            RegionDecision::ExpandThenShrink {
+                immediate_key: peak,
+                final_key: expanded,
+                settle_after_ms: 200 + SETTLE_GUARD_MS,
+            }
+        );
+        // When peak rounds to equal final_key, apply directly without scheduling a shrink.
+        assert_eq!(
+            ctrl.plan_transition_with_peak(expanded, Some(expanded), 200),
+            RegionDecision::ApplyNow(expanded)
         );
     }
 }

@@ -29,6 +29,7 @@ pub struct WidgetId(pub &'static str);
 pub enum ShellTaskId {
     Frame,
     Guard,
+    HoverOpen,
     Clock,
     StateMachineDeadline,
     Recovery,
@@ -46,9 +47,10 @@ pub enum TaskKey {
 /// Monotonic task scheduling priority for shell tasks.
 pub fn shell_task_priority(id: ShellTaskId) -> TaskPriority {
     match id {
-        ShellTaskId::Frame | ShellTaskId::Guard | ShellTaskId::CompositorSettle => {
-            TaskPriority::Visual
-        }
+        ShellTaskId::Frame
+        | ShellTaskId::Guard
+        | ShellTaskId::HoverOpen
+        | ShellTaskId::CompositorSettle => TaskPriority::Visual,
         ShellTaskId::Clock
         | ShellTaskId::StateMachineDeadline
         | ShellTaskId::Recovery
@@ -790,5 +792,63 @@ mod tests {
                 assert_eq!(fc.get(), want);
             }
         }
+    }
+
+    #[test]
+    fn hover_open_shell_task_has_visual_priority_and_preserves_dwell_deadline() {
+        assert_eq!(
+            shell_task_priority(ShellTaskId::HoverOpen),
+            TaskPriority::Visual
+        );
+        assert_eq!(
+            shell_task_priority(ShellTaskId::HoverOpen),
+            shell_task_priority(ShellTaskId::Guard)
+        );
+        assert!(
+            shell_task_priority(ShellTaskId::HoverOpen)
+                < shell_task_priority(ShellTaskId::StateMachineDeadline)
+        );
+
+        let mut scheduler = DeadlineScheduler::<TaskKey>::default();
+        let hover_key = TaskKey::Shell(ShellTaskId::HoverOpen);
+        let sm_key = TaskKey::Shell(ShellTaskId::StateMachineDeadline);
+
+        assert!(scheduler.schedule(
+            hover_key,
+            1_290,
+            shell_task_priority(ShellTaskId::HoverOpen)
+        ));
+        assert!(scheduler.schedule(
+            sm_key,
+            1_290,
+            shell_task_priority(ShellTaskId::StateMachineDeadline)
+        ));
+
+        // Guarded re-arm pattern used on WM_MOUSEMOVE keeps the original dwell deadline.
+        if scheduler.deadline_ms(hover_key).is_none() {
+            scheduler.schedule(
+                hover_key,
+                1_450,
+                shell_task_priority(ShellTaskId::HoverOpen),
+            );
+        }
+        assert_eq!(scheduler.deadline_ms(hover_key), Some(1_290));
+
+        // Visual-priority HoverOpen fires ahead of Background StateMachineDeadline on ties.
+        let due = scheduler.take_due(1_290);
+        assert_eq!(due.len(), 2);
+        assert_eq!(due[0].key, hover_key);
+        assert_eq!(due[1].key, sm_key);
+        assert_eq!(scheduler.pending_count(), 0);
+
+        // Cancelling HoverOpen leaves zero pending deadlines.
+        assert!(scheduler.schedule(
+            hover_key,
+            2_290,
+            shell_task_priority(ShellTaskId::HoverOpen)
+        ));
+        assert!(scheduler.cancel(hover_key));
+        assert_eq!(scheduler.deadline_ms(hover_key), None);
+        assert_eq!(scheduler.pending_count(), 0);
     }
 }

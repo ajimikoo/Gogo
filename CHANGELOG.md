@@ -2,6 +2,12 @@
 
 Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
+<!-- release-pr:34 -->
+## [v0.3.6] (Pre-release · Prototipe)
+
+- feat(compositor): smooth hover motion, real frosted glass blur, seamless notch rim, and refreshed roadmap (#34)
+<!-- /release-pr -->
+
 <!-- release-pr:32 -->
 ## [v0.3.5] (Pre-release · Prototipe)
 

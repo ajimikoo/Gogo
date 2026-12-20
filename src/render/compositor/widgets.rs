@@ -952,14 +952,13 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
         );
     }
     let mut clock = l.header_clock;
+    // Nudge up 1 DIP to optically center Segoe UI Variable cap-height inside HeaderMode.
+    clock.y = l.header_mode.y + (l.header_mode.h - clock.h) * 0.5 - 1.0 * f;
     let time = if let Some((date, time)) = u.clock_text.split_once("  ") {
         use crate::shell::geometry::measure_weighted;
-        // The painter uses tabular digits. Keep both anchors stable as minutes change.
-        let date_sample = date.replace(|c: char| c.is_ascii_digit(), "0");
-        let date_width = measure_weighted(&date_sample, 12., 500)
-            .unwrap_or(64.)
-            .ceil()
-            * f;
+        // Measure the real date (changes once per day) and keep tabular "00:00" for time
+        // so minute ticks never shift the clock anchor.
+        let date_width = measure_weighted(date, 12., 500).unwrap_or(64.).ceil() * f;
         let time_width = measure_weighted("00:00", 13.12, 600).unwrap_or(35.).ceil() * f;
         let bleed = 3. * f;
         let gap = 7. * f;

@@ -34,11 +34,11 @@ impl Profile {
             corner,
         }
     }
-    pub const SIGNATURE: Self = Self::new([580., 0.88, 105., 0.4, 0.8, 28., 165., 90., 98.]);
+    pub const SIGNATURE: Self = Self::new([460., 0.82, 105., 0.35, 2.2, 24., 180., 85., 96.]);
     pub const RESPONSIVE: Self = Self::new([960., 0.96, 100., 0., 0.5, 15., 110., 65., 110.]);
     pub const SILKY: Self = Self::new([530., 1.04, 100., 0., 0., 28., 185., 90., 95.]);
-    pub const BALANCED: Self = Self::new([640., 0.834, 100., 0.6, 1.2, 25., 145., 86., 102.]);
-    pub const CLOSE: Self = Self::new([745., 1., 100., 0., 0.25, 21.5, 147.5, 77.5, 102.5]);
+    pub const BALANCED: Self = Self::new([520., 0.84, 100., 0.45, 1.6, 22., 155., 82., 100.]);
+    pub const CLOSE: Self = Self::new([560., 0.92, 100., 0., 0.4, 18., 155., 75., 100.]);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -83,7 +83,7 @@ impl Default for Motion {
     fn default() -> Self {
         Self {
             profile: Profile::SIGNATURE,
-            rate: 26.,
+            rate: 20.5,
             slow: false,
         }
     }
@@ -136,11 +136,11 @@ impl Motion {
             return self;
         };
         let rate = next.notice.map(notice_rate).unwrap_or(if !next.expanded {
-            31.
+            24.5
         } else if page {
-            30.
+            23.5
         } else {
-            26.
+            20.5
         });
         Self {
             profile,
@@ -202,8 +202,8 @@ mod adaptive_tests {
         m.height = 208.;
         shell.retarget(&m, OverlayShape::Notch, true, true, false, false, false, 0);
         let (x, v) = shell.width.eval_at(100);
-        assert!((x - 330.48532).abs() < 0.001, "{x}");
-        assert!((v - 1664.8035).abs() < 0.002);
+        assert!((x - 276.43675).abs() < 0.001, "{x}");
+        assert!((v - 1756.6322).abs() < 0.002);
         assert!(((shell.height.position(100) - 36.) / 172. - (x - 116.) / 296.).abs() < 0.00001);
     }
     #[test]
@@ -224,17 +224,17 @@ mod adaptive_tests {
     #[test]
     fn all_profiles_match_js_and_settle_before_compositor_horizon() {
         for (profile, x, v) in [
-            (Profile::SIGNATURE, 330.48532, 1664.8035),
-            (Profile::RESPONSIVE, 362.6866, 1276.0312),
-            (Profile::SILKY, 309.51468, 1536.8038),
-            (Profile::BALANCED, 353.85083, 1592.1736),
-            (Profile::CLOSE, 339.9647, 1438.98),
+            (Profile::SIGNATURE, 276.43675, 1756.6322),
+            (Profile::RESPONSIVE, 328.5641, 1563.8215),
+            (Profile::SILKY, 272.57626, 1543.7063),
+            (Profile::BALANCED, 294.04645, 1772.4018),
+            (Profile::CLOSE, 289.03713, 1690.9181),
         ] {
             for slow in [true, false] {
                 let m = Motion {
                     profile,
                     slow,
-                    rate: 26.,
+                    rate: 20.5,
                 };
                 let s = m.spring(116., 412., None, false);
                 let (actual, speed) = s.eval_at(100 * m.stretch());
@@ -282,7 +282,7 @@ mod adaptive_tests {
         let s = Motion::default().spring(100., 101., Some(1200.), false);
         assert!(s.impact.is_some());
         for t in 1..500 {
-            assert!(s.position(t) <= 101.008);
+            assert!(s.position(t) <= 101.022);
         }
         assert!(s.position(80) < s.position(10));
         assert_eq!(s.eval_at(1000), (101., 0.));
@@ -337,20 +337,20 @@ mod adaptive_tests {
             prev = next;
         };
         s.visual_state = VisualState::Expanded;
-        check(&s, Profile::SIGNATURE, 26.);
+        check(&s, Profile::SIGNATURE, 20.5);
         s.panel_pinned = true;
         s.clock_minute = 32;
-        check(&s, Profile::SIGNATURE, 26.);
+        check(&s, Profile::SIGNATURE, 20.5);
         s.active_mode = PanelMode::Focus;
-        check(&s, Profile::BALANCED, 30.);
+        check(&s, Profile::BALANCED, 23.5);
         s.timer.mode = PomodoroMode::Break;
-        check(&s, Profile::SILKY, 26.);
+        check(&s, Profile::SILKY, 20.5);
         s.timer.running = true;
-        check(&s, Profile::RESPONSIVE, 26.);
+        check(&s, Profile::RESPONSIVE, 20.5);
         s.mode_grid_open = true;
-        check(&s, Profile::BALANCED, 26.);
+        check(&s, Profile::BALANCED, 20.5);
         s.visual_state = VisualState::Idle;
-        check(&s, Profile::CLOSE, 31.);
+        check(&s, Profile::CLOSE, 24.5);
     }
 }
 
@@ -712,7 +712,7 @@ impl ShellMotionModel {
             if collapsing && !expanding {
                 Motion {
                     profile: Profile::CLOSE,
-                    rate: 31.,
+                    rate: 24.5,
                     slow: false,
                 }
             } else {

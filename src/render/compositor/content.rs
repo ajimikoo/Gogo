@@ -348,6 +348,41 @@ impl Reveals {
     }
 }
 
+fn vec2_changed(a: Vector2, b: Vector2) -> bool {
+    (a.x - b.x).abs() > 0.25 || (a.y - b.y).abs() > 0.25
+}
+
+fn vec3_changed(a: Vector3, b: Vector3) -> bool {
+    (a.x - b.x).abs() > 0.25 || (a.y - b.y).abs() > 0.25
+}
+
+/// Returns `(exit_ms, independent_pulse)`. Hover pills and focus rings always
+/// fade out briskly with `Profile::RESPONSIVE.fade` and never occupy the shared
+/// panel exit pulse.
+fn exit_timing(id: ElementId, motion: Motion, live_op: f32) -> (u64, bool) {
+    let is_hover = matches!(id, ElementId::HoverPill(_) | ElementId::FocusRing);
+    let shared = matches!(
+        id,
+        ElementId::TimeRing
+            | ElementId::Cover
+            | ElementId::HeaderClock
+            | ElementId::HeaderDate
+            | ElementId::TimeMainDisplay
+            | ElementId::CallIcon
+            | ElementId::BatteryRing(_)
+    );
+    let base = if shared { 68. } else { 62. };
+    let fade = if is_hover {
+        Profile::RESPONSIVE.fade
+    } else {
+        motion.profile.fade
+    };
+    let ms = (base * fade / 144. * live_op.sqrt() * motion.stretch() as f32)
+        .round()
+        .max(1.) as u64;
+    (ms, shared || is_hover)
+}
+
 #[derive(Clone, Copy)]
 struct Entrance {
     delay: u64,
@@ -434,6 +469,30 @@ fn entrance(
             },
         grouped: !words,
     }
+}
+
+/// Newly revealed non-shared content breathes with a subtle center-anchored
+/// micro-scale (`0.94 -> 1.0`) synchronized with its fade entrance.
+fn should_spatial_reveal(
+    id: ElementId,
+    group: super::components::RevealGroup,
+    reduced_motion: bool,
+) -> bool {
+    if reduced_motion {
+        return false;
+    }
+    if matches!(
+        id,
+        ElementId::HoverPill(_) | ElementId::FocusRing | ElementId::TimeMainDisplay
+    ) {
+        return false;
+    }
+    matches!(
+        group,
+        super::components::RevealGroup::Primary
+            | super::components::RevealGroup::Controls
+            | super::components::RevealGroup::Chrome
+    )
 }
 
 // The ring's geometry stays on the compositor between countdown ticks.
@@ -587,6 +646,7 @@ struct RetainedLayer {
     previous: Option<TextSurface>,
     countdown_size: Option<(SpringScalar, Instant)>,
     feedback: Option<(SpringScalar, Instant)>,
+    spatial_reveal_active: bool,
     loop_active: bool,
     pulse: Option<usize>,
     sprite: SpriteVisual,
@@ -871,6 +931,58 @@ impl RetainedLayer {
         CounterBank::inc(&counters.animation_creations);
         CounterBank::inc(&counters.animation_starts);
         Ok(true)
+    }
+
+    fn spatial_reveal(
+        &mut self,
+        c: &Compositor,
+        target_sz: Vector2,
+        timing: Entrance,
+        easing: &CubicBezierEasingFunction,
+        counters: &CounterBank,
+    ) -> Result<()> {
+        let key = HSTRING::from("Scale");
+        let anim = c.CreateVector3KeyFrameAnimation()?;
+        anim.InsertKeyFrame(
+            0.0,
+            Vector3 {
+                x: 0.94,
+                y: 0.94,
+                z: 1.0,
+            },
+        )?;
+        anim.InsertKeyFrameWithEasingFunction(
+            1.0,
+            Vector3 {
+                x: 1.0,
+                y: 1.0,
+                z: 1.0,
+            },
+            easing,
+        )?;
+        let span_ms = (timing.span.round().max(1.0) as u64).max(120);
+        let mut dur = anim.Duration()?;
+        dur.duration = span_ms as i64 * TICKS_PER_MS;
+        anim.SetDuration(dur)?;
+        dur.duration = timing.delay as i64 * TICKS_PER_MS;
+        anim.SetDelayTime(dur)?;
+        anim.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        self.sprite.SetCenterPoint(Vector3 {
+            x: target_sz.x * 0.5,
+            y: target_sz.y * 0.5,
+            z: 0.0,
+        })?;
+        self.sprite.SetScale(Vector3 {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        })?;
+        self.sprite.StartAnimation(&key, &anim)?;
+        self.feedback = None;
+        self.spatial_reveal_active = true;
+        CounterBank::inc(&counters.animation_creations);
+        CounterBank::inc(&counters.animation_starts);
+        Ok(())
     }
 }
 
@@ -1159,6 +1271,8 @@ impl ContentScene {
                 _ => None,
             };
             let drag = ui.dragged_widget.filter(|(kind, _)| Some(*kind) == tile);
+            let newly_visible;
+            let mut reveal_timing = None;
             if let Some(mut existing) = self.layers.remove(&item.id) {
                 if tile.is_some() {
                     existing.sprite.SetCenterPoint(Vector3 {
@@ -1278,9 +1392,10 @@ impl ContentScene {
                 }
                 let live_op = existing.opacity_track.sample(now);
 
-                let moved = (existing.offset_track.to.x - target_off.x).abs() > 0.25
-                    || (existing.offset_track.to.y - target_off.y).abs() > 0.25
-                    || (item.id.is_shared() && !item.id.animates_size() && live_sz != target_sz);
+                let moved = vec3_changed(existing.offset_track.to, target_off)
+                    || (item.id.is_shared()
+                        && !item.id.animates_size()
+                        && vec2_changed(live_sz, target_sz));
                 if moved
                     || (animate_ms == 0 && existing.offset_track.is_in_flight(now))
                     || was_hidden
@@ -1336,8 +1451,7 @@ impl ContentScene {
                     any_changed = true;
                 }
 
-                let resized = (existing.size_track.to.x - target_sz.x).abs() > 0.25
-                    || (existing.size_track.to.y - target_sz.y).abs() > 0.25;
+                let resized = vec2_changed(existing.size_track.to, target_sz);
                 if resized
                     || (animate_ms == 0 && existing.size_track.is_in_flight(now))
                     || was_hidden
@@ -1396,11 +1510,14 @@ impl ContentScene {
                 }
 
                 // Coordinated reveal when coming back from hidden pool or opacity changes
+                newly_visible = was_hidden;
                 let start_op = if was_hidden { 0.0 } else { live_op };
                 if was_hidden
                     || (animate_ms == 0 && live_op != item.opacity)
                     || (existing.opacity_track.to - item.opacity).abs() > 0.01
                 {
+                    let timing = entrance(ui, item.id, item.reveal, motion, &room);
+                    reveal_timing = Some(timing);
                     existing.opacity_track = self.reveals.show(
                         &existing.sprite,
                         &mut existing.pulse,
@@ -1408,7 +1525,7 @@ impl ContentScene {
                         start_op,
                         item.opacity,
                         item.reveal,
-                        entrance(ui, item.id, item.reveal, motion, &room),
+                        timing,
                         was_hidden,
                         now,
                         animate_ms,
@@ -1447,6 +1564,9 @@ impl ContentScene {
 
                 let anim_t0 = Instant::now();
                 let mut pulse = None;
+                newly_visible = true;
+                let timing = entrance(ui, item.id, item.reveal, motion, &room);
+                reveal_timing = Some(timing);
                 let opacity_track = self.reveals.show(
                     &sprite,
                     &mut pulse,
@@ -1454,7 +1574,7 @@ impl ContentScene {
                     0.,
                     item.opacity,
                     item.reveal,
-                    entrance(ui, item.id, item.reveal, motion, &room),
+                    timing,
                     true,
                     now,
                     animate_ms,
@@ -1472,6 +1592,7 @@ impl ContentScene {
                         previous: None,
                         countdown_size: None,
                         feedback: None,
+                        spatial_reveal_active: false,
                         loop_active: false,
                         pulse,
                         sprite,
@@ -1491,7 +1612,7 @@ impl ContentScene {
             }
             if let Some(layer) = self.layers.get_mut(&item.id) {
                 let pressed = control(item.id, ui) == Some(ui.pressed);
-                any_changed |= layer.press(
+                let press_changed = layer.press(
                     pressed,
                     now,
                     motion,
@@ -1499,6 +1620,43 @@ impl ContentScene {
                     &self.linear,
                     counters,
                 )?;
+                any_changed |= press_changed;
+                if press_changed {
+                    layer.spatial_reveal_active = false;
+                }
+                let loop_owns_scale = !ui.reduced_motion
+                    && matches!(
+                        item.id,
+                        ElementId::MascotEye(_) | ElementId::VisualizerBar(_)
+                    )
+                    && (!matches!(item.id, ElementId::VisualizerBar(_)) || ui.playing);
+                if animate_ms == 0 || ui.reduced_motion {
+                    if item.id != ElementId::TimeMainDisplay
+                        && !pressed
+                        && !loop_owns_scale
+                        && (layer.spatial_reveal_active
+                            || (newly_visible
+                                && should_spatial_reveal(item.id, item.reveal, false)))
+                    {
+                        layer.sprite.StopAnimation(&HSTRING::from("Scale"))?;
+                        layer.sprite.SetScale(Vector3 {
+                            x: 1.0,
+                            y: 1.0,
+                            z: 1.0,
+                        })?;
+                        layer.spatial_reveal_active = false;
+                        any_changed = true;
+                    }
+                } else if newly_visible
+                    && !pressed
+                    && !loop_owns_scale
+                    && should_spatial_reveal(item.id, item.reveal, ui.reduced_motion)
+                {
+                    let timing = reveal_timing
+                        .unwrap_or_else(|| entrance(ui, item.id, item.reveal, motion, &room));
+                    layer.spatial_reveal(c, target_sz, timing, &self.reveals.easing, counters)?;
+                    any_changed = true;
+                }
                 let sprite = &layer.sprite;
                 let handoff = match item.id {
                     ElementId::HeaderDate if header_clock => clock_anchor,
@@ -1645,6 +1803,7 @@ impl ContentScene {
                         continue;
                     }
                     layer.loop_active = active;
+                    layer.spatial_reveal_active = false;
                     let scale = HSTRING::from("Scale");
                     sprite.StopAnimation(&scale)?;
                     sprite.SetScale(Vector3 {
@@ -1818,27 +1977,12 @@ impl ContentScene {
                         CounterBank::inc(&counters.layer_hides);
                     } else {
                         let anim_t0 = Instant::now();
-                        let shared = matches!(
-                            id,
-                            ElementId::TimeRing
-                                | ElementId::Cover
-                                | ElementId::HeaderClock
-                                | ElementId::HeaderDate
-                                | ElementId::TimeMainDisplay
-                                | ElementId::CallIcon
-                                | ElementId::BatteryRing(_)
-                        );
-                        let exit_ms = ((if shared { 68. } else { 62. }) * motion.profile.fade
-                            / 144.
-                            * live_op.sqrt()
-                            * motion.stretch() as f32)
-                            .round()
-                            .max(1.) as u64;
+                        let (exit_ms, independent_pulse) = exit_timing(id, motion, live_op);
                         let mut independent = PulseState::Occupied;
                         layer.opacity_track = self.reveals.fade_out(
                             &layer.sprite,
                             &mut layer.pulse,
-                            if shared {
+                            if independent_pulse {
                                 &mut independent
                             } else {
                                 &mut exit_pulse
@@ -2397,14 +2541,14 @@ mod tests {
             entrance(&ui, ElementId::PlaybackBtnIcon(2), Controls, m, &room).delay,
             103
         );
-        assert_eq!(entrance(&ui, ElementId::Cover, Shared, m, &room).delay, 32);
+        assert_eq!(entrance(&ui, ElementId::Cover, Shared, m, &room).delay, 30);
         assert_eq!(
             entrance(&ui, ElementId::HoverPill(12), Shared, m, &room).delay,
             0
         );
         assert_eq!(
             entrance(&ui, ElementId::HeaderDate, Shared, m, &room).delay,
-            72
+            68
         );
     }
     #[test]
@@ -2472,5 +2616,96 @@ mod tests {
         let mid = tr.sample(now);
         assert!(mid.x > 10.0 && mid.x < 195.0, "mid.x={}", mid.x);
         assert!(mid.y > 5.0 && mid.y < 98.0, "mid.y={}", mid.y);
+    }
+
+    #[test]
+    fn hover_pill_exits_responsively_and_independently_of_panel_motion() {
+        let silky = Motion {
+            profile: Profile::SILKY,
+            ..Default::default()
+        };
+        let (hover_ms, hover_indep) = exit_timing(ElementId::HoverPill(12), silky, 1.0);
+        assert!(hover_indep);
+        assert_eq!(hover_ms, 47);
+
+        let (focus_ms, focus_indep) = exit_timing(ElementId::FocusRing, silky, 1.0);
+        assert!(focus_indep);
+        assert_eq!(focus_ms, 47);
+
+        // Non-hover content continues using the active transition profile.
+        let (body_ms, body_indep) = exit_timing(ElementId::TrackArtist, silky, 1.0);
+        assert!(!body_indep);
+        assert!(body_ms > hover_ms);
+
+        // Slow motion stretches hover exit consistently.
+        let slow = Motion {
+            slow: true,
+            ..silky
+        };
+        assert_eq!(exit_timing(ElementId::HoverPill(0), slow, 1.0).0, 189);
+    }
+
+    #[test]
+    fn geometry_change_helpers_ignore_sub_quarter_pixel_noise() {
+        let a = Vector2 { x: 20.0, y: 20.0 };
+        let jitter = Vector2 { x: 20.1, y: 19.85 };
+        let moved = Vector2 { x: 20.3, y: 20.0 };
+        assert!(!vec2_changed(a, jitter));
+        assert!(vec2_changed(a, moved));
+
+        let p = Vector3 {
+            x: 10.0,
+            y: 20.0,
+            z: 0.0,
+        };
+        let p_jitter = Vector3 {
+            x: 10.2,
+            y: 19.8,
+            z: 0.0,
+        };
+        let p_moved = Vector3 {
+            x: 10.0,
+            y: 20.4,
+            z: 0.0,
+        };
+        assert!(!vec3_changed(p, p_jitter));
+        assert!(vec3_changed(p, p_moved));
+    }
+
+    #[test]
+    fn spatial_reveal_targets_only_non_shared_content_without_reduced_motion() {
+        use super::super::components::RevealGroup::*;
+        use ElementId::*;
+
+        // Primary, Controls, and Chrome reveal spatially when motion is enabled.
+        assert!(should_spatial_reveal(TrackTitle, Primary, false));
+        assert!(should_spatial_reveal(PlaybackBtnIcon(2), Controls, false));
+        assert!(should_spatial_reveal(HeaderSettingsIcon, Chrome, false));
+
+        // Shared anchors morph via Offset/Size rather than micro-scale reveal.
+        assert!(!should_spatial_reveal(Cover, Shared, false));
+        assert!(!should_spatial_reveal(TimeRing, Shared, false));
+
+        // Excluded IDs never use spatial reveal regardless of group.
+        for group in [Shared, Primary, Controls, Chrome] {
+            assert!(!should_spatial_reveal(HoverPill(0), group, false));
+            assert!(!should_spatial_reveal(FocusRing, group, false));
+            assert!(!should_spatial_reveal(TimeMainDisplay, group, false));
+        }
+
+        // Reduced motion disables spatial reveal for every element and group.
+        for group in [Shared, Primary, Controls, Chrome] {
+            for id in [
+                TrackTitle,
+                PlaybackBtnIcon(2),
+                HeaderSettingsIcon,
+                Cover,
+                HoverPill(12),
+                FocusRing,
+                TimeMainDisplay,
+            ] {
+                assert!(!should_spatial_reveal(id, group, true));
+            }
+        }
     }
 }
