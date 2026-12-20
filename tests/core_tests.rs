@@ -2944,3 +2944,232 @@ fn fullscreen_auto_hide_disabled_keeps_island_visible() {
     sm.handle_event(&AppEvent::FullscreenChanged(true), 100);
     assert_eq!(sm.state().visual_state, VisualState::Idle);
 }
+
+#[test]
+fn paired_focus_presets_sync_break_and_allow_manual_override() {
+    assert_eq!(FOCUS_PRESETS, [25, 50, 90]);
+    assert_eq!(BREAK_PRESETS, [5, 10, 20]);
+    assert_eq!(paired_break_minutes(25), 5);
+    assert_eq!(paired_break_minutes(50), 10);
+    assert_eq!(paired_break_minutes(90), 20);
+    assert_eq!(paired_break_minutes(37), BREAK_MINUTES);
+
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::TimerSetMinutes(50), 0);
+    assert_eq!(sm.state().timer.focus_minutes, 50);
+    assert_eq!(sm.state().timer.break_minutes, 10);
+
+    sm.handle_event(&AppEvent::SelectPomodoroMode(PomodoroMode::Break), 10);
+    assert_eq!(sm.state().timer.configured_minutes(), 10);
+
+    // Manual override in Break mode persists when switching back and forth.
+    sm.handle_event(&AppEvent::TimerSetMinutes(15), 20);
+    assert_eq!(sm.state().timer.break_minutes, 15);
+    assert_eq!(sm.state().timer.focus_minutes, 50);
+    assert_eq!(sm.state().timer.configured_minutes(), 15);
+
+    sm.handle_event(&AppEvent::SelectPomodoroMode(PomodoroMode::Focus), 30);
+    assert_eq!(sm.state().timer.configured_minutes(), 50);
+
+    // Selecting a paired focus preset re-syncs break_minutes.
+    sm.handle_event(&AppEvent::TimerSetMinutes(90), 40);
+    assert_eq!(sm.state().timer.break_minutes, 20);
+    sm.handle_event(&AppEvent::SelectPomodoroMode(PomodoroMode::Break), 50);
+    assert_eq!(sm.state().timer.configured_minutes(), 20);
+}
+
+#[test]
+fn daily_focus_progress_records_completions_and_rolls_over() {
+    let mut sm = StateMachine::default();
+    let fx_date = sm.handle_event(&AppEvent::DateUpdated("2026-12-20".into()), 0);
+    assert!(fx_date.save_config);
+    assert_eq!(sm.state().today_date, "2026-12-20");
+    assert_eq!(sm.state().config.daily_focus_sessions, 0);
+    assert_eq!(sm.state().config.daily_focus_minutes, 0);
+
+    sm.handle_event(&AppEvent::TimerSetMinutes(50), 10);
+    sm.handle_event(&AppEvent::TimerToggle, 20);
+    let end = sm.next_deadline_ms().unwrap();
+    let fx_done = sm.tick(end);
+    assert!(fx_done.timer_finished);
+    assert!(fx_done.save_config);
+    assert_eq!(sm.state().config.daily_focus_sessions, 1);
+    assert_eq!(sm.state().config.daily_focus_minutes, 50);
+
+    // Continuing into Break and completing it does NOT increment daily focus totals.
+    sm.handle_event(&AppEvent::PomodoroContinue, end + 1);
+    assert_eq!(sm.state().timer.mode, PomodoroMode::Break);
+    let break_end = sm.next_deadline_ms().unwrap();
+    assert_eq!(break_end, end + 1 + 10 * 60_000);
+    assert!(sm.tick(break_end).timer_finished);
+    assert_eq!(sm.state().config.daily_focus_sessions, 1);
+    assert_eq!(sm.state().config.daily_focus_minutes, 50);
+
+    // Same-day date update does not reset counters.
+    let fx_same = sm.handle_event(&AppEvent::DateUpdated("2026-12-20".into()), break_end + 1);
+    assert!(!fx_same.save_config);
+    assert_eq!(sm.state().config.daily_focus_sessions, 1);
+    assert_eq!(sm.state().config.daily_focus_minutes, 50);
+
+    // Next-day rollover resets counters and requests config save.
+    let fx_roll = sm.handle_event(&AppEvent::DateUpdated("2026-12-21".into()), break_end + 2);
+    assert!(fx_roll.save_config);
+    assert_eq!(sm.state().config.daily_focus_date, "2026-12-21");
+    assert_eq!(sm.state().config.daily_focus_sessions, 0);
+    assert_eq!(sm.state().config.daily_focus_minutes, 0);
+}
+
+#[test]
+fn quiet_focus_mode_suppresses_non_urgent_huds_only_during_active_focus() {
+    let mut sm = StateMachine::default();
+    let fx = sm.handle_event(&AppEvent::SetQuietFocusMode(true), 0);
+    assert!(fx.save_config);
+    assert!(sm.state().config.quiet_focus_mode);
+
+    // Start Focus timer -> quiet focus active.
+    sm.handle_event(&AppEvent::TimerToggle, 100);
+    let base_dev = DeviceStatus {
+        audio_available: true,
+        volume_pct: 40,
+        muted: false,
+        has_battery: true,
+        battery_pct: 80,
+        charging: false,
+        brightness_supported: true,
+        brightness_pct: 50,
+        mic_muted: Some(false),
+        ..Default::default()
+    };
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: base_dev.clone(),
+            suppress_hud: true,
+        },
+        110,
+    );
+
+    // Non-urgent HUDs are suppressed.
+    sm.handle_event(&AppEvent::CapsLock(true), 200);
+    assert!(sm.state().hud.is_none());
+
+    let mut vol_dev = base_dev.clone();
+    vol_dev.volume_pct = 55;
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: vol_dev.clone(),
+            suppress_hud: false,
+        },
+        210,
+    );
+    assert!(sm.state().hud.is_none());
+
+    let mut mute_dev = vol_dev.clone();
+    mute_dev.muted = true;
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: mute_dev.clone(),
+            suppress_hud: false,
+        },
+        220,
+    );
+    assert!(sm.state().hud.is_none());
+
+    let mut bright_dev = mute_dev.clone();
+    bright_dev.brightness_pct = 75;
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: bright_dev.clone(),
+            suppress_hud: false,
+        },
+        230,
+    );
+    assert!(sm.state().hud.is_none());
+
+    let mut mic_dev = bright_dev.clone();
+    mic_dev.mic_muted = Some(true);
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: mic_dev.clone(),
+            suppress_hud: false,
+        },
+        240,
+    );
+    assert!(sm.state().hud.is_none());
+
+    let mut bt_dev = mic_dev.clone();
+    bt_dev.peripherals.push(Peripheral {
+        id: "bt-1".into(),
+        name: "Buds".into(),
+        battery: Some(90),
+        mouse: false,
+    });
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: bt_dev.clone(),
+            suppress_hud: false,
+        },
+        250,
+    );
+    assert!(sm.state().hud.is_none());
+
+    let mut chg_dev = bt_dev.clone();
+    chg_dev.charging = true;
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: chg_dev.clone(),
+            suppress_hud: false,
+        },
+        260,
+    );
+    assert!(sm.state().hud.is_none());
+
+    // Urgent HUDs (LowBattery, IncomingCall, PomodoroDone) break through.
+    let mut low_dev = bt_dev.clone();
+    low_dev.charging = false;
+    low_dev.battery_pct = 10;
+    sm.handle_event(
+        &AppEvent::RealDeviceUpdated {
+            device: low_dev,
+            suppress_hud: false,
+        },
+        300,
+    );
+    assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::LowBattery);
+
+    sm.handle_event(&AppEvent::IncomingCall("Raka".into()), 310);
+    assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::IncomingCall);
+    sm.handle_event(&AppEvent::ResolveCall(false), 320);
+
+    // Paused Focus allows non-urgent HUDs again.
+    sm.tick(4500);
+    sm.handle_event(&AppEvent::TimerToggle, 4600);
+    assert!(!sm.state().timer.running);
+    sm.handle_event(&AppEvent::CapsLock(true), 4610);
+    assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::CapsLock);
+
+    // Break mode (running) allows non-urgent HUDs.
+    sm.handle_event(&AppEvent::SelectPomodoroMode(PomodoroMode::Break), 4620);
+    sm.handle_event(&AppEvent::TimerToggle, 4630);
+    sm.handle_event(&AppEvent::CapsLock(false), 4640);
+    assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::CapsLock);
+}
+
+#[test]
+fn wellness_cues_localize_and_rotate_deterministically() {
+    use gogoisland::core::i18n::wellness_cue;
+    assert_eq!(wellness_cue(Language::En, 0), "Rest eyes 20s · look far");
+    assert_eq!(
+        wellness_cue(Language::En, 1),
+        "Drink water & roll shoulders"
+    );
+    assert_eq!(wellness_cue(Language::En, 2), "Stand up & stretch briefly");
+    assert_eq!(wellness_cue(Language::En, 3), wellness_cue(Language::En, 0));
+
+    assert_eq!(wellness_cue(Language::Id, 0), "Istirahat mata 20 dtk");
+    assert_eq!(wellness_cue(Language::Id, 1), "Minum air & regangkan bahu");
+    assert_eq!(
+        wellness_cue(Language::Id, 2),
+        "Berdiri & peregangan sebentar"
+    );
+    assert_eq!(wellness_cue(Language::Id, 3), wellness_cue(Language::Id, 0));
+}

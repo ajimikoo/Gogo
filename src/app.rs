@@ -306,6 +306,8 @@ pub fn run() -> Result<(), String> {
     }
     s.config.reduced_motion |= click_test || snapshot_dir.is_some() || perf_audit.is_some();
     (s.clock_hour, s.clock_minute, s.clock_text) = current_clock();
+    s.today_date = current_date();
+    let _ = s.config.sync_daily_focus_date(&s.today_date);
     let monitor = resolve_monitor(&s.config.monitor_device);
     let overlay = crate::render::Backend::new()
         .map_err(|e| format!("Compositor initialization: {e}"))

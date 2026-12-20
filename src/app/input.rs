@@ -347,7 +347,10 @@ impl App {
                         self.dispatch(PointerHoverChanged(true));
                     }
                 }
-                TaskKey::Shell(ShellTaskId::Clock) => self.dispatch(clock()),
+                TaskKey::Shell(ShellTaskId::Clock) => {
+                    self.dispatch(DateUpdated(current_date()));
+                    self.dispatch(clock());
+                }
                 TaskKey::Shell(ShellTaskId::StateMachineDeadline) => self.dispatch(TickTimers),
                 TaskKey::Shell(ShellTaskId::Recovery) => {
                     self.draw();
@@ -391,6 +394,7 @@ impl App {
         self.rearm_scheduler(true);
     }
     fn system_update(&mut self) {
+        self.dispatch(DateUpdated(current_date()));
         self.dispatch(clock());
         self.dispatch(SetHighContrast(high_contrast()));
         self.dispatch(SetSystemReducedMotion(is_system_reduced_motion_active()));
@@ -846,7 +850,7 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     click_rect(g.presets[2], g.dpi_scale);
     click_rect(g.timer_toggle, g.dpi_scale);
     check(
-        |s| s.timer.running && s.timer.configured_minutes() == 45,
+        |s| s.timer.running && s.timer.configured_minutes() == 90 && s.timer.break_minutes == 20,
         "timer",
     )?;
 
@@ -856,7 +860,11 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     click_rect(g.pomodoro_modes[1], g.dpi_scale);
     click_rect(g.timer_toggle, g.dpi_scale);
     check(
-        |s| s.timer.running && s.timer.mode == PomodoroMode::Break,
+        |s| {
+            s.timer.running
+                && s.timer.mode == PomodoroMode::Break
+                && s.timer.configured_minutes() == 20
+        },
         "break",
     )?;
 
