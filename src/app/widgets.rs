@@ -47,6 +47,8 @@ pub fn snapshot_with_target(
         .collect();
 
     let mut ui = UiState {
+        motion_state: s.into(),
+        slow_motion: c.slow_motion,
         indonesian: c.language == Language::Id,
         break_mode: s.timer.mode == PomodoroMode::Break,
         sessions_done: s.timer.sessions_done,

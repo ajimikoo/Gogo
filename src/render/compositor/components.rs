@@ -46,9 +46,9 @@ pub(super) enum RevealGroup {
     Shared,
     /// Chrome/header elements (0 ms delay).
     Chrome,
-    /// Primary content (lyrics, readouts, cards — 12 ms coordinated lead).
+    /// Primary content (lyrics, readouts, cards).
     Primary,
-    /// Controls & secondary affordances (22 ms coordinated settle).
+    /// Controls & secondary affordances.
     Controls,
 }
 
@@ -56,8 +56,8 @@ impl RevealGroup {
     pub(super) fn delay_ms(self) -> u64 {
         match self {
             Self::Shared | Self::Chrome => 0,
-            Self::Primary => 12,
-            Self::Controls => 22,
+            Self::Primary => 16,
+            Self::Controls => 48,
         }
     }
 }
@@ -143,6 +143,7 @@ pub(super) enum ElementId {
     HudAvatar,
     HudAvatarContent,
     HudIcon,
+    Indicator(GlyphKind),
 
     HudValue,
     HudTrack,
@@ -160,6 +161,21 @@ impl ElementId {
         matches!(
             self,
             Self::Cover
+                | Self::HudAvatar
+                | Self::HudAvatarContent
+                | Self::Indicator(_)
+                | Self::CallIcon
+                | Self::HudStatus
+                | Self::HudValue
+                | Self::HudDetail
+                | Self::BatteryRing(_)
+                | Self::TimeRing
+                | Self::TimeMainDisplay
+                | Self::CompactClock
+                | Self::ClockDigits(_)
+                | Self::MusicVolThumb
+                | Self::MusicVolTrack
+                | Self::MusicVolFill
                 | Self::TrackTitle
                 | Self::TrackArtist
                 | Self::MascotEye(_)
@@ -185,7 +201,7 @@ impl ElementId {
     pub(super) fn animates_size(self) -> bool {
         matches!(
             self,
-            Self::Cover | Self::SeekFill | Self::HudFill | Self::MusicVolFill
+            Self::Cover | Self::TimeRing | Self::SeekFill | Self::HudFill | Self::MusicVolFill
         )
     }
 
@@ -272,6 +288,19 @@ pub(super) enum Ink {
 }
 
 impl Ink {
+    pub(super) fn retained_id(&self, id: ElementId) -> ElementId {
+        use GlyphKind::*;
+        match (id, self) {
+            (ElementId::HudIcon, Self::Glyph(kind, _)) => ElementId::Indicator(match kind {
+                Mic(_) => Mic(false),
+                Cell(..) => Battery,
+                Play | Pause => Play,
+                SpeakerMuted => Speaker,
+                other => *other,
+            }),
+            _ => id,
+        }
+    }
     /// Returns a deterministic 64-bit cache key for `SurfaceCache` when this `Ink`
     /// is eligible for shared cross-layer / cross-transition surface caching.
     pub(super) fn surface_cache_key(&self, px_dim: (i32, i32), dpi: f32) -> Option<u64> {

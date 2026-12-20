@@ -1239,7 +1239,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
             WHITE,
             TextAlign::Left,
             false,
-            RevealGroup::Shared,
+            RevealGroup::Primary,
         );
         b.text(
             ElementId::TrackArtist,

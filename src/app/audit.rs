@@ -6,7 +6,8 @@ use std::path::Path;
 
 use crate::core::model::AppEvent::*;
 use crate::core::model::{
-    DeviceStatus, Language, MediaSessionInfo, OverlayShape, PanelMode, PanelScale,
+    AppEvent, DeviceStatus, Language, MediaSessionInfo, OverlayShape, PanelMode, PanelScale,
+    PomodoroMode,
 };
 use crate::runtime::metrics;
 use crate::shell::geometry::HitZone;
@@ -896,7 +897,11 @@ pub(super) fn run_motion_benchmark(
                 && initial.stopwatch.running == (id == 13);
             let input_t = Instant::now();
             let prev_state = app.sm.state().visual_state;
+            let prior = app.sm.state().into();
             trigger(app, *sim_now);
+            let mut cue =
+                crate::core::motion::Motion::default().select(prior, app.sm.state().into());
+            app.motion.set_motion(cue);
             let dispatch_us = input_t.elapsed().as_micros() as u64;
 
             let g_target = app.geometry();
@@ -929,7 +934,7 @@ pub(super) fn run_motion_benchmark(
             let mut mid = mid_event;
             let mut content_dirty = true;
 
-            for frame_idx in 0..90u32 {
+            for frame_idx in 0..(1500 / step_ms + 2) as u32 {
                 if matches!(pacing.as_str(), "paced" | "settled") {
                     let deadline = input_t + std::time::Duration::from_millis(*sim_now - start_sim);
                     while Instant::now() < deadline {
@@ -947,7 +952,10 @@ pub(super) fn run_motion_benchmark(
                             _ => false,
                         };
                         let prev_s = app.sm.state().visual_state;
+                        let prior = app.sm.state().into();
                         cb(app, *sim_now);
+                        cue = cue.select(prior, app.sm.state().into());
+                        app.motion.set_motion(cue);
                         interrupted = true;
                         content_dirty = true;
                         let g2 = app.geometry();
@@ -1661,18 +1669,19 @@ pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
             (750, ToggleLyricsClicked),
             (1200, ToggleLyricsClicked),
             (1550, PointerHoverChanged(false)),
-            (1650, TickTimers),
+            (1860, TickTimers),
             (1980, PointerHoverChanged(true)),
             (2050, PointerHoverChanged(false)),
-            (2140, TickTimers),
+            (2360, TickTimers),
         ]
     }
     .into_iter()
     .peekable();
     let clock = std::time::Instant::now();
     let start = now();
+    let length = if sweep { 3250 } else { 2600 };
     let mut bytes = 0;
-    while now() - start < if sweep { 3250 } else { 2600 } {
+    while now() - start < length {
         crate::render::pump_capture();
         let elapsed = now() - start;
         while events.peek().is_some_and(|(at, _)| *at <= elapsed) {
@@ -1690,7 +1699,12 @@ pub(super) fn record(app: &mut App, path: &Path) -> Result<(), String> {
             timings.push_str(&format!("{label},{input},{}\n", end - input));
         }
         if let Some((w, h, pixels)) = recorder.next().map_err(|e| e.to_string())? {
-            if frames.last().is_none_or(|(t, _, _, _)| elapsed >= t + 5) {
+            let capacity = (128 * 1024 * 1024 / pixels.len().max(1)) as u64;
+            let spacing = length.div_ceil(capacity.saturating_sub(1).max(1)).max(5);
+            if frames
+                .last()
+                .is_none_or(|(t, _, _, _)| elapsed >= t + spacing)
+            {
                 bytes += pixels.len();
                 if bytes > 128 * 1024 * 1024 {
                     return Err("Recording exceeds 128 MiB".into());
@@ -2233,14 +2247,97 @@ pub(super) fn run_compositor_stress(app: &mut App, out_csv: &Path) -> Result<(),
     }
     record("artwork_and_modes", 20, app);
 
+    // Exercise the actual compositor during notice preemption, without device I/O.
+    app.sm = fixture(4, sim_now);
+    let mut send = |event: AppEvent| {
+        sim_now += 24;
+        app.sm.handle_event(&event, sim_now);
+        submit_state(app, sim_now);
+        pump_msgs();
+    };
+    send(PointerHoverChanged(true));
+    send(TogglePinClicked);
+    send(TogglePinClicked);
+    send(EscapePressed);
+    for i in 0..50 {
+        send(RealDeviceUpdated {
+            device: DeviceStatus {
+                mic_muted: Some(i % 2 == 0),
+                ..Default::default()
+            },
+            suppress_hud: i == 0,
+        });
+    }
+    for i in 1..=50 {
+        send(RealDeviceUpdated {
+            device: DeviceStatus {
+                audio_available: true,
+                volume_pct: i,
+                ..Default::default()
+            },
+            suppress_hud: false,
+        });
+    }
+    for charging in [false, true] {
+        send(RealDeviceUpdated {
+            device: DeviceStatus {
+                has_battery: true,
+                battery_pct: 5,
+                charging,
+                ..Default::default()
+            },
+            suppress_hud: false,
+        });
+    }
+    send(IncomingCall("Raka".into()));
+    send(SelectMode(PanelMode::Focus));
+    send(ResolveCall(true));
+    send(EndCall);
+    send(SetSystemReducedMotion(true));
+    send(SetSystemReducedMotion(false));
+    record("notifications", 100, app);
+    app.sm = fixture(14, sim_now);
+    sim_now = app
+        .sm
+        .state()
+        .timer
+        .deadline_ms()
+        .ok_or("missing timer deadline")?;
+    app.sm.tick(sim_now);
+    submit_state(app, sim_now);
+    app.sm.handle_event(&PomodoroContinue, sim_now + 1);
+    submit_state(app, sim_now + 1);
+    if !app.sm.state().timer.running || app.sm.state().timer.mode != PomodoroMode::Break {
+        return Err("failed to resume into break".into());
+    }
+    record("break", 1, app);
+    app.sm = fixture(2, sim_now);
+    submit_state(app, sim_now);
+
     // Collapse back to idle and settle.
     sim_now += 100;
     app.sm.handle_event(&PointerHoverChanged(false), sim_now);
     app.sm
         .tick(sim_now + crate::core::state_machine::HOVER_CLOSE_MS);
     submit_state(app, sim_now + 100);
-    let _ = app.overlay.compositor_settle_region();
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while app.overlay.compositor_is_animating()
+        || app.overlay.compositor_pending_settle_delay_ms().is_some()
+    {
+        if std::time::Instant::now() >= deadline {
+            return Err("compositor failed to settle after stress".into());
+        }
+        pump_msgs();
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        if app
+            .overlay
+            .compositor_pending_settle_delay_ms()
+            .is_some_and(|ms| ms <= 16)
+            && !app.overlay.compositor_is_animating()
+        {
+            let _ = app.overlay.compositor_settle_region();
+        }
+    }
     pump_msgs();
     record("post_settlement", 0, app);
 

@@ -718,7 +718,7 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
         100,
     );
     let init = m.initial_motion();
-    assert_eq!(init.width, 0.);
+    assert!((init.width - 118.4).abs() < 0.001);
     assert_eq!(init.initial_width, 116.);
     assert!((m.target_width() - 412.0).abs() < 0.01);
     assert!((m.target_height() - 208.0).abs() < 0.01);
@@ -2020,7 +2020,9 @@ fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
         false,
     );
 
-    let rates_hz = [59.94_f64, 60.0, 75.0, 90.0, 100.0, 120.0, 144.0, 165.0];
+    let rates_hz = [
+        59.94_f64, 60.0, 75.0, 90.0, 100.0, 120.0, 144.0, 165.0, 240.,
+    ];
     let mut ref_at_120ms: Option<f32> = None;
 
     for hz in rates_hz {
@@ -2063,11 +2065,11 @@ fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
 
         let dur = settled_at.expect("expand spring must settle within 200 frames");
         assert!(
-            (510..=580).contains(&dur),
+            (659..=678).contains(&dur),
             "unexpected expand duration {dur}ms at {hz}Hz"
         );
         assert!(
-            max_overshoot / delta_w == 0.,
+            (max_overshoot - 0.878).abs() < 0.03 && max_overshoot / delta_w <= 0.008,
             "overshoot {max_overshoot} outside elastic spring envelope at {hz}Hz"
         );
 

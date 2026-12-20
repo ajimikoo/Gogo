@@ -384,6 +384,9 @@ pub mod visual_state {
 /// canvas (`canvas_w` x `canvas_h`), matching `core::layout::OverlayGeometry`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
+    pub motion_state: crate::core::motion::MotionState,
+    pub slow_motion: bool,
+    pub pressed: crate::core::layout::HitZone,
     pub skin: crate::core::model::SurfaceSkin,
     pub hover: bool,
     pub hovered_zone: crate::core::layout::HitZone,
@@ -492,6 +495,9 @@ impl Default for UiState {
         Self {
             hovered_zone: crate::core::layout::HitZone::Outside,
             reduced_motion: false,
+            motion_state: Default::default(),
+            slow_motion: false,
+            pressed: crate::core::layout::HitZone::Outside,
             layout: UiLayout::default(),
             visible: false,
             focus: Default::default(),

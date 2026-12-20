@@ -18,7 +18,7 @@
 
 pub mod capture;
 mod components;
-const EXPAND_DURATION_MS: u64 = 220;
+use crate::core::motion::{Motion, MotionState};
 mod content;
 pub mod counters;
 mod d2d;
@@ -101,6 +101,7 @@ pub struct Host {
     shown: bool,
     state: Option<UiState>,
     prev_visual_state: Option<i32>,
+    last_motion: Option<(MotionState, Motion)>,
     dirty: bool,
     last_submitted_outcome: Option<RenderedOutcome>,
     last_capture_provenance: RefCell<CaptureProvenance>,
@@ -170,6 +171,7 @@ impl Host {
             shown: false,
             state: None,
             prev_visual_state: None,
+            last_motion: None,
             dirty: true,
             last_submitted_outcome: None,
             last_capture_provenance: RefCell::new(CaptureProvenance::NotCaptured),
@@ -194,7 +196,7 @@ impl Host {
         self.shell.is_animating()
     }
 
-    /// Predicted live shell bounds (DIP) from the analytical cubic-bezier track.
+    /// Predicted live shell bounds (DIP) from the analytical spring track.
     pub fn live_shell_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
         let inv = if self.dpi > 0.01 { 1.0 / self.dpi } else { 1.0 };
         self.shell
@@ -277,6 +279,11 @@ impl Host {
         Ok(())
     }
     pub fn set_canvas(&mut self, w: f32, h: f32, dpi: f32) -> std::result::Result<(), String> {
+        if self.dpi != dpi || self.canvas_px != ((w * dpi).round() as i32, (h * dpi).round() as i32)
+        {
+            self.prev_visual_state = None;
+            self.last_motion = None;
+        }
         self.dpi = dpi;
         self.region.reset();
         self.dirty = true;
@@ -351,12 +358,12 @@ impl Host {
         }
     }
 
-    fn transition_duration_ms(&self, u: &UiState) -> u64 {
+    fn transition_duration_ms(&self, u: &UiState, motion: Motion) -> u64 {
         if u.reduced_motion {
             return 0;
         }
         if self.prev_visual_state.is_some() {
-            shell::SETTLE_MS
+            motion.horizon()
         } else {
             0
         }
@@ -366,7 +373,11 @@ impl Host {
         let Some(u) = self.state.take() else {
             return Ok(false);
         };
-        let duration_ms = self.transition_duration_ms(&u);
+        let mut motion = self
+            .last_motion
+            .map_or_else(Motion::default, |(prev, m)| m.select(prev, u.motion_state));
+        motion.slow = u.slow_motion;
+        let duration_ms = self.transition_duration_ms(&u, motion);
         let is_smart_peek = u.visual_state == visual_state::SMART_PEEK;
         let is_notch = u.shape == 0 && !is_smart_peek;
         let dpi = self.dpi;
@@ -432,36 +443,14 @@ impl Host {
                 .set_smart_peek_visual(&self.c, is_smart_peek, u.skin, duration_ms)?;
             self.shell
                 .set_key_line(u.skin, key_line_accent(&u), is_smart_peek)?;
-            let critical = self.prev_visual_state == Some(visual_state::EXPANDED)
-                && u.visual_state == visual_state::EXPANDED;
             let origin = self.shell.current_live().unwrap_or(target);
-            let shell_changed = self.shell.animate_to(
-                target,
-                if u.visual_state == visual_state::HUD {
-                    u.hud
-                        .as_ref()
-                        .map(|h| crate::core::motion::notice_rate(h.kind))
-                } else if self.prev_visual_state == Some(visual_state::HUD) {
-                    Some(30.)
-                } else if critical {
-                    Some(if (origin.w - target.w) / dpi > 120. {
-                        23.
-                    } else {
-                        29.
-                    })
-                } else {
-                    None
-                },
-                duration_ms,
-                &self.counters,
-            )?;
+            let shell_changed =
+                self.shell
+                    .animate_to(target, motion, duration_ms, &self.counters)?;
             let reg_t0 = Instant::now();
             if shell_changed || duration_ms == 0 || self.region.needs_initial_region() {
                 // Leave room for the elastic peak until the one-shot settle deadline.
-                if !is_smart_peek
-                    && !critical
-                    && duration_ms > 0
-                    && (target.w > origin.w || target.h > origin.h)
+                if !is_smart_peek && duration_ms > 0 && (target.w > origin.w || target.h > origin.h)
                 {
                     let mut peak = ShellTarget::lerp(origin, target, 1.06);
                     peak.r = origin.r.min(target.r);
@@ -484,15 +473,9 @@ impl Host {
                 &self.device.write,
                 &u,
                 dpi,
-                duration_ms.min(
-                    if u.visual_state == visual_state::EXPANDED
-                        && self.prev_visual_state != Some(visual_state::EXPANDED)
-                    {
-                        EXPAND_DURATION_MS
-                    } else {
-                        180
-                    },
-                ),
+                duration_ms,
+                motion,
+                |height| self.shell.room_delay(height * dpi),
                 &self.counters,
             )?;
             Ok(shell_changed || content_changed)
@@ -516,10 +499,12 @@ impl Host {
             layer_count: self.content.layer_count(),
         };
         let vs = u.visual_state;
+        let state = u.motion_state;
         self.state = Some(u);
 
         let changed = result?;
         self.prev_visual_state = Some(vs);
+        self.last_motion = Some((state, motion));
         if changed {
             self.last_submitted_outcome = Some(outcome);
         }
@@ -994,6 +979,7 @@ pub fn run_memory_checkpoint_profile(
         shown: false,
         state: None,
         prev_visual_state: None,
+        last_motion: None,
         dirty: true,
         last_submitted_outcome: None,
         last_capture_provenance: RefCell::new(CaptureProvenance::NotCaptured),
@@ -1204,6 +1190,14 @@ mod recovery_tests {
             assert_eq!(host.content.marquee_active(), !reduced);
         }
         ui.active_tab = 1;
+        ui.layout.ui_scale = 1.;
+        ui.layout.timer_display = crate::ui::UiRect {
+            x: 180.,
+            y: 60.,
+            w: 152.,
+            h: 60.,
+        };
+        ui.timer_text = "15:00".into();
         ui.timer_running = true;
         ui.timer_remaining_ms = 900000;
         ui.timer_minutes = 25;
@@ -1212,6 +1206,33 @@ mod recovery_tests {
         host.apply(&ui);
         assert!(host.render_now_timed().presented);
         assert!(!host.content.marquee_active());
+        for (ms, text) in [(899000, "14:59"), (898000, "14:58")] {
+            ui.timer_remaining_ms = ms;
+            ui.timer_text = text.into();
+            host.apply(&ui);
+            assert!(host.render_now_timed().presented);
+        }
+        for (state, w, h) in [
+            (visual_state::COMPACT_MUSIC, 190., 36.),
+            (visual_state::EXPANDED, 434., 184.),
+        ] {
+            ui.visual_state = state;
+            ui.body_w = w;
+            ui.body_h = h;
+            ui.body_x = (540. - w) / 2.;
+            host.apply(&ui);
+            let before = host.stats();
+            assert!(host.render_now_timed().presented);
+            assert!(host.stats().animation_starts > before.animation_starts);
+        }
+        for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+            host.set_canvas(540., 282., dpi).unwrap();
+            ui.reduced_motion = true;
+            host.apply(&ui);
+            host.render_now_timed();
+            assert!(!host.is_animating());
+            assert!(host.next_recovery_delay_ms().is_none());
+        }
         assert_eq!(host.stats().rebuilds, 0);
     }
     #[test]

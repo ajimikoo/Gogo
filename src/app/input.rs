@@ -261,6 +261,9 @@ impl App {
             z if id == WM_LBUTTONUP && z == zone => self.activate(z),
             _ => {}
         }
+        if matches!(id, WM_LBUTTONDOWN | WM_LBUTTONUP) && pressed.is_control() {
+            self.draw();
+        }
         if id == WM_LBUTTONUP && !inside {
             self.hover(false);
         }
@@ -428,8 +431,9 @@ impl App {
             }
             0x02a3 => self.hover(false),
             WM_CAPTURECHANGED => {
+                let active = self.pressed.is_control();
                 self.pressed = Outside;
-                if self.picker_drag.take().is_some() {
+                if self.picker_drag.take().is_some() || active {
                     self.draw();
                 }
             }

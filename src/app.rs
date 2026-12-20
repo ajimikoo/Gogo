@@ -102,6 +102,7 @@ struct App {
     hwnd: HWND,
     sm: StateMachine,
     motion: ShellMotionModel,
+    adaptive: crate::core::motion::Motion,
     monitor: MonitorInfo,
     widgets: WidgetRuntime,
     services: Option<ServiceBundle>,
@@ -332,6 +333,7 @@ pub fn run() -> Result<(), String> {
         hwnd,
         sm: StateMachine::new(s),
         motion: Default::default(),
+        adaptive: Default::default(),
         monitor,
         widgets: WidgetRuntime::production(),
         services,
@@ -550,6 +552,7 @@ impl App {
         let moving = !self.motion.is_settled(t);
         self.collapsing &= moving;
         let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, &g, t);
+        ui.pressed = self.pressed;
         if let Some(d) = self.picker_drag.filter(|d| d.dragging && ui.mode_grid_open) {
             let positions = ui.grid_items.iter().map(|i| i.rect).collect::<Vec<_>>();
             let mut item = ui.grid_items.remove(d.from);
@@ -788,8 +791,10 @@ impl App {
     fn dispatch(&mut self, event: AppEvent) {
         let t = now();
         let prev = self.sm.state().visual_state;
+        let prior = self.sm.state().into();
         let previous_notice = self.sm.state().hud.clone();
         let fx = self.sm.handle_event(&event, t);
+        self.adaptive = self.adaptive.select(prior, self.sm.state().into());
         if self.sm.state().hud != previous_notice && matches!(prev, VisualState::Hud) {
             self.pressed = HitZone::Outside;
         }
@@ -903,12 +908,7 @@ impl App {
                 || fx.lyrics_changed
                 || fx.hud_changed
             {
-                if let Some(h) = s.hud.as_ref().filter(|_| g.state == VisualState::Hud) {
-                    self.motion
-                        .set_next_rate(crate::core::motion::notice_rate(h.kind));
-                } else if prev == VisualState::Hud {
-                    self.motion.set_next_rate(30.);
-                }
+                self.motion.set_motion(self.adaptive);
                 self.motion.retarget(
                     &g.metrics,
                     g.shape,
