@@ -82,6 +82,7 @@ impl<'a> ConfigDto<'a> {
             PanelScale::Small => "small",
             PanelScale::Standard => "standard",
             PanelScale::Large => "large",
+            PanelScale::Auto => "auto",
         };
         let language = match cfg.language {
             Language::Id => "id",
@@ -254,6 +255,7 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
         match s.to_ascii_lowercase().as_str() {
             "small" => cfg.scale = PanelScale::Small,
             "large" => cfg.scale = PanelScale::Large,
+            "auto" => cfg.scale = PanelScale::Auto,
             "standard" => cfg.scale = PanelScale::Standard,
             _ => {}
         }
@@ -575,6 +577,32 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn auto_scale_per_monitor() {
+        use PanelScale::*;
+        assert_eq!(AppConfig::default().scale, Auto);
+        assert_eq!(Auto.resolve(Some(true), 1.25), Small);
+        assert_eq!(Auto.resolve(Some(false), 1.), Large);
+        assert_eq!(Auto.resolve(None, 1.), Standard);
+        assert_eq!(Large.factor(), 1.2);
+        let dir = std::env::temp_dir().join(format!("gogo-scale-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (key, scale) in [
+            ("small", Small),
+            ("standard", Standard),
+            ("large", Large),
+            ("auto", Auto),
+        ] {
+            fs::write(&path, format!(r#"{{"scale":"{key}"}}"#)).unwrap();
+            let cfg = load_config_from_path(&path, &AppConfig::default());
+            assert_eq!(cfg.scale, scale);
+            if scale != Auto {
+                assert_eq!(scale.resolve(Some(false), 1.), scale);
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
     fn all_nondefault_config() -> AppConfig {
         AppConfig {
             surface_skin: SurfaceSkin::WarmPaper,
@@ -656,7 +684,7 @@ mod tests {
         assert!(save_config_to_path(&default_path, &AppConfig::default()));
         let default_text = fs::read_to_string(&default_path).unwrap();
         assert!(default_text.contains("\"shape\": \"notch\""));
-        assert!(default_text.contains("\"scale\": \"standard\""));
+        assert!(default_text.contains("\"scale\": \"auto\""));
         assert!(default_text.contains("\"language\": \"id\""));
 
         let _ = fs::remove_dir_all(&dir);

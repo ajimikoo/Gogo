@@ -15,17 +15,26 @@ pub enum OverlayShape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PanelScale {
     Small,
-    #[default]
     Standard,
     Large,
+    #[default]
+    Auto,
 }
 
 impl PanelScale {
+    pub fn resolve(self, internal: Option<bool>, dpi: f32) -> Self {
+        match (self, internal) {
+            (Self::Auto, Some(true)) if dpi >= 1.25 => Self::Small,
+            (Self::Auto, Some(false)) if dpi == 1. => Self::Large,
+            (Self::Auto, _) => Self::Standard,
+            _ => self,
+        }
+    }
     pub fn factor(self) -> f32 {
         match self {
             PanelScale::Small => 0.90,
-            PanelScale::Large => 1.15,
-            PanelScale::Standard => 1.00,
+            PanelScale::Large => 1.20,
+            PanelScale::Standard | PanelScale::Auto => 1.00,
         }
     }
 }
@@ -413,7 +422,7 @@ impl Default for AppConfig {
             surface_skin: SurfaceSkin::default(),
             widget_order: DEFAULT_WIDGET_ORDER,
             shape: OverlayShape::Notch,
-            scale: PanelScale::Standard,
+            scale: PanelScale::Auto,
             hide_when_idle: false,
             language: Language::Id,
             reduced_motion: false,
@@ -561,6 +570,7 @@ impl StopwatchState {
 pub struct AppState {
     pub grid_modes: Vec<PanelMode>,
     pub config: AppConfig,
+    pub monitor_scale: PanelScale,
     pub visual_state: VisualState,
     pub active_tab: PanelTab,
     pub active_mode: PanelMode,
@@ -614,6 +624,7 @@ impl Default for AppState {
         Self {
             grid_modes: vec![PanelMode::Music, PanelMode::Focus],
             config: AppConfig::default(),
+            monitor_scale: PanelScale::Standard,
             visual_state: VisualState::Idle,
             active_tab: PanelTab::Music,
             active_mode: PanelMode::Music,
@@ -664,6 +675,13 @@ impl Default for AppState {
 }
 
 impl AppState {
+    pub fn panel_scale(&self) -> PanelScale {
+        if self.config.scale == PanelScale::Auto {
+            self.monitor_scale
+        } else {
+            self.config.scale
+        }
+    }
     pub fn effective_reduced_motion(&self) -> bool {
         self.config.reduced_motion || self.system_reduced_motion
     }

@@ -67,7 +67,8 @@ const ID_CARD_NOTCH: i32 = 3212;
 const ID_CARD_CAPSULE: i32 = 3205;
 const ID_SCALE_90: i32 = 3206;
 const ID_SCALE_100: i32 = 3207;
-const ID_SCALE_115: i32 = 3208;
+const ID_SCALE_120: i32 = 3208;
+const ID_SCALE_AUTO: i32 = 3213;
 const ID_LANG_ID: i32 = 3209;
 const ID_LANG_EN: i32 = 3210;
 const ID_CHK_REDUCED: i32 = 3211;
@@ -197,7 +198,7 @@ pub struct SettingsLabels {
     pub row_scale: String,
     pub scale_90: String,
     pub scale_100: String,
-    pub scale_115: String,
+    pub scale_120: String,
     pub row_language: String,
     pub lang_id: String,
     pub lang_en: String,
@@ -248,7 +249,7 @@ impl SettingsLabels {
                 row_scale: "Scale".into(),
                 scale_90: "90%".into(),
                 scale_100: "100%".into(),
-                scale_115: "115%".into(),
+                scale_120: "120%".into(),
                 row_language: "Language".into(),
                 lang_id: "Indonesia".into(),
                 lang_en: "English".into(),
@@ -298,7 +299,7 @@ impl SettingsLabels {
                 row_scale: "Skala".into(),
                 scale_90: "90%".into(),
                 scale_100: "100%".into(),
-                scale_115: "115%".into(),
+                scale_120: "120%".into(),
                 row_language: "Bahasa".into(),
                 lang_id: "Indonesia".into(),
                 lang_en: "English".into(),
@@ -367,7 +368,7 @@ impl Default for SettingsState {
             shape: 0,
             skin: 0,
             widget_order: [PanelTab::Music, PanelTab::Time, PanelTab::Device],
-            scale: 0,
+            scale: 3,
             language: 0,
             hide_when_idle: false,
             reduced_motion: false,
@@ -477,7 +478,7 @@ struct WindowHost {
     btn_skin: [HWND; 4],
     btn_notch: HWND,
     btn_capsule: HWND,
-    btn_scale: [HWND; 3],
+    btn_scale: [HWND; 4],
     btn_lang: [HWND; 2],
     chk_reduced: HWND,
 
@@ -528,6 +529,7 @@ impl WindowHost {
                 self.btn_scale[0],
                 self.btn_scale[1],
                 self.btn_scale[2],
+                self.btn_scale[3],
                 self.btn_lang[0],
                 self.btn_lang[1],
                 self.chk_reduced,
@@ -640,6 +642,7 @@ impl WindowHost {
             self.btn_scale[0],
             self.btn_scale[1],
             self.btn_scale[2],
+            self.btn_scale[3],
             self.btn_lang[0],
             self.btn_lang[1],
             self.chk_reduced,
@@ -789,7 +792,7 @@ impl SettingsHost {
             btn_skin: [HWND::default(); 4],
             btn_notch: HWND::default(),
             btn_capsule: HWND::default(),
-            btn_scale: [HWND::default(); 3],
+            btn_scale: [HWND::default(); 4],
             btn_lang: [HWND::default(); 2],
             chk_reduced: HWND::default(),
             btn_wup: [HWND::default(); 2],
@@ -917,8 +920,11 @@ impl SettingsHost {
             let chip_total_w = 186.0;
             let chip_start_x = CONTENT_X + CONTENT_W - 14.0 - chip_total_w;
             let chip_gap = 6.0;
-            let sc_w = (chip_total_w - chip_gap * 2.0) / 3.0;
-            for (i, &id) in [ID_SCALE_90, ID_SCALE_100, ID_SCALE_115].iter().enumerate() {
+            let sc_w = (chip_total_w - chip_gap * 3.0) / 4.0;
+            for (i, &id) in [ID_SCALE_AUTO, ID_SCALE_90, ID_SCALE_100, ID_SCALE_120]
+                .iter()
+                .enumerate()
+            {
                 h.btn_scale[i] = create_owner_btn(
                     hwnd,
                     hinst,
@@ -1708,9 +1714,9 @@ unsafe fn paint_active_tab_chrome(hdc: HDC, host: &WindowHost) {
                 198.0,
                 &l.row_scale,
                 Some(if en {
-                    "Overall panel size (90% default)"
+                    "Auto adapts to your display"
                 } else {
-                    "Ukuran keseluruhan panel (default 90%)"
+                    "Auto menyesuaikan layar"
                 }),
             );
             draw_hline(hdc, div_l, div_r, s(352.0), COLOR_DIVIDER);
@@ -2196,12 +2202,17 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
             );
         }
-        ID_SCALE_90 | ID_SCALE_100 | ID_SCALE_115 => {
-            let idx = (id - ID_SCALE_90).clamp(0, 2);
+        ID_SCALE_90 | ID_SCALE_100 | ID_SCALE_120 | ID_SCALE_AUTO => {
+            let idx = if id == ID_SCALE_AUTO {
+                3
+            } else {
+                id - ID_SCALE_90
+            };
             let label = match idx {
                 0 => &state.labels.scale_90,
                 1 => &state.labels.scale_100,
-                _ => &state.labels.scale_115,
+                2 => &state.labels.scale_120,
+                _ => "Auto",
             };
             draw_segmented_chip(host, hdc, rc, label, state.scale == idx, pressed);
         }
@@ -2631,7 +2642,8 @@ unsafe extern "system" fn settings_wnd_proc(
                     ID_CARD_CAPSULE => host.emit(SettingsAction::SetShape(1)),
                     ID_SCALE_90 => host.emit(SettingsAction::SetScale(0)),
                     ID_SCALE_100 => host.emit(SettingsAction::SetScale(1)),
-                    ID_SCALE_115 => host.emit(SettingsAction::SetScale(2)),
+                    ID_SCALE_120 => host.emit(SettingsAction::SetScale(2)),
+                    ID_SCALE_AUTO => host.emit(SettingsAction::SetScale(3)),
                     ID_LANG_ID => host.emit(SettingsAction::SetLanguage(0)),
                     ID_LANG_EN => host.emit(SettingsAction::SetLanguage(1)),
                     ID_CHK_REDUCED => {
@@ -2768,7 +2780,7 @@ mod tests {
     #[test]
     fn default_settings_state_matches_fase4_defaults() {
         let s = SettingsState::default();
-        assert_eq!(s.scale, 0);
+        assert_eq!(s.scale, 3);
         assert_eq!(
             s.widget_order,
             [PanelTab::Music, PanelTab::Time, PanelTab::Device]

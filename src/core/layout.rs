@@ -1039,7 +1039,7 @@ pub fn compute_geometry_for_state_with_width(
     dpi_scale: f32,
     compact_width_override_dip: f32,
 ) -> OverlayGeometry {
-    let f = state.config.scale.factor();
+    let f = state.panel_scale().factor();
     let compact_width_override_dip = match state.visual_state {
         VisualState::CompactMusic => state.compact_action_width.unwrap_or(match state.signal() {
             super::model::Signal::Pause => PAUSED_WIDTH_DIP * f,
@@ -1054,7 +1054,7 @@ pub fn compute_geometry_for_state_with_width(
     let mut g = geometry_with_status(
         state.config.shape,
         state.visual_state,
-        state.config.scale,
+        state.panel_scale(),
         work_area,
         dpi_scale,
         lyrics_open,

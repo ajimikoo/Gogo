@@ -17,7 +17,7 @@ pub fn snapshot_with_target(
     let strings = ui_strings(c.language);
     let body = live.local_body;
     let target_body = target.local_body;
-    let layout = UiLayout::from_geometry(target, c.scale.factor());
+    let layout = UiLayout::from_geometry(target, target.ui_scale);
     let mode_idx = PanelMode::ALL
         .iter()
         .position(|&m| m == s.active_mode)
@@ -376,6 +376,7 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
         A::SetScale(v) => SetScale(match v {
             0 => PanelScale::Small,
             2 => PanelScale::Large,
+            3 => PanelScale::Auto,
             _ => PanelScale::Standard,
         }),
         A::SetLanguage(v) => SetLanguage(if v == 1 { Language::En } else { Language::Id }),
