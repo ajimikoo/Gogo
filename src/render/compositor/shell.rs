@@ -13,7 +13,7 @@ use crate::core::{
 };
 use std::time::Instant;
 use windows::{
-    core::{Result, HSTRING},
+    core::{Interface, Result, HSTRING},
     Foundation::Size,
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
     Win32::Graphics::Direct2D::{Common::*, *},
@@ -30,6 +30,14 @@ pub(super) fn surface_color(skin: SurfaceSkin) -> super::d2d::Rgba {
         SurfaceSkin::FrostedGlass => (16, 17, 26, 204),
         SurfaceSkin::FrostLight => (250, 250, 250, 220),
     }
+}
+
+/// Splits a skin's `surface_color` into an opaque RGB fill (for children inside
+/// `notch_layer`, preventing double-blended overlap seams) and the layer opacity
+/// (`alpha / 255.0`) applied once to the flattened `LayerVisual`.
+pub(super) fn notch_opaque_color(skin: SurfaceSkin) -> (super::d2d::Rgba, f32) {
+    let (r, g, b, a) = surface_color(skin);
+    ((r, g, b, 255), a as f32 / 255.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,13 +119,23 @@ impl ShellAnimTrack {
         now.saturating_duration_since(self.start).as_millis() as u64 >= self.duration_ms
     }
 }
-/// Retained GPU-composited shell: 1 `ShapeVisual` body + 2 DPI-cached concave shoulder sprites,
+/// Retained GPU-composited shell: 1 `ShapeVisual` body + 1 flattened `LayerVisual`
+/// holding the opaque notch body and 2 DPI-cached concave shoulder sprites,
 /// all bound via persistent `ExpressionAnimation`s to `props`.
 pub(super) struct RetainedShell {
     linear: LinearEasingFunction,
     epoch: Instant,
     pub(super) props: CompositionPropertySet,
+    pub(super) notch_backdrop_layer: LayerVisual,
+    backdrop_left_shoulder: SpriteVisual,
+    backdrop_right_shoulder: SpriteVisual,
+    backdrop_notch_body: SpriteVisual,
+    pub(super) notch_layer: LayerVisual,
     pub(super) notch_body: SpriteVisual,
+    left_rim: SpriteVisual,
+    right_rim: SpriteVisual,
+    notch_rim_brush: CompositionColorBrush,
+    pub(super) backdrop_body_visual: SpriteVisual,
     pub(super) body_visual: ShapeVisual,
     pub(super) body_geom: CompositionRoundedRectangleGeometry,
     pub(super) body_brush: CompositionColorBrush,
@@ -126,7 +144,8 @@ pub(super) struct RetainedShell {
     pub(super) right_shoulder: SpriteVisual,
     pub(super) content_clip: InsetClip,
     shoulder_surfaces: Option<(CompositionDrawingSurface, CompositionDrawingSurface)>,
-    shoulder_cache_key: Option<(u32, SurfaceSkin)>,
+    notch_masks: Option<(CompositionBrush, CompositionBrush, CompositionBrush)>,
+    shoulder_cache_key: Option<(u32, SurfaceSkin, bool)>,
     body_shape: CompositionSpriteShape,
     current_stroke: Option<((u8, u8, u8, u8), u32)>,
     smart_peek_visual: bool,
@@ -145,6 +164,9 @@ impl RetainedShell {
             ("R", 11.0),
             ("S", 10.0),
             ("Notch", 1.0),
+            ("NotchAlpha", 1.0),
+            ("BackdropActive", 0.0),
+            ("RimT", 0.0),
             ("CapsuleOpacity", 1.0),
             ("CanvasW", 480.0),
             ("CanvasH", 272.0),
@@ -165,6 +187,9 @@ impl RetainedShell {
             G: 255,
             B: 255,
         })?;
+        let backdrop_body_visual = c.CreateSpriteVisual()?;
+        let backdrop_body_clip = c.CreateGeometricClipWithGeometry(&body_geom)?;
+        backdrop_body_visual.SetClip(&backdrop_body_clip)?;
         let body_shape = c.CreateSpriteShapeWithGeometry(&body_geom)?;
         body_shape.SetFillBrush(&body_brush)?;
         body_shape.SetStrokeBrush(&body_stroke_brush)?;
@@ -172,8 +197,35 @@ impl RetainedShell {
         let body_visual = c.CreateShapeVisual()?;
         body_visual.Shapes()?.Append(&body_shape)?;
 
+        let backdrop_left_shoulder = c.CreateSpriteVisual()?;
+        let backdrop_right_shoulder = c.CreateSpriteVisual()?;
+        let backdrop_notch_body = c.CreateSpriteVisual()?;
+        let notch_backdrop_layer = c.CreateLayerVisual()?;
+        let backdrop_children = notch_backdrop_layer.Children()?;
+        backdrop_children.InsertAtTop(&backdrop_left_shoulder)?;
+        backdrop_children.InsertAtTop(&backdrop_right_shoulder)?;
+        backdrop_children.InsertAtTop(&backdrop_notch_body)?;
+
         let left_shoulder = c.CreateSpriteVisual()?;
         let right_shoulder = c.CreateSpriteVisual()?;
+        let notch_body = c.CreateSpriteVisual()?;
+        let notch_rim_brush = c.CreateColorBrushWithColor(Color {
+            A: 0,
+            R: 255,
+            G: 255,
+            B: 255,
+        })?;
+        let left_rim = c.CreateSpriteVisual()?;
+        left_rim.SetBrush(&notch_rim_brush)?;
+        let right_rim = c.CreateSpriteVisual()?;
+        right_rim.SetBrush(&notch_rim_brush)?;
+        let notch_layer = c.CreateLayerVisual()?;
+        let notch_children = notch_layer.Children()?;
+        notch_children.InsertAtTop(&left_shoulder)?;
+        notch_children.InsertAtTop(&right_shoulder)?;
+        notch_children.InsertAtTop(&notch_body)?;
+        notch_children.InsertAtTop(&left_rim)?;
+        notch_children.InsertAtTop(&right_rim)?;
         let content_clip = c.CreateInsetClip()?;
 
         CounterBank::inc(&counters.geometry_recreations);
@@ -182,7 +234,16 @@ impl RetainedShell {
             linear: c.CreateLinearEasingFunction()?,
             epoch: Instant::now(),
             props,
-            notch_body: c.CreateSpriteVisual()?,
+            notch_backdrop_layer,
+            backdrop_left_shoulder,
+            backdrop_right_shoulder,
+            backdrop_notch_body,
+            notch_layer,
+            notch_body,
+            left_rim,
+            right_rim,
+            notch_rim_brush,
+            backdrop_body_visual,
             body_visual,
             body_geom,
             body_brush,
@@ -191,6 +252,7 @@ impl RetainedShell {
             right_shoulder,
             content_clip,
             shoulder_surfaces: None,
+            notch_masks: None,
             shoulder_cache_key: None,
             body_shape,
             current_stroke: None,
@@ -211,6 +273,10 @@ impl RetainedShell {
         };
 
         // Keep the shape gate bound while Smart Peek animates the capsule's opacity.
+        self.backdrop_body_visual.StartAnimation(
+            &HSTRING::from("Opacity"),
+            &bind("(1.0 - m.Notch) * m.CapsuleOpacity * m.BackdropActive")?,
+        )?;
         self.body_visual.StartAnimation(
             &HSTRING::from("Opacity"),
             &bind("(1.0 - m.Notch) * m.CapsuleOpacity")?,
@@ -221,32 +287,47 @@ impl RetainedShell {
             .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.W,m.H)")?)?;
         self.body_geom
             .StartAnimation(&HSTRING::from("CornerRadius"), &bind("Vector2(m.R,m.R)")?)?;
+        self.notch_backdrop_layer.StartAnimation(
+            &HSTRING::from("Opacity"),
+            &bind("m.Notch * m.BackdropActive")?,
+        )?;
+        self.notch_layer
+            .StartAnimation(&HSTRING::from("Opacity"), &bind("m.Notch * m.NotchAlpha")?)?;
         self.notch_body
-            .StartAnimation(&HSTRING::from("Opacity"), &bind("m.Notch")?)?;
-        self.notch_body
+            .StartAnimation(&HSTRING::from("Offset"), &bind("Vector3(m.X,0.0,0.0)")?)?;
+        self.backdrop_notch_body
             .StartAnimation(&HSTRING::from("Offset"), &bind("Vector3(m.X,0.0,0.0)")?)?;
         // Inverse size keeps the outer bounds unchanged as the corner tiles scale.
         let extent = "Max(1.0,Min(1.35*m.R,Min(0.5*m.W,m.H-m.S)))";
-        self.notch_body.StartAnimation(
-            &HSTRING::from("Size"),
-            &bind(&format!("Vector2(m.W,m.H)*(64.0/{extent})"))?,
-        )?;
-        self.notch_body.StartAnimation(
-            &HSTRING::from("Scale"),
-            &bind(&format!("Vector3({extent}/64.0,{extent}/64.0,1.0)"))?,
-        )?;
+        let body_size_expr = format!("Vector2(m.W,m.H)*(64.0/{extent})");
+        let body_scale_expr = format!("Vector3({extent}/64.0,{extent}/64.0,1.0)");
+        self.notch_body
+            .StartAnimation(&HSTRING::from("Size"), &bind(&body_size_expr)?)?;
+        self.notch_body
+            .StartAnimation(&HSTRING::from("Scale"), &bind(&body_scale_expr)?)?;
+        self.backdrop_notch_body
+            .StartAnimation(&HSTRING::from("Size"), &bind(&body_size_expr)?)?;
+        self.backdrop_notch_body
+            .StartAnimation(&HSTRING::from("Scale"), &bind(&body_scale_expr)?)?;
         // Concave shoulders: anchored flush against top-left and top-right of Notch body
-        // with 0.5px opaque overlap to guarantee zero hairline seams at any DPI.
+        // with 0.5px opaque overlap inside `notch_layer` to guarantee zero hairline seams
+        // and zero translucent double-blending at any DPI.
         self.left_shoulder.StartAnimation(
             &HSTRING::from("Offset"),
             &bind("Vector3(m.X - m.S + 0.5, 0.0, 0.0)")?,
         )?;
         self.left_shoulder
             .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
-        self.left_shoulder.StartAnimation(
-            &HSTRING::from("Opacity"),
-            &bind("m.Notch > 0.5 && m.S > 0.5 ? 1.0 : 0.0")?,
+        self.left_shoulder
+            .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
+        self.backdrop_left_shoulder.StartAnimation(
+            &HSTRING::from("Offset"),
+            &bind("Vector3(m.X - m.S + 0.5, 0.0, 0.0)")?,
         )?;
+        self.backdrop_left_shoulder
+            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
+        self.backdrop_left_shoulder
+            .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
 
         self.right_shoulder.StartAnimation(
             &HSTRING::from("Offset"),
@@ -254,9 +335,41 @@ impl RetainedShell {
         )?;
         self.right_shoulder
             .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
-        self.right_shoulder.StartAnimation(
+        self.right_shoulder
+            .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
+        self.backdrop_right_shoulder.StartAnimation(
+            &HSTRING::from("Offset"),
+            &bind("Vector3(m.X + m.W - 0.5, 0.0, 0.0)")?,
+        )?;
+        self.backdrop_right_shoulder
+            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
+        self.backdrop_right_shoulder
+            .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
+
+        // Straight vertical rim segments between concave shoulder tangent (y = m.S)
+        // and bottom corner start (y = m.H - extent), avoiding any seam along y = 0..m.S.
+        let side_h = format!("Max(0.0, m.H - {extent} - m.S)");
+        self.left_rim
+            .StartAnimation(&HSTRING::from("Offset"), &bind("Vector3(m.X, m.S, 0.0)")?)?;
+        self.left_rim.StartAnimation(
+            &HSTRING::from("Size"),
+            &bind(&format!("Vector2(m.RimT, {side_h})"))?,
+        )?;
+        self.left_rim.StartAnimation(
             &HSTRING::from("Opacity"),
-            &bind("m.Notch > 0.5 && m.S > 0.5 ? 1.0 : 0.0")?,
+            &bind(&format!("(m.RimT > 0.01 && {side_h} > 0.5) ? 1.0 : 0.0"))?,
+        )?;
+        self.right_rim.StartAnimation(
+            &HSTRING::from("Offset"),
+            &bind("Vector3(m.X + m.W - m.RimT, m.S, 0.0)")?,
+        )?;
+        self.right_rim.StartAnimation(
+            &HSTRING::from("Size"),
+            &bind(&format!("Vector2(m.RimT, {side_h})"))?,
+        )?;
+        self.right_rim.StartAnimation(
+            &HSTRING::from("Opacity"),
+            &bind(&format!("(m.RimT > 0.01 && {side_h} > 0.5) ? 1.0 : 0.0"))?,
         )?;
 
         // Content clip follows the animated shell bounds continuously on the GPU.
@@ -282,7 +395,12 @@ impl RetainedShell {
         h_px: f32,
         counters: &CounterBank,
     ) -> Result<()> {
+        self.backdrop_body_visual
+            .SetSize(Vector2 { x: w_px, y: h_px })?;
         self.body_visual.SetSize(Vector2 { x: w_px, y: h_px })?;
+        self.notch_layer.SetSize(Vector2 { x: w_px, y: h_px })?;
+        self.notch_backdrop_layer
+            .SetSize(Vector2 { x: w_px, y: h_px })?;
         self.props.InsertScalar(&HSTRING::from("CanvasW"), w_px)?;
         self.props.InsertScalar(&HSTRING::from("CanvasH"), h_px)?;
         CounterBank::inc(&counters.property_updates);
@@ -301,16 +419,25 @@ impl RetainedShell {
         counters: &CounterBank,
     ) -> Result<()> {
         let dpi_key = (dpi * 100.0).round() as u32;
-        if self.shoulder_cache_key == Some((dpi_key, skin)) && self.shoulder_surfaces.is_some() {
+        let transparency = super::backdrop::is_windows_transparency_enabled();
+        if self.shoulder_cache_key == Some((dpi_key, skin, transparency))
+            && self.shoulder_surfaces.is_some()
+        {
             return Ok(());
         }
 
-        let (r, g, b, a) = surface_color(skin);
-        self.body_brush.SetColor(Color {
-            A: a,
-            R: r,
-            G: g,
-            B: b,
+        let (notch_opaque, _) = notch_opaque_color(skin);
+        let (rim_rgba, rim_thickness) = notch_rim_style(skin);
+        let (rr, rg, rb, ra) = rim_rgba;
+        let side_rim_t =
+            (rim_thickness * dpi * 0.90).max(if rim_thickness > 0.0 { 1.0 } else { 0.0 });
+        self.props
+            .InsertScalar(&HSTRING::from("RimT"), side_rim_t)?;
+        self.notch_rim_brush.SetColor(Color {
+            A: side_rim_alpha(ra),
+            R: rr,
+            G: rg,
+            B: rb,
         })?;
         // Invalidate cached key-line stroke so `set_key_line` re-applies for the new skin.
         self.current_stroke = None;
@@ -358,9 +485,50 @@ impl RetainedShell {
             sink.AddLine(pt(132., 0.));
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
-            let brush =
-                dc.CreateSolidColorBrush(&super::d2d::d2d_color(surface_color(skin)), None)?;
+            let brush = dc.CreateSolidColorBrush(&super::d2d::d2d_color(notch_opaque), None)?;
             dc.FillGeometry(&path, &brush, None);
+            if ra > 0 && rim_thickness > 0.0 {
+                // Open bottom + rounded-corner rim strictly in y >= 4.0 so nothing leaks
+                // into the stretched vertical band (y = 0..4); straight sides come from
+                // `left_rim`/`right_rim` below the concave shoulders.
+                let rim_path = d2d_factory.CreatePathGeometry()?;
+                let rim_sink = rim_path.Open()?;
+                rim_sink.BeginFigure(pt(0., 4.), D2D1_FIGURE_BEGIN_HOLLOW);
+                for side in [false, true] {
+                    if side {
+                        rim_sink.AddLine(pt(68., 68.));
+                    }
+                    let map = |(x, y): (f32, f32)| {
+                        if side {
+                            pt(68. + 64. * x, 68. - 64. * y)
+                        } else {
+                            pt(64. * y, 4. + 64. * x)
+                        }
+                    };
+                    for [a, b, c] in crate::core::layout::CORNER {
+                        rim_sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: map(a),
+                            point2: map(b),
+                            point3: map(c),
+                        });
+                    }
+                }
+                rim_sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                rim_sink.Close()?;
+                stroke_inner_rim(
+                    dc,
+                    &path,
+                    &rim_path,
+                    D2D_RECT_F {
+                        left: ox,
+                        top: oy,
+                        right: ox + 132.,
+                        bottom: oy + 68.,
+                    },
+                    rim_rgba,
+                    4.2 * rim_thickness,
+                )?;
+            }
             Ok(())
         })?;
         let grid = c.CreateNineGridBrush()?;
@@ -383,7 +551,99 @@ impl RetainedShell {
         self.right_shoulder.SetBrush(&rb)?;
 
         self.shoulder_surfaces = Some((left, right));
-        self.shoulder_cache_key = Some((dpi_key, skin));
+        self.notch_masks = Some((grid.cast()?, lb.cast()?, rb.cast()?));
+        if self.smart_peek_visual {
+            self.clear_backdrop()?;
+        } else {
+            self.apply_backdrop(c, skin, transparency)?;
+        }
+        self.shoulder_cache_key = Some((dpi_key, skin, transparency));
+        Ok(())
+    }
+
+    fn clear_backdrop(&self) -> Result<()> {
+        self.backdrop_body_visual
+            .SetBrush(None::<&CompositionBrush>)?;
+        self.backdrop_notch_body
+            .SetBrush(None::<&CompositionBrush>)?;
+        self.backdrop_left_shoulder
+            .SetBrush(None::<&CompositionBrush>)?;
+        self.backdrop_right_shoulder
+            .SetBrush(None::<&CompositionBrush>)?;
+        self.props
+            .InsertScalar(&HSTRING::from("BackdropActive"), 0.0)?;
+        Ok(())
+    }
+
+    fn apply_backdrop(&self, c: &Compositor, skin: SurfaceSkin, transparency: bool) -> Result<()> {
+        let (r, g, b, a) = surface_color(skin);
+        let (_, notch_alpha) = notch_opaque_color(skin);
+        let blur = super::backdrop::backdrop_blur_params(skin, transparency).and_then(|params| {
+            super::backdrop::create_backdrop_blur_brush(c, params.sigma)
+                .ok()
+                .map(|brush| (params, brush))
+        });
+
+        if let Some((params, blur_brush)) = blur {
+            let capsule_ok = self.backdrop_body_visual.SetBrush(&blur_brush).is_ok();
+            let notch_ok = if let Some((grid_mask, left_mask, right_mask)) = &self.notch_masks {
+                let make_masked = |mask: &CompositionBrush| -> Result<CompositionMaskBrush> {
+                    let masked = c.CreateMaskBrush()?;
+                    masked.SetSource(&blur_brush)?;
+                    masked.SetMask(mask)?;
+                    Ok(masked)
+                };
+                match (
+                    make_masked(grid_mask),
+                    make_masked(left_mask),
+                    make_masked(right_mask),
+                ) {
+                    (Ok(nb), Ok(lb), Ok(rb)) => {
+                        self.backdrop_notch_body.SetBrush(&nb).is_ok()
+                            && self.backdrop_left_shoulder.SetBrush(&lb).is_ok()
+                            && self.backdrop_right_shoulder.SetBrush(&rb).is_ok()
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+
+            if capsule_ok && notch_ok {
+                self.body_brush.SetColor(Color {
+                    A: params.tint_alpha,
+                    R: r,
+                    G: g,
+                    B: b,
+                })?;
+                self.props
+                    .InsertScalar(&HSTRING::from("BackdropActive"), 1.0)?;
+                self.props.InsertScalar(
+                    &HSTRING::from("NotchAlpha"),
+                    params.tint_alpha as f32 / 255.0,
+                )?;
+                return Ok(());
+            }
+            self.clear_backdrop()?;
+            self.body_brush.SetColor(Color {
+                A: a,
+                R: r,
+                G: g,
+                B: b,
+            })?;
+            self.props
+                .InsertScalar(&HSTRING::from("NotchAlpha"), notch_alpha)?;
+        } else {
+            self.clear_backdrop()?;
+            self.body_brush.SetColor(Color {
+                A: a,
+                R: r,
+                G: g,
+                B: b,
+            })?;
+            self.props
+                .InsertScalar(&HSTRING::from("NotchAlpha"), notch_alpha)?;
+        }
         Ok(())
     }
 
@@ -419,6 +679,7 @@ impl RetainedShell {
     ) -> Result<()> {
         let opacity_prop = HSTRING::from("CapsuleOpacity");
         if active {
+            self.clear_backdrop()?;
             self.body_brush.SetColor(Color {
                 A: 255,
                 R: 210,
@@ -441,13 +702,9 @@ impl RetainedShell {
             }
             self.smart_peek_visual = true;
         } else if self.smart_peek_visual {
-            let (r, g, b, a) = surface_color(skin);
-            self.body_brush.SetColor(Color {
-                A: a,
-                R: r,
-                G: g,
-                B: b,
-            })?;
+            self.smart_peek_visual = false;
+            self.shoulder_cache_key = None;
+            self.apply_backdrop(c, skin, super::backdrop::is_windows_transparency_enabled())?;
             self.current_stroke = None;
             self.props.StopAnimation(&opacity_prop)?;
             self.props.InsertScalar(&opacity_prop, 1.0)?;
@@ -460,13 +717,13 @@ impl RetainedShell {
                 anim.SetDuration(span)?;
                 self.props.StartAnimation(&opacity_prop, &anim)?;
             }
-            self.smart_peek_visual = false;
         }
         Ok(())
     }
 
     pub(super) fn invalidate_surfaces(&mut self) {
         self.shoulder_surfaces = None;
+        self.notch_masks = None;
         self.shoulder_cache_key = None;
     }
 
@@ -538,17 +795,18 @@ impl RetainedShell {
             duration_ms: start + duration_ms,
         };
         let values = |s: ShellTarget| [s.x, s.y, s.w, s.h, s.r, s.s];
+        let target_vals = values(target);
         let samples = crate::core::motion::Motion::key_times(duration_ms)
             .map(|(fraction, offset)| (fraction, values(track.at(start + offset))));
         for (i, name) in ["X", "Y", "W", "H", "R", "S"].into_iter().enumerate() {
             let key = HSTRING::from(name);
-            self.props.StopAnimation(&key)?;
-            self.props.InsertScalar(&key, values(target)[i])?;
-            if duration_ms == 0
+            let is_static = duration_ms == 0
                 || samples
                     .iter()
-                    .all(|(_, s)| (s[i] - values(target)[i]).abs() < 0.001)
-            {
+                    .all(|(_, s)| (s[i] - target_vals[i]).abs() < 0.001);
+            if is_static {
+                self.props.StopAnimation(&key)?;
+                self.props.InsertScalar(&key, target_vals[i])?;
                 continue;
             }
             let tween = self.props.Compositor()?.CreateScalarKeyFrameAnimation()?;
@@ -559,6 +817,8 @@ impl RetainedShell {
             for &(fraction, sample) in &samples {
                 tween.InsertKeyFrameWithEasingFunction(fraction, sample[i], &self.linear)?;
             }
+            // StartAnimation atomically replaces any running animation on the
+            // compositor thread without a 1-frame snap to the destination value.
             self.props.StartAnimation(&key, &tween)?;
             CounterBank::inc(&counters.animation_starts);
         }
@@ -626,7 +886,8 @@ fn build_shoulder_surface(
         dc.SetDpi(96.0, 96.0);
         dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         dc.Clear(None);
-        let color = super::d2d::d2d_color(surface_color(skin));
+        let (notch_opaque, _) = notch_opaque_color(skin);
+        let color = super::d2d::d2d_color(notch_opaque);
         let brush = dc.CreateSolidColorBrush(&color, None)?;
         let path = factory.CreatePathGeometry()?;
         let sink = path.Open()?;
@@ -645,9 +906,87 @@ fn build_shoulder_surface(
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         sink.Close()?;
         dc.FillGeometry(&path, &brush, None);
+        let (rim_rgba, rim_thickness) = notch_rim_style(skin);
+        if rim_rgba.3 > 0 && rim_thickness > 0.0 {
+            let rim_path = factory.CreatePathGeometry()?;
+            let rim_sink = rim_path.Open()?;
+            rim_sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_HOLLOW);
+            rim_sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(a.0, a.1),
+                point2: pt(b.0, b.1),
+                point3: pt(c.0, c.1),
+            });
+            rim_sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            rim_sink.Close()?;
+            stroke_inner_rim(
+                dc,
+                &path,
+                &rim_path,
+                D2D_RECT_F {
+                    left: ox,
+                    top: oy,
+                    right: ox + dim,
+                    bottom: oy + dim,
+                },
+                rim_rgba,
+                2.0 * dim * (rim_thickness / crate::core::layout::NOTCH_SHOULDER_DIP),
+            )?;
+        }
         Ok(())
     })?;
     Ok(surface)
+}
+
+/// Strokes `rim_path` strictly inside `mask` so the specular rim never bleeds
+/// outside the filled silhouette or triggers Win32 `SetWindowRgn` clipping.
+unsafe fn stroke_inner_rim(
+    dc: &ID2D1DeviceContext,
+    mask: &ID2D1PathGeometry,
+    rim_path: &ID2D1PathGeometry,
+    bounds: D2D_RECT_F,
+    rgba: super::d2d::Rgba,
+    stroke_width: f32,
+) -> Result<()> {
+    let rim_brush = dc.CreateSolidColorBrush(&super::d2d::d2d_color(rgba), None)?;
+    let mask_geom: ID2D1Geometry = mask.cast()?;
+    let mut layer_params = D2D1_LAYER_PARAMETERS1 {
+        contentBounds: bounds,
+        geometricMask: std::mem::ManuallyDrop::new(Some(mask_geom)),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: windows_numerics::Matrix3x2::identity(),
+        opacity: 1.0,
+        opacityBrush: std::mem::ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+    };
+    dc.PushLayer(&layer_params, None::<&ID2D1Layer>);
+    dc.DrawGeometry(
+        rim_path,
+        &rim_brush,
+        stroke_width,
+        None::<&ID2D1StrokeStyle>,
+    );
+    dc.PopLayer();
+    std::mem::ManuallyDrop::drop(&mut layer_params.geometricMask);
+    Ok(())
+}
+
+/// Compensates un-antialiased solid `SpriteVisual` side walls (`left_rim` / `right_rim`)
+/// against D2D edge antialiasing and bilinear filtering on the concave shoulders and
+/// NineGrid bottom/corner rim.
+fn side_rim_alpha(alpha: u8) -> u8 {
+    ((alpha as f32) * 0.72).round() as u8
+}
+
+/// Apple HIG specular rim style for Notch mode (drawn once per DPI/skin inside
+/// the flattened `notch_layer` silhouette: concave shoulders, vertical side walls,
+/// and bottom rounded corners/edge — never along the top screen bezel).
+pub(super) fn notch_rim_style(skin: SurfaceSkin) -> (super::d2d::Rgba, f32) {
+    match skin {
+        SurfaceSkin::AppleOled => ((255, 255, 255, 38), 1.0),
+        SurfaceSkin::FrostedGlass => ((255, 255, 255, 44), 0.9),
+        SurfaceSkin::FrostLight => ((29, 29, 31, 28), 0.75),
+        SurfaceSkin::WarmPaper => ((0, 0, 0, 0), 0.0),
+    }
 }
 
 /// Apple HIG Dynamic Island key-line style: subtle tinted 1 DIP outline on dark
@@ -677,6 +1016,51 @@ pub(super) fn key_line_style(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notch_opaque_color_extracts_alpha_for_all_skins() {
+        for (skin, expected_rgb, expected_alpha_u8) in [
+            (SurfaceSkin::AppleOled, (0, 0, 0), 255u8),
+            (SurfaceSkin::WarmPaper, (245, 243, 238), 255),
+            (SurfaceSkin::FrostedGlass, (16, 17, 26), 204),
+            (SurfaceSkin::FrostLight, (250, 250, 250), 220),
+        ] {
+            let (rgba, alpha) = notch_opaque_color(skin);
+            assert_eq!(rgba, (expected_rgb.0, expected_rgb.1, expected_rgb.2, 255));
+            assert!((alpha - expected_alpha_u8 as f32 / 255.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn notch_rim_style_matches_apple_hig_per_skin() {
+        assert_eq!(
+            notch_rim_style(SurfaceSkin::AppleOled),
+            ((255, 255, 255, 38), 1.0)
+        );
+        assert_eq!(
+            notch_rim_style(SurfaceSkin::FrostedGlass),
+            ((255, 255, 255, 44), 0.9)
+        );
+        assert_eq!(
+            notch_rim_style(SurfaceSkin::FrostLight),
+            ((29, 29, 31, 28), 0.75)
+        );
+        assert_eq!(notch_rim_style(SurfaceSkin::WarmPaper), ((0, 0, 0, 0), 0.0));
+    }
+
+    #[test]
+    fn notch_rim_corner_width_matches_side_rim_in_expanded_mode() {
+        let ((_, _, _, alpha), thickness) = notch_rim_style(SurfaceSkin::AppleOled);
+        let inner_surface_units = 2.1 * thickness;
+        let expanded_extent = 1.35 * 28.0_f32;
+        let compact_extent = (1.35 * 18.0_f32).min(36.0 - 14.0);
+        let expanded_dip = inner_surface_units * (expanded_extent / 64.0);
+        let compact_dip = inner_surface_units * (compact_extent / 64.0);
+        assert!((expanded_dip - thickness).abs() < 0.3);
+        assert!(compact_dip > 0.5 && compact_dip < thickness);
+        assert_eq!(side_rim_alpha(alpha), ((alpha as f32) * 0.72).round() as u8);
+        assert!(side_rim_alpha(alpha) < alpha);
+    }
 
     #[test]
     fn key_line_tints_dark_skins_and_disables_in_smart_peek() {

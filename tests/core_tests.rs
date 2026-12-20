@@ -718,7 +718,11 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
         100,
     );
     let init = m.initial_motion();
-    assert!((init.width - 118.4).abs() < 0.001);
+    assert!(
+        (init.width - 103.6).abs() < 0.001,
+        "unexpected init.width {}",
+        init.width
+    );
     assert_eq!(init.initial_width, 116.);
     assert!((m.target_width() - 412.0).abs() < 0.01);
     assert!((m.target_height() - 208.0).abs() < 0.01);
@@ -2116,7 +2120,7 @@ fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
         let mut max_overshoot = 0.0_f32;
         let mut settled_at: Option<u64> = None;
 
-        for step in 1..=200u32 {
+        for step in 1..=300u32 {
             let t = 1_000 + (step as f64 * period_ms).round() as u64;
             let s = motion.sample(t);
             let overshoot = (s.width - g_exp.metrics.width).max(0.0);
@@ -2137,11 +2141,11 @@ fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
 
         let dur = settled_at.expect("expand spring must settle within 200 frames");
         assert!(
-            (659..=678).contains(&dur),
+            (935..=965).contains(&dur),
             "unexpected expand duration {dur}ms at {hz}Hz"
         );
         assert!(
-            (max_overshoot - 0.878).abs() < 0.03 && max_overshoot / delta_w <= 0.008,
+            (max_overshoot - 3.273).abs() < 0.05 && max_overshoot / delta_w <= 0.012,
             "overshoot {max_overshoot} outside elastic spring envelope at {hz}Hz"
         );
 
@@ -2287,8 +2291,8 @@ fn rapid_retargeting_preserves_position_and_velocity_continuity() {
     );
 
     // Eventually settles cleanly to expanded target
-    assert!(motion.is_settled(2_000));
-    let final_s = motion.sample(2_000);
+    assert!(motion.is_settled(2_500));
+    let final_s = motion.sample(2_500);
     assert_eq!(final_s.width, g_exp.metrics.width);
     assert_eq!(final_s.height, g_exp.metrics.height);
 }

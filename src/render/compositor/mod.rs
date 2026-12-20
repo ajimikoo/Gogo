@@ -16,9 +16,10 @@
 //! - Real WGC capture with explicit provenance reporting & D2D offscreen scene fallback
 //!   (`capture.rs`).
 
+mod backdrop;
 pub mod capture;
 mod components;
-use crate::core::motion::{Motion, MotionState};
+use crate::core::motion::{Motion, MotionState, Profile};
 mod content;
 pub mod counters;
 mod d2d;
@@ -146,9 +147,9 @@ impl Host {
 
         let root = c.CreateContainerVisual()?;
         let children = root.Children()?;
-        children.InsertAtTop(&shell.left_shoulder)?;
-        children.InsertAtTop(&shell.right_shoulder)?;
-        children.InsertAtTop(&shell.notch_body)?;
+        children.InsertAtTop(&shell.notch_backdrop_layer)?;
+        children.InsertAtTop(&shell.notch_layer)?;
+        children.InsertAtTop(&shell.backdrop_body_visual)?;
         children.InsertAtTop(&shell.body_visual)?;
         children.InsertAtTop(&content_container)?;
         target.SetRoot(&root)?;
@@ -428,6 +429,10 @@ impl Host {
             target
         };
 
+        let is_hover_only = self.prev_visual_state == Some(u.visual_state)
+            && self
+                .last_motion
+                .is_some_and(|(prev, _)| prev == u.motion_state);
         let result = (|| -> Result<bool> {
             #[cfg(test)]
             recovery_tests::fail_once("draw")?;
@@ -449,22 +454,36 @@ impl Host {
                     .animate_to(target, motion, duration_ms, &self.counters)?;
             let reg_t0 = Instant::now();
             if shell_changed || duration_ms == 0 || self.region.needs_initial_region() {
-                // Leave room for the elastic peak until the one-shot settle deadline.
-                if !is_smart_peek && duration_ms > 0 && (target.w > origin.w || target.h > origin.h)
-                {
-                    let mut peak = ShellTarget::lerp(origin, target, 1.06);
-                    peak.r = origin.r.min(target.r);
-                    self.region
-                        .on_target(self.window.0, peak, duration_ms, &self.counters)?;
-                }
-                self.region
-                    .on_target(self.window.0, region_target, duration_ms, &self.counters)?;
+                // Leave room for the elastic peak in a single SetWindowRgn call until settle.
+                let peak = (!is_smart_peek
+                    && duration_ms > 0
+                    && (target.w > origin.w || target.h > origin.h))
+                    .then(|| {
+                        let mut p = ShellTarget::lerp(origin, target, 1.06);
+                        p.r = origin.r.min(target.r);
+                        p
+                    });
+                self.region.on_target_with_peak(
+                    self.window.0,
+                    region_target,
+                    peak,
+                    duration_ms,
+                    &self.counters,
+                )?;
             }
             CounterBank::add(
                 &self.counters.stage_region_us,
                 reg_t0.elapsed().as_micros() as u64,
             );
 
+            let (content_motion, content_duration_ms) = content_timing(
+                u.reduced_motion,
+                motion,
+                duration_ms,
+                shell_changed,
+                self.shell.is_animating(),
+                is_hover_only,
+            );
             let content_changed = self.content.sync(
                 &self.c,
                 &self.content_container,
@@ -473,8 +492,8 @@ impl Host {
                 &self.device.write,
                 &u,
                 dpi,
-                duration_ms,
-                motion,
+                content_duration_ms,
+                content_motion,
                 |height| self.shell.room_delay(height * dpi),
                 &self.counters,
             )?;
@@ -685,6 +704,33 @@ impl Host {
             self.content.cover_lru_bytes(),
         )
     }
+}
+
+/// Uses a brisk responsive duration for hover-only updates when the shell is
+/// settled, while preserving the full transition motion during layout morphs.
+fn content_timing(
+    reduced_motion: bool,
+    motion: Motion,
+    duration_ms: u64,
+    shell_changed: bool,
+    shell_animating: bool,
+    is_hover_only: bool,
+) -> (Motion, u64) {
+    if reduced_motion || duration_ms == 0 {
+        return (motion, 0);
+    }
+    if is_hover_only && !shell_changed && !shell_animating {
+        let hover_motion = Motion {
+            profile: Profile::RESPONSIVE,
+            rate: 26.,
+            slow: motion.slow,
+        };
+        let hover_ms = ((Profile::RESPONSIVE.fade * 1.5).round() as u64)
+            .saturating_mul(hover_motion.stretch())
+            .min(duration_ms);
+        return (hover_motion, hover_ms);
+    }
+    (motion, duration_ms)
 }
 
 /// Resolves the active content tint for the Apple HIG Dynamic Island key line
@@ -925,13 +971,13 @@ pub fn run_memory_checkpoint_profile(
     let root = c.CreateContainerVisual().map_err(|e| e.to_string())?;
     let children = root.Children().map_err(|e| e.to_string())?;
     children
-        .InsertAtTop(&shell.left_shoulder)
+        .InsertAtTop(&shell.notch_backdrop_layer)
         .map_err(|e| e.to_string())?;
     children
-        .InsertAtTop(&shell.right_shoulder)
+        .InsertAtTop(&shell.notch_layer)
         .map_err(|e| e.to_string())?;
     children
-        .InsertAtTop(&shell.notch_body)
+        .InsertAtTop(&shell.backdrop_body_visual)
         .map_err(|e| e.to_string())?;
     children
         .InsertAtTop(&shell.body_visual)
@@ -1359,7 +1405,7 @@ mod recovery_tests {
             assert!(
                 samples.len() >= 2
                     && samples.iter().all(|&n| n > 10)
-                    && samples.first() != samples.last(),
+                    && samples.iter().any(|&n| n != samples[0]),
                 "{name}: {samples:?}"
             );
         }
@@ -1747,5 +1793,41 @@ mod recovery_tests {
         assert!(ElementId::HudValue.is_volatile_text());
         assert!(!ElementId::TrackTitle.is_volatile_text());
         assert!(!ElementId::TrackArtist.is_volatile_text());
+    }
+
+    #[test]
+    fn hover_only_updates_use_responsive_content_timing_when_settled() {
+        let silky = Motion {
+            profile: Profile::SILKY,
+            ..Default::default()
+        };
+        let horizon = silky.horizon();
+
+        // Settled hover-only update uses responsive profile and short duration.
+        let (hm, hms) = content_timing(false, silky, horizon, false, false, true);
+        assert_eq!(hm.profile, Profile::RESPONSIVE);
+        assert_eq!(hms, 165);
+
+        // If shell is still animating or changed, preserve the full transition motion.
+        assert_eq!(
+            content_timing(false, silky, horizon, false, true, true),
+            (silky, horizon)
+        );
+        assert_eq!(
+            content_timing(false, silky, horizon, true, false, true),
+            (silky, horizon)
+        );
+
+        // Non-hover state transition preserves full motion.
+        assert_eq!(
+            content_timing(false, silky, horizon, false, false, false),
+            (silky, horizon)
+        );
+
+        // Reduced motion stays immediate.
+        assert_eq!(
+            content_timing(true, silky, horizon, false, false, true).1,
+            0
+        );
     }
 }

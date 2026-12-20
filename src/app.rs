@@ -959,6 +959,12 @@ impl App {
                 stop_pomodoro_chime();
             }
         }
+        if matches!(event, SessionLockChanged(true) | ScreenOffChanged(true))
+            || self.sm.state().panel_open
+            || self.sm.state().hover_inside
+        {
+            self.arm_shell(ShellTaskId::HoverOpen, None);
+        }
         self.schedule();
     }
 }

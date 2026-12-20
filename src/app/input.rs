@@ -38,10 +38,16 @@ impl App {
     }
 
     fn hover(&mut self, inside: bool) {
+        if !inside {
+            self.arm_shell(ShellTaskId::HoverOpen, None);
+        }
         if self.pressed == Outside
             && (self.sm.state().hover_inside != inside
                 || (!inside && self.sm.state().hovered_zone != Outside))
         {
+            if inside {
+                self.arm_shell(ShellTaskId::HoverOpen, None);
+            }
             self.dispatch(PointerHoverChanged(inside));
         }
     }
@@ -59,35 +65,35 @@ impl App {
         let (local_x, local_y) = (x as f32 / g.dpi_scale, y as f32 / g.dpi_scale);
         let inside = point_in_surface_contour(&live, local_x, local_y);
         if id == WM_MOUSEMOVE && !inside {
+            self.arm_shell(ShellTaskId::HoverOpen, None);
             self.hover(false);
             return;
         }
         if id == WM_MOUSEMOVE && inside && !self.sm.state().hover_inside {
             let s = self.sm.state();
             let is_smart_peek = s.visual_state == VisualState::SmartPeek;
-            let use_hover_delay = self.services.is_some()
-                && !s.panel_open
-                && !is_smart_peek
-                && s.config.hover_open_delay_ms > 0;
+            let delay_ms = s.config.hover_open_delay_ms;
+            let use_hover_delay =
+                self.services.is_some() && !s.panel_open && !is_smart_peek && delay_ms > 0;
             let arm_expand_hover = is_smart_peek && self.services.is_some();
             let mut tracking = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: if use_hover_delay || arm_expand_hover {
-                    TME_LEAVE | TME_HOVER
-                } else {
-                    TME_LEAVE
-                },
+                dwFlags: TME_LEAVE,
                 hwndTrack: self.hwnd,
-                dwHoverTime: if use_hover_delay || arm_expand_hover {
-                    s.config.hover_open_delay_ms
-                } else {
-                    0
-                },
+                dwHoverTime: 0,
             };
             unsafe {
                 let _ = TrackMouseEvent(&mut tracking);
             }
-            if !use_hover_delay {
+            if (use_hover_delay || arm_expand_hover) && delay_ms > 0 {
+                if self
+                    .scheduler
+                    .deadline_ms(TaskKey::Shell(ShellTaskId::HoverOpen))
+                    .is_none()
+                {
+                    self.arm_shell(ShellTaskId::HoverOpen, Some(t + delay_ms as u64));
+                }
+            } else {
                 self.hover(true);
             }
             if !self.sm.state().panel_open && self.sm.state().visual_state != VisualState::Hud {
@@ -331,6 +337,16 @@ impl App {
                         self.hover(inside);
                     }
                 }
+                TaskKey::Shell(ShellTaskId::HoverOpen) => {
+                    let s = self.sm.state();
+                    let (x, y) = cursor_pos();
+                    if self.pressed == Outside
+                        && self.inside(x, y)
+                        && (!s.hover_inside || (s.fullscreen_peeked && !s.panel_open))
+                    {
+                        self.dispatch(PointerHoverChanged(true));
+                    }
+                }
                 TaskKey::Shell(ShellTaskId::Clock) => self.dispatch(clock()),
                 TaskKey::Shell(ShellTaskId::StateMachineDeadline) => self.dispatch(TickTimers),
                 TaskKey::Shell(ShellTaskId::Recovery) => {
@@ -394,17 +410,10 @@ impl App {
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 self.mouse(id, w, l)
             }
-            0x02a1 => {
-                let s = self.sm.state();
-                let (x, y) = cursor_pos();
-                if self.pressed == Outside
-                    && self.inside(x, y)
-                    && (!s.hover_inside || (s.fullscreen_peeked && !s.panel_open))
-                {
-                    self.dispatch(PointerHoverChanged(true));
-                }
+            0x02a3 => {
+                self.arm_shell(ShellTaskId::HoverOpen, None);
+                self.hover(false);
             }
-            0x02a3 => self.hover(false),
             WM_CAPTURECHANGED => {
                 let active = self.pressed.is_control();
                 self.pressed = Outside;
@@ -430,10 +439,12 @@ impl App {
             WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
                 match (id, w.0 as u32) {
                     (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => {
+                        self.arm_shell(ShellTaskId::HoverOpen, None);
                         self.frame_clock.suspend();
                         self.dispatch(SessionLockChanged(true));
                     }
                     (WM_POWERBROADCAST, PBT_APMSUSPEND) => {
+                        self.arm_shell(ShellTaskId::HoverOpen, None);
                         self.frame_clock.suspend();
                         self.dispatch(ScreenOffChanged(true));
                     }
