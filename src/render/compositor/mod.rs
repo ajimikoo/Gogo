@@ -1327,6 +1327,100 @@ mod recovery_tests {
     }
     #[test]
     #[ignore = "requires interactive Windows Graphics Capture"]
+    fn notch_rim_is_continuous_across_shoulders_walls_and_corners() {
+        use std::time::{Duration, Instant};
+        let mut host = Host::new().unwrap();
+        host.set_canvas(540., 282., 1.).unwrap();
+        host.set_position_px(80, 80);
+        for (label, state, w, h, r) in [
+            ("expanded", visual_state::EXPANDED, 412., 208., 28.),
+            ("compact", visual_state::COMPACT_MUSIC, 190., 36., 18.),
+        ] {
+            let mut u = UiState {
+                visible: true,
+                shape: 0,
+                skin: crate::core::model::SurfaceSkin::AppleOled,
+                visual_state: state,
+                canvas_w: 540.,
+                canvas_h: 282.,
+                body_x: (540. - w) / 2.,
+                body_y: 0.,
+                body_w: w,
+                body_h: h,
+                corner_radius: r,
+                shoulder: 14.,
+                reduced_motion: true,
+                ..Default::default()
+            };
+            u.layout.ui_scale = 1.;
+            host.apply(&u);
+            assert!(host.render_now_timed().presented);
+            let recorder = host.recorder().unwrap();
+            let start = Instant::now();
+            let mut last = None;
+            while start.elapsed() < Duration::from_millis(500) {
+                capture::pump_capture();
+                if let Some(frame) = recorder.next().unwrap() {
+                    last = Some(frame);
+                }
+            }
+            let (stride, height, pixels) = last.expect("live frame");
+            let max_rgb = |x: i32, y: i32| -> u8 {
+                if x < 0 || y < 0 || x >= stride || y >= height {
+                    return 0;
+                }
+                let i = ((y * stride + x) * 4) as usize;
+                pixels[i].max(pixels[i + 1]).max(pixels[i + 2])
+            };
+            let bx = u.body_x as i32;
+            let bw = w as i32;
+            let bh = h as i32;
+            let mut missing_rows = Vec::new();
+            for y in 0..bh {
+                let l_vals: Vec<u8> = (bx - 16..bx + 42).map(|x| max_rgb(x, y)).collect();
+                let r_vals: Vec<u8> = (bx + bw - 42..bx + bw + 16)
+                    .map(|x| max_rgb(x, y))
+                    .collect();
+                let l_peak = l_vals.iter().copied().max().unwrap_or(0);
+                let r_peak = r_vals.iter().copied().max().unwrap_or(0);
+                let l_sum: u32 = l_vals.iter().map(|&v| v as u32).sum();
+                let r_sum: u32 = r_vals.iter().map(|&v| v as u32).sum();
+                if y < 18 || (label == "expanded" && (167..182).contains(&y)) || y == bh / 2 {
+                    eprintln!("{label} y={y:3} L(pk={l_peak:2},sum={l_sum:3}) R(pk={r_peak:2},sum={r_sum:3})");
+                }
+                if l_peak < 15 || r_peak < 15 {
+                    missing_rows.push((y, l_peak, r_peak));
+                }
+            }
+            let bot_peak = (bh - 4..bh)
+                .map(|y| max_rgb(bx + bw / 2, y))
+                .max()
+                .unwrap_or(0);
+            eprintln!("{label} bottom_center_peak={bot_peak}");
+            assert!(
+                missing_rows.is_empty(),
+                "{label}: missing/broken rim rows: {missing_rows:?}"
+            );
+            if label == "expanded" {
+                let wall_peak = max_rgb(bx, bh / 2);
+                assert!(
+                    (wall_peak as i32 - bot_peak as i32).abs() <= 4,
+                    "wall_peak={wall_peak} vs bot_peak={bot_peak}"
+                );
+                let junction_peak = (167..174)
+                    .map(|y| (bx - 2..bx + 4).map(|x| max_rgb(x, y)).max().unwrap_or(0))
+                    .max()
+                    .unwrap_or(0);
+                assert!(
+                    junction_peak <= bot_peak + 3,
+                    "junction spike: junction_peak={junction_peak} > bot_peak+3={}",
+                    bot_peak + 3
+                );
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires interactive Windows Graphics Capture"]
     fn live_text_stays_visible_across_ticks() {
         use crate::ui::{view_model::lyric_status, UiRect};
         use std::time::{Duration, Instant};

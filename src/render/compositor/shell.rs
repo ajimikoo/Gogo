@@ -487,45 +487,55 @@ impl RetainedShell {
         compact_grid.SetInsetsWithValues(corner, 0., corner, corner)?;
         self.notch_body_compact.SetBrush(&compact_grid)?;
 
+        let shoulder_rim =
+            (ra > 0 && rim_thickness > 0.0).then_some((rim_rgba_comp, rim_thickness));
         let left = build_shoulder_surface(
             graphics,
             d2d_factory,
-            dim,
-            true,
-            true,
-            skin,
-            notch_layer_alpha,
+            ShoulderSpec {
+                dim,
+                is_left: true,
+                with_tab: true,
+                fill: notch_opaque,
+                rim: shoulder_rim,
+            },
             counters,
         )?;
         let right = build_shoulder_surface(
             graphics,
             d2d_factory,
-            dim,
-            false,
-            true,
-            skin,
-            notch_layer_alpha,
+            ShoulderSpec {
+                dim,
+                is_left: false,
+                with_tab: true,
+                fill: notch_opaque,
+                rim: shoulder_rim,
+            },
             counters,
         )?;
         // Non-overlapping pure-fill shoulder masks for `HostBackdropBrush` blur.
         let left_mask_surface = build_shoulder_surface(
             graphics,
             d2d_factory,
-            dim,
-            true,
-            false,
-            skin,
-            notch_layer_alpha,
+            ShoulderSpec {
+                dim,
+                is_left: true,
+                with_tab: false,
+                fill: notch_opaque,
+                rim: None,
+            },
             counters,
         )?;
         let right_mask_surface = build_shoulder_surface(
             graphics,
             d2d_factory,
-            dim,
-            false,
-            false,
-            skin,
-            notch_layer_alpha,
+            ShoulderSpec {
+                dim,
+                is_left: false,
+                with_tab: false,
+                fill: notch_opaque,
+                rim: None,
+            },
             counters,
         )?;
 
@@ -1038,17 +1048,28 @@ fn build_notch_body_surface(
     Ok(surface)
 }
 
+struct ShoulderSpec {
+    dim: f32,
+    is_left: bool,
+    with_tab: bool,
+    fill: super::d2d::Rgba,
+    rim: Option<(super::d2d::Rgba, f32)>,
+}
+
 fn build_shoulder_surface(
     graphics: &CompositionGraphicsDevice,
     factory: &ID2D1Factory1,
-    dim: f32,
-    is_left: bool,
-    with_tab_and_rim: bool,
-    skin: SurfaceSkin,
-    notch_layer_alpha: f32,
+    spec: ShoulderSpec,
     counters: &CounterBank,
 ) -> Result<CompositionDrawingSurface> {
-    let tab = if with_tab_and_rim { dim * 0.25 } else { 0.0 };
+    let ShoulderSpec {
+        dim,
+        is_left,
+        with_tab,
+        fill,
+        rim,
+    } = spec;
+    let tab = if with_tab { dim * 0.25 } else { 0.0 };
     let width = dim + tab;
     let surface = graphics.CreateDrawingSurface(
         Size {
@@ -1065,17 +1086,17 @@ fn build_shoulder_surface(
         dc.SetDpi(96.0, 96.0);
         dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         dc.Clear(None);
-        let (notch_opaque, _) = notch_opaque_color(skin);
-        let color = super::d2d::d2d_color(notch_opaque);
+        let color = super::d2d::d2d_color(fill);
         let brush = dc.CreateSolidColorBrush(&color, None)?;
         let path = factory.CreatePathGeometry()?;
         let sink = path.Open()?;
         let pt = |x: f32, y: f32| Vector2 {
-            x: ox + if is_left {
-                dim * x
-            } else {
-                tab + dim * (1. - x)
-            },
+            x: ox
+                + if is_left {
+                    dim * x
+                } else {
+                    tab + dim * (1. - x)
+                },
             y: oy + dim * y,
         };
         let inner_edge_x = if is_left { ox + width } else { ox };
@@ -1099,14 +1120,7 @@ fn build_shoulder_surface(
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         sink.Close()?;
         dc.FillGeometry(&path, &brush, None);
-        let (rim_rgba, rim_thickness) = notch_rim_style(skin);
-        if with_tab_and_rim && rim_rgba.3 > 0 && rim_thickness > 0.0 {
-            let rim_rgba_comp = (
-                rim_rgba.0,
-                rim_rgba.1,
-                rim_rgba.2,
-                compensated_notch_rim_alpha(rim_rgba.3, notch_layer_alpha),
-            );
+        if let Some((rim_rgba_comp, rim_thickness)) = rim {
             let rim_path = factory.CreatePathGeometry()?;
             let rim_sink = rim_path.Open()?;
             rim_sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_HOLLOW);
@@ -1150,7 +1164,7 @@ unsafe fn stroke_inner_rim(
 ) -> Result<()> {
     let rim_brush = dc.CreateSolidColorBrush(&super::d2d::d2d_color(rgba), None)?;
     let stroke_style = factory.CreateStrokeStyle(
-        &D2D1_STROKE_STYLE_PROPERTIES {
+        &D2D1_STROKE_STYLE_PROPERTIES1 {
             startCap: D2D1_CAP_STYLE_FLAT,
             endCap: D2D1_CAP_STYLE_FLAT,
             dashCap: D2D1_CAP_STYLE_FLAT,
@@ -1158,9 +1172,11 @@ unsafe fn stroke_inner_rim(
             miterLimit: 1.0,
             dashStyle: D2D1_DASH_STYLE_SOLID,
             dashOffset: 0.0,
+            transformType: D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
         },
         None,
     )?;
+    let stroke_style_base: ID2D1StrokeStyle = stroke_style.cast()?;
     let mask_geom: ID2D1Geometry = mask.cast()?;
     let mut layer_params = D2D1_LAYER_PARAMETERS1 {
         contentBounds: bounds,
@@ -1172,7 +1188,7 @@ unsafe fn stroke_inner_rim(
         layerOptions: D2D1_LAYER_OPTIONS1_NONE,
     };
     dc.PushLayer(&layer_params, None::<&ID2D1Layer>);
-    dc.DrawGeometry(rim_path, &rim_brush, stroke_width, Some(&stroke_style));
+    dc.DrawGeometry(rim_path, &rim_brush, stroke_width, &stroke_style_base);
     dc.PopLayer();
     std::mem::ManuallyDrop::drop(&mut layer_params.geometricMask);
     Ok(())
