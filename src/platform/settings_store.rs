@@ -70,6 +70,10 @@ struct ConfigDto<'a> {
     hover_open_delay_ms: u32,
     auto_check_updates: bool,
     last_update_check_sec: u64,
+    quiet_focus_mode: bool,
+    daily_focus_date: &'a str,
+    daily_focus_sessions: u32,
+    daily_focus_minutes: u32,
 }
 
 impl<'a> ConfigDto<'a> {
@@ -111,6 +115,10 @@ impl<'a> ConfigDto<'a> {
             hover_open_delay_ms: cfg.hover_open_delay_ms,
             auto_check_updates: cfg.auto_check_updates,
             last_update_check_sec: cfg.last_update_check_sec,
+            quiet_focus_mode: cfg.quiet_focus_mode,
+            daily_focus_date: cfg.daily_focus_date.as_str(),
+            daily_focus_sessions: cfg.daily_focus_sessions,
+            daily_focus_minutes: cfg.daily_focus_minutes,
         }
     }
 }
@@ -325,6 +333,18 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     }
     if let Some(ts) = obj.get("last_update_check_sec").and_then(|v| v.as_u64()) {
         cfg.last_update_check_sec = ts;
+    }
+    if let Some(b) = obj.get("quiet_focus_mode").and_then(|v| v.as_bool()) {
+        cfg.quiet_focus_mode = b;
+    }
+    if let Some(s) = obj.get("daily_focus_date").and_then(|v| v.as_str()) {
+        cfg.daily_focus_date = s.to_string();
+    }
+    if let Some(n) = obj.get("daily_focus_sessions").and_then(|v| v.as_u64()) {
+        cfg.daily_focus_sessions = n.min(u32::MAX as u64) as u32;
+    }
+    if let Some(n) = obj.get("daily_focus_minutes").and_then(|v| v.as_u64()) {
+        cfg.daily_focus_minutes = n.min(u32::MAX as u64) as u32;
     }
 
     LoadedSettings {
@@ -620,6 +640,10 @@ mod tests {
             hover_open_delay_ms: 200,
             auto_check_updates: false,
             last_update_check_sec: 1_700_000_123,
+            quiet_focus_mode: true,
+            daily_focus_date: "2026-12-20".to_string(),
+            daily_focus_sessions: 3,
+            daily_focus_minutes: 150,
         }
     }
 

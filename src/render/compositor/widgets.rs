@@ -203,7 +203,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         Signal::Idle => {}
         Signal::Timer => {
             let accent = if u.break_mode { POMO_GREEN } else { POMO_AMBER };
-            let ring_sz = 21. * f;
+            let ring_sz = 17. * f;
             b.glyph(
                 ElementId::MiniRing,
                 UiRect {
@@ -216,6 +216,31 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
                 accent,
                 RevealGroup::Chrome,
             );
+            if u.playing {
+                waveform(b, u, u.body_w - 26. * f, u.body_h * 0.5, f, 1.0, true);
+            } else if u.show_battery {
+                let pct_col = if light {
+                    (18, 105, 61, 255)
+                } else {
+                    (68, 217, 143, 255)
+                };
+                b.text(
+                    ElementId::HudStatus,
+                    UiRect {
+                        x: u.body_w - 52. * f,
+                        y: 0.,
+                        w: 36. * f,
+                        h: u.body_h,
+                    },
+                    format!("{}%", u.battery_pct),
+                    12. * f,
+                    700,
+                    pct_col,
+                    TextAlign::Right,
+                    false,
+                    RevealGroup::Chrome,
+                );
+            }
         }
         Signal::Power => {
             let bat_col = if u.charging {
@@ -246,7 +271,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
             b.text(
                 ElementId::HudStatus,
                 UiRect {
-                    x: u.body_w - 48. * f,
+                    x: u.body_w - 52. * f,
                     y: 0.,
                     w: 36. * f,
                     h: u.body_h,
@@ -320,12 +345,12 @@ fn waveform(
         }
     }
     let s = f * scale;
-    let bar_w = if playing { 2.6 } else { 3. } * s;
-    let bar_gap = 2.0 * s;
+    let bar_w = 2.0 * s;
+    let bar_gap = 1.8 * s;
     let heights = if playing {
-        [15., 19., 17., 12.]
+        [13., 17., 15., 10.]
     } else {
-        [6., 11., 9., 5.]
+        [5., 9., 7., 4.]
     };
     let bar_col = if playing {
         (r, g, bl, 238)
@@ -632,46 +657,14 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         return;
     }
     if hud.kind == HudKind::PomodoroDone {
-        let (secondary, primary) = match (id, u.break_mode) {
-            (true, false) => ("Lewati", "Istirahat 5 menit"),
-            (true, true) => ("Lewati", "Mulai fokus"),
-            (false, false) => ("Skip", "5 min break"),
-            (false, true) => ("Skip", "Start focus"),
-        };
-        let (title, detail) = match (id, u.break_mode) {
-            (true, false) => (
-                "Sesi fokus selesai",
-                format!(
-                    "{} menit · Sesi {} dari 4",
-                    u.timer_minutes,
-                    u.sessions_done.max(1)
-                ),
-            ),
-            (true, true) => (
-                "Istirahat selesai",
-                format!(
-                    "{} menit · Sesi {} dari 4",
-                    u.timer_minutes,
-                    u.sessions_done.max(1)
-                ),
-            ),
-            (false, false) => (
-                "Focus complete",
-                format!(
-                    "{} min · Session {} of 4",
-                    u.timer_minutes,
-                    u.sessions_done.max(1)
-                ),
-            ),
-            (false, true) => (
-                "Break complete",
-                format!(
-                    "{} min · Session {} of 4",
-                    u.timer_minutes,
-                    u.sessions_done.max(1)
-                ),
-            ),
-        };
+        let (secondary, primary, title, detail) = crate::shell::geometry::pomodoro_done_copy(
+            id,
+            u.break_mode,
+            u.timer_minutes.max(0) as u32,
+            u.break_minutes,
+            u.sessions_done,
+            u.daily_focus_sessions,
+        );
         b.glyph(
             HudIcon,
             rect(23., 10.5, 37., 37.),
@@ -702,7 +695,10 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             false,
             Primary,
         );
-        for (i, text) in [secondary, primary].into_iter().enumerate() {
+        for (i, text) in [secondary.as_str(), primary.as_str()]
+            .into_iter()
+            .enumerate()
+        {
             let r = u.layout.done_actions[i];
             let hovered = (i == 0 && u.hovered_zone == HitZone::PomodoroDismiss)
                 || (i == 1 && u.hovered_zone == HitZone::PomodoroContinue);
@@ -1668,6 +1664,21 @@ fn centered(r: UiRect, size: f32) -> UiRect {
 fn pill_radius(rect: UiRect, ui_scale: f32) -> f32 {
     (20. * ui_scale).min(rect.w * 0.5).min(rect.h * 0.5)
 }
+fn format_daily_focus(minutes: u32, indonesian: bool) -> String {
+    let suffix = if indonesian { "hari ini" } else { "today" };
+    let h_unit = if indonesian { "j" } else { "h" };
+    if minutes >= 60 {
+        let h = minutes / 60;
+        let m = minutes % 60;
+        if m == 0 {
+            format!("{h}{h_unit} {suffix}")
+        } else {
+            format!("{h}{h_unit} {m}m {suffix}")
+        }
+    } else {
+        format!("{minutes}m {suffix}")
+    }
+}
 fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
     let f = u.layout.ui_scale;
     let light = matches!(
@@ -1722,6 +1733,26 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
         false,
         RevealGroup::Primary,
     );
+    if u.daily_focus_minutes > 0 {
+        let daily_w = (ring.w + 36. * f).min(u.body_w * 0.42);
+        let daily_text = format_daily_focus(u.daily_focus_minutes, u.indonesian);
+        b.text(
+            ElementId::TimeDailyTag,
+            UiRect {
+                x: (ring.x + (ring.w - daily_w) * 0.5).max(8. * f),
+                y: ring.y + ring.h + 7. * f,
+                w: daily_w,
+                h: 16. * f,
+            },
+            daily_text,
+            11. * f,
+            500,
+            FG_SECONDARY,
+            TextAlign::Center,
+            false,
+            RevealGroup::Primary,
+        );
+    }
     b.text(
         ElementId::TimeMainDisplay,
         u.layout.timer_display,
@@ -1789,10 +1820,18 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
                 None,
                 RevealGroup::Controls,
             );
+            let label = if u.break_mode {
+                format!("{minutes}m")
+            } else {
+                format!(
+                    "{minutes}/{}",
+                    crate::core::model::paired_break_minutes(minutes)
+                )
+            };
             b.text(
                 ElementId::TimePresetText(i as u8),
                 rect,
-                format!("{minutes}m"),
+                label,
                 12. * f,
                 if active { 600 } else { 500 },
                 if active {
@@ -1991,10 +2030,21 @@ mod tests {
         assert!(!has(&u, ElementId::CompactLyric));
         let scene = build_full_scene(&u);
         let ring = scene.iter().find(|i| i.id == ElementId::MiniRing).unwrap();
-        assert_eq!((ring.rect.w, ring.rect.h), (21., 21.));
+        assert_eq!((ring.rect.w, ring.rect.h), (17., 17.));
         assert!(matches!(ring.ink, Ink::Glyph(GlyphKind::Ring(_), _)));
         u.lyrics_enabled = false;
+        assert!(has(&u, ElementId::MiniRing));
+        assert!(has(&u, ElementId::VisualizerBar(0)));
+        u.playing = false;
+        u.show_battery = false;
+        assert!(has(&u, ElementId::MiniRing));
         assert!(!has(&u, ElementId::VisualizerBar(0)));
+        assert!(!has(&u, ElementId::HudStatus));
+        u.show_battery = true;
+        assert!(has(&u, ElementId::MiniRing));
+        assert!(has(&u, ElementId::HudStatus));
+        assert!(!has(&u, ElementId::VisualizerBar(0)));
+        u.show_battery = false;
         u.timer_running = false;
         u.has_media = true;
         u.playing = false;
@@ -2506,7 +2556,7 @@ mod tests {
         }
         assert_eq!(
             widths,
-            [173, 178, 246, 214, 174, 217, 209, 191, 240, 280, 188, 191]
+            [173, 178, 246, 214, 174, 217, 209, 191, 214, 280, 188, 191]
         );
         assert_eq!(
             anchors,
@@ -2535,7 +2585,7 @@ mod tests {
             (MicMute, false, PomodoroMode::Focus, 173, 40),
             (CapsLock, true, PomodoroMode::Focus, 178, 38),
             (CapsLock, false, PomodoroMode::Focus, 203, 38),
-            (PomodoroDone, false, PomodoroMode::Focus, 240, 94),
+            (PomodoroDone, false, PomodoroMode::Focus, 214, 94),
             (PomodoroDone, false, PomodoroMode::Break, 212, 94),
         ];
         for (kind, flag, mode, expected_w, expected_h) in cases {
@@ -2716,5 +2766,149 @@ mod tests {
         assert!(build_full_scene(&u)
             .iter()
             .any(|i| i.id == ElementId::HudFill));
+    }
+
+    #[test]
+    fn focus_presets_show_paired_labels_fit_pills_and_daily_tag_toggles() {
+        use crate::core::layout::{RectDip, WorkAreaDip};
+        use crate::core::model::{
+            AppConfig, AppState, HudKind, HudState, Language, PanelTab, PomodoroMode, TimerState,
+            VisualState,
+        };
+        use crate::shell::geometry::{compute_geometry_for_state, measure_weighted};
+
+        let state = AppState {
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Time,
+            ..Default::default()
+        };
+        let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
+        let mut u = base_ui(visual_state::EXPANDED);
+        u.active_tab = 1;
+        u.break_mode = false;
+        u.timer_minutes = 50;
+        u.break_minutes = 10;
+        u.layout.presets = g.presets.map(|r: RectDip| UiRect {
+            x: r.x - g.local_body.x,
+            y: r.y - g.local_body.y,
+            w: r.width,
+            h: r.height,
+        });
+        u.daily_focus_minutes = 0;
+        let scene = build_full_scene(&u);
+        let labels: Vec<String> = (0..3u8)
+            .map(|i| {
+                scene
+                    .iter()
+                    .find(|it| it.id == ElementId::TimePresetText(i))
+                    .and_then(|it| match &it.ink {
+                        Ink::Text { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(labels, vec!["25/5", "50/10", "90/20"]);
+        for (i, label) in labels.iter().enumerate() {
+            let measured = measure_weighted(label, 12.0, 600).unwrap();
+            assert!(
+                measured + 4.0 <= u.layout.presets[i].w,
+                "preset '{label}' width {measured} overflows pill {}",
+                u.layout.presets[i].w
+            );
+        }
+        assert!(!scene.iter().any(|it| it.id == ElementId::TimeDailyTag));
+
+        // Break mode shows single-duration labels.
+        u.break_mode = true;
+        u.daily_focus_minutes = 90;
+        u.indonesian = false;
+        let break_scene = build_full_scene(&u);
+        let break_labels: Vec<String> = (0..3u8)
+            .map(|i| {
+                break_scene
+                    .iter()
+                    .find(|it| it.id == ElementId::TimePresetText(i))
+                    .and_then(|it| match &it.ink {
+                        Ink::Text { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(break_labels, vec!["5m", "10m", "20m"]);
+        let daily_text = break_scene
+            .iter()
+            .find(|it| it.id == ElementId::TimeDailyTag)
+            .and_then(|it| match &it.ink {
+                Ink::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(daily_text, "1h 30m today");
+        assert_eq!(format_daily_focus(50, true), "50m hari ini");
+        assert_eq!(format_daily_focus(60, true), "1j hari ini");
+        assert_eq!(format_daily_focus(50, false), "50m today");
+        assert_eq!(format_daily_focus(60, false), "1h today");
+
+        // Ensure all wellness cues in both languages fit inside the PomodoroDone HUD at 1x.
+        for lang in [Language::Id, Language::En] {
+            for sessions in 0..3u32 {
+                let hud_state = AppState {
+                    visual_state: VisualState::Hud,
+                    config: AppConfig {
+                        language: lang,
+                        daily_focus_sessions: sessions,
+                        ..Default::default()
+                    },
+                    timer: TimerState {
+                        mode: PomodoroMode::Focus,
+                        focus_minutes: 50,
+                        break_minutes: 10,
+                        configured_sec: 50 * 60,
+                        sessions_done: 1,
+                        ..Default::default()
+                    },
+                    hud: Some(HudState {
+                        kind: HudKind::PomodoroDone,
+                        value_pct: 0,
+                        flag: false,
+                        expires_ms: u64::MAX,
+                    }),
+                    ..Default::default()
+                };
+                let hg = compute_geometry_for_state(&hud_state, WorkAreaDip::default(), 1.0);
+                let cue = crate::core::i18n::wellness_cue(lang, sessions);
+                let cue_w = measure_weighted(cue, 12.0, 550).unwrap();
+                let available_w = hg.metrics.width - 93.0;
+                assert!(
+                    cue_w <= available_w,
+                    "cue '{cue}' ({cue_w} DIP) overflows HUD detail width {available_w} DIP"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_power_battery_margins_are_symmetric() {
+        let mut u = base_ui(visual_state::IDLE);
+        u.visible = true;
+        u.show_battery = true;
+        u.battery_pct = 82;
+        u.charging = false;
+        u.timer_running = false;
+        u.has_media = false;
+        u.playing = false;
+        let scene = build_full_scene(&u);
+        let hud_icon = scene.iter().find(|it| it.id == ElementId::HudIcon).unwrap();
+        let hud_status = scene
+            .iter()
+            .find(|it| it.id == ElementId::HudStatus)
+            .unwrap();
+        assert_eq!(
+            hud_icon.rect.x,
+            u.body_w - (hud_status.rect.x + hud_status.rect.w)
+        );
+        assert_eq!(hud_icon.rect.x, 16.0);
     }
 }

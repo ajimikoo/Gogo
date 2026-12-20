@@ -405,6 +405,10 @@ pub struct AppConfig {
     pub hover_open_delay_ms: u32,
     pub auto_check_updates: bool,
     pub last_update_check_sec: u64,
+    pub quiet_focus_mode: bool,
+    pub daily_focus_date: String,
+    pub daily_focus_sessions: u32,
+    pub daily_focus_minutes: u32,
 }
 
 impl Default for AppConfig {
@@ -432,7 +436,32 @@ impl Default for AppConfig {
             hover_open_delay_ms: 290,
             auto_check_updates: true,
             last_update_check_sec: 0,
+            quiet_focus_mode: false,
+            daily_focus_date: String::new(),
+            daily_focus_sessions: 0,
+            daily_focus_minutes: 0,
         }
+    }
+}
+
+impl AppConfig {
+    /// Resets daily focus progress if `today` (`"YYYY-MM-DD"`) differs from the stored date.
+    /// Returns `true` when counters were rolled over.
+    pub fn sync_daily_focus_date(&mut self, today: &str) -> bool {
+        if !today.is_empty() && self.daily_focus_date != today {
+            self.daily_focus_date = today.to_string();
+            self.daily_focus_sessions = 0;
+            self.daily_focus_minutes = 0;
+            return true;
+        }
+        false
+    }
+
+    /// Records a completed focus session for `today` (`"YYYY-MM-DD"`).
+    pub fn record_focus_completion(&mut self, today: &str, minutes: u32) {
+        self.sync_daily_focus_date(today);
+        self.daily_focus_sessions = self.daily_focus_sessions.saturating_add(1);
+        self.daily_focus_minutes = self.daily_focus_minutes.saturating_add(minutes);
     }
 }
 
@@ -442,14 +471,26 @@ pub enum PomodoroMode {
     Focus,
     Break,
 }
-pub const FOCUS_PRESETS: [u32; 3] = [15, 25, 45];
-pub const BREAK_PRESETS: [u32; 3] = [5, 10, 15];
+pub const FOCUS_PRESETS: [u32; 3] = [25, 50, 90];
+pub const BREAK_PRESETS: [u32; 3] = [5, 10, 20];
 pub const BREAK_MINUTES: u32 = 5;
+
+/// Paired break duration for a given focus preset.
+pub fn paired_break_minutes(focus_minutes: u32) -> u32 {
+    match focus_minutes {
+        25 => 5,
+        50 => 10,
+        90 => 20,
+        _ => BREAK_MINUTES,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimerState {
     pub mode: PomodoroMode,
     pub sessions_done: u8,
     pub focus_minutes: u32,
+    pub break_minutes: u32,
     /// Last configured duration in seconds (default 25 minutes).
     pub configured_sec: u32,
     /// Remaining milliseconds at `anchor_mono_ms` when running, or frozen remaining when paused.
@@ -465,6 +506,7 @@ impl Default for TimerState {
             mode: PomodoroMode::Focus,
             sessions_done: 0,
             focus_minutes: 25,
+            break_minutes: BREAK_MINUTES,
             configured_sec: 25 * 60,
             remaining_ms: 25 * 60 * 1000,
             running: false,
@@ -480,7 +522,7 @@ impl TimerState {
         self.configured_sec = 60
             * match mode {
                 PomodoroMode::Focus => self.focus_minutes,
-                PomodoroMode::Break => BREAK_MINUTES,
+                PomodoroMode::Break => self.break_minutes,
             };
         self.reset_to_configured(now);
     }
@@ -529,6 +571,9 @@ impl TimerState {
         let clamped = minutes.clamp(1, 1439);
         if self.mode == PomodoroMode::Focus {
             self.focus_minutes = clamped;
+            self.break_minutes = paired_break_minutes(clamped);
+        } else {
+            self.break_minutes = clamped;
         }
         self.configured_sec = clamped * 60;
         self.anchor_mono_ms = now_ms;
@@ -589,6 +634,7 @@ pub struct AppState {
     pub clock_hour: u8,
     pub clock_minute: u8,
     pub clock_text: String,
+    pub today_date: String,
     pub high_contrast: bool,
     pub tray_paused: bool,
     pub fullscreen_suppressed: bool,
@@ -640,6 +686,7 @@ impl Default for AppState {
             clock_hour: 9,
             clock_minute: 41,
             clock_text: "09:41".into(),
+            today_date: String::new(),
             high_contrast: false,
             tray_paused: false,
             fullscreen_suppressed: false,
@@ -721,6 +768,8 @@ pub enum AppEvent {
         minute: u8,
         text: String,
     },
+    DateUpdated(String),
+    SetQuietFocusMode(bool),
     PointerHoverChanged(bool),
     PointerZoneChanged(crate::core::layout::HitZone),
     SummonFromKeyboard,

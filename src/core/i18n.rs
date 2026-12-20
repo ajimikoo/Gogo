@@ -62,6 +62,7 @@ pub struct UiStrings {
     pub device_placeholder_desc: &'static str,
     pub time_subtab_timer: &'static str,
     pub time_subtab_stopwatch: &'static str,
+    pub wellness_cues: [&'static str; 3],
 }
 
 static ID: UiStrings = UiStrings {
@@ -132,6 +133,11 @@ static ID: UiStrings = UiStrings {
     device_placeholder_desc: "Audio & baterai langsung dari Windows.",
     time_subtab_timer: "Timer",
     time_subtab_stopwatch: "Stopwatch",
+    wellness_cues: [
+        "Istirahat mata 20 dtk",
+        "Minum air & regangkan bahu",
+        "Berdiri & peregangan sebentar",
+    ],
 };
 
 static EN: UiStrings = UiStrings {
@@ -195,7 +201,16 @@ static EN: UiStrings = UiStrings {
     device_placeholder_desc: "Live Windows audio & battery.",
     time_subtab_timer: "Timer",
     time_subtab_stopwatch: "Stopwatch",
+    wellness_cues: [
+        "Rest eyes 20s · look far",
+        "Drink water & roll shoulders",
+        "Stand up & stretch briefly",
+    ],
 };
+
+pub fn wellness_cue(lang: Language, index: u32) -> &'static str {
+    ui_strings(lang).wellness_cues[(index as usize) % 3]
+}
 
 pub fn ui_strings(lang: Language) -> &'static UiStrings {
     match lang {

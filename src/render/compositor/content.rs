@@ -515,8 +515,8 @@ impl ProgressRing {
             y: size.y / 2.,
         };
         let radius = Vector2 {
-            x: size.x * 0.455,
-            y: size.y * 0.455,
+            x: size.x * 0.43,
+            y: size.x * 0.43,
         };
         host.SetCenterPoint(Vector3 {
             x: center.x,
@@ -531,7 +531,7 @@ impl ProgressRing {
             let shape = c.CreateSpriteShapeWithGeometry(&arc)?;
             let brush = c.CreateColorBrushWithColor(color)?;
             shape.SetStrokeBrush(&brush)?;
-            shape.SetStrokeThickness(size.x * 0.06)?;
+            shape.SetStrokeThickness(size.x * 0.115)?;
             shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
             shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
             host.Shapes()?.Append(&shape)?;
@@ -1844,43 +1844,43 @@ impl ContentScene {
                         let anim = c.CreateVector3KeyFrameAnimation()?;
                         let mut span = anim.Duration()?;
                         if let ElementId::VisualizerBar(i) = item.id {
-                            const WAVE_MS: [i64; 4] = [1150, 1380, 1020, 1260];
+                            const WAVE_MS: [i64; 4] = [1450, 1720, 1320, 1580];
                             const WAVE_CURVES: [[(f32, f32); 5]; 4] = [
                                 [
-                                    (0.0, 0.44),
-                                    (0.30, 0.96),
-                                    (0.60, 0.36),
-                                    (0.84, 0.72),
-                                    (1.0, 0.44),
+                                    (0.0, 0.30),
+                                    (0.28, 0.96),
+                                    (0.56, 0.38),
+                                    (0.80, 0.76),
+                                    (1.0, 0.30),
                                 ],
                                 [
-                                    (0.0, 0.80),
-                                    (0.28, 0.38),
-                                    (0.58, 1.00),
-                                    (0.82, 0.48),
-                                    (1.0, 0.80),
+                                    (0.0, 0.94),
+                                    (0.26, 0.34),
+                                    (0.54, 0.88),
+                                    (0.78, 0.42),
+                                    (1.0, 0.94),
                                 ],
                                 [
-                                    (0.0, 0.56),
-                                    (0.26, 1.00),
-                                    (0.56, 0.40),
-                                    (0.80, 0.84),
-                                    (1.0, 0.56),
+                                    (0.0, 0.34),
+                                    (0.24, 0.86),
+                                    (0.50, 0.30),
+                                    (0.76, 1.00),
+                                    (1.0, 0.34),
                                 ],
                                 [
-                                    (0.0, 0.38),
-                                    (0.34, 0.88),
-                                    (0.66, 0.42),
-                                    (0.86, 0.74),
-                                    (1.0, 0.38),
+                                    (0.0, 0.84),
+                                    (0.30, 0.32),
+                                    (0.60, 0.92),
+                                    (0.82, 0.40),
+                                    (1.0, 0.84),
                                 ],
                             ];
                             let idx = (i as usize) % WAVE_MS.len();
                             span.duration = WAVE_MS[idx] * TICKS_PER_MS;
                             anim.SetDuration(span)?;
                             let smooth_ease = c.CreateCubicBezierEasingFunction(
-                                Vector2 { x: 0.45, y: 0.0 },
-                                Vector2 { x: 0.55, y: 1.0 },
+                                Vector2 { x: 0.37, y: 0.0 },
+                                Vector2 { x: 0.63, y: 1.0 },
                             )?;
                             for (t, y) in WAVE_CURVES[idx] {
                                 anim.InsertKeyFrameWithEasingFunction(
