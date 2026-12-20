@@ -18,7 +18,7 @@
 
 pub mod capture;
 mod components;
-const EXPAND_DURATION_MS: u64 = 220;
+use crate::core::motion::{Motion, MotionState};
 mod content;
 pub mod counters;
 mod d2d;
@@ -101,6 +101,7 @@ pub struct Host {
     shown: bool,
     state: Option<UiState>,
     prev_visual_state: Option<i32>,
+    last_motion: Option<(MotionState, Motion)>,
     dirty: bool,
     last_submitted_outcome: Option<RenderedOutcome>,
     last_capture_provenance: RefCell<CaptureProvenance>,
@@ -170,6 +171,7 @@ impl Host {
             shown: false,
             state: None,
             prev_visual_state: None,
+            last_motion: None,
             dirty: true,
             last_submitted_outcome: None,
             last_capture_provenance: RefCell::new(CaptureProvenance::NotCaptured),
@@ -194,7 +196,7 @@ impl Host {
         self.shell.is_animating()
     }
 
-    /// Predicted live shell bounds (DIP) from the analytical cubic-bezier track.
+    /// Predicted live shell bounds (DIP) from the analytical spring track.
     pub fn live_shell_bounds_dip(&self) -> Option<(f32, f32, f32, f32)> {
         let inv = if self.dpi > 0.01 { 1.0 / self.dpi } else { 1.0 };
         self.shell
@@ -277,6 +279,11 @@ impl Host {
         Ok(())
     }
     pub fn set_canvas(&mut self, w: f32, h: f32, dpi: f32) -> std::result::Result<(), String> {
+        if self.dpi != dpi || self.canvas_px != ((w * dpi).round() as i32, (h * dpi).round() as i32)
+        {
+            self.prev_visual_state = None;
+            self.last_motion = None;
+        }
         self.dpi = dpi;
         self.region.reset();
         self.dirty = true;
@@ -351,12 +358,12 @@ impl Host {
         }
     }
 
-    fn transition_duration_ms(&self, u: &UiState) -> u64 {
+    fn transition_duration_ms(&self, u: &UiState, motion: Motion) -> u64 {
         if u.reduced_motion {
             return 0;
         }
         if self.prev_visual_state.is_some() {
-            shell::SETTLE_MS
+            motion.horizon()
         } else {
             0
         }
@@ -366,7 +373,11 @@ impl Host {
         let Some(u) = self.state.take() else {
             return Ok(false);
         };
-        let duration_ms = self.transition_duration_ms(&u);
+        let mut motion = self
+            .last_motion
+            .map_or_else(Motion::default, |(prev, m)| m.select(prev, u.motion_state));
+        motion.slow = u.slow_motion;
+        let duration_ms = self.transition_duration_ms(&u, motion);
         let is_smart_peek = u.visual_state == visual_state::SMART_PEEK;
         let is_notch = u.shape == 0 && !is_smart_peek;
         let dpi = self.dpi;
@@ -432,36 +443,14 @@ impl Host {
                 .set_smart_peek_visual(&self.c, is_smart_peek, u.skin, duration_ms)?;
             self.shell
                 .set_key_line(u.skin, key_line_accent(&u), is_smart_peek)?;
-            let critical = self.prev_visual_state == Some(visual_state::EXPANDED)
-                && u.visual_state == visual_state::EXPANDED;
             let origin = self.shell.current_live().unwrap_or(target);
-            let shell_changed = self.shell.animate_to(
-                target,
-                if u.visual_state == visual_state::HUD {
-                    u.hud
-                        .as_ref()
-                        .map(|h| crate::core::motion::notice_rate(h.kind))
-                } else if self.prev_visual_state == Some(visual_state::HUD) {
-                    Some(30.)
-                } else if critical {
-                    Some(if (origin.w - target.w) / dpi > 120. {
-                        23.
-                    } else {
-                        29.
-                    })
-                } else {
-                    None
-                },
-                duration_ms,
-                &self.counters,
-            )?;
+            let shell_changed =
+                self.shell
+                    .animate_to(target, motion, duration_ms, &self.counters)?;
             let reg_t0 = Instant::now();
             if shell_changed || duration_ms == 0 || self.region.needs_initial_region() {
                 // Leave room for the elastic peak until the one-shot settle deadline.
-                if !is_smart_peek
-                    && !critical
-                    && duration_ms > 0
-                    && (target.w > origin.w || target.h > origin.h)
+                if !is_smart_peek && duration_ms > 0 && (target.w > origin.w || target.h > origin.h)
                 {
                     let mut peak = ShellTarget::lerp(origin, target, 1.06);
                     peak.r = origin.r.min(target.r);
@@ -484,15 +473,9 @@ impl Host {
                 &self.device.write,
                 &u,
                 dpi,
-                duration_ms.min(
-                    if u.visual_state == visual_state::EXPANDED
-                        && self.prev_visual_state != Some(visual_state::EXPANDED)
-                    {
-                        EXPAND_DURATION_MS
-                    } else {
-                        180
-                    },
-                ),
+                duration_ms,
+                motion,
+                |height| self.shell.room_delay(height * dpi),
                 &self.counters,
             )?;
             Ok(shell_changed || content_changed)
@@ -516,10 +499,12 @@ impl Host {
             layer_count: self.content.layer_count(),
         };
         let vs = u.visual_state;
+        let state = u.motion_state;
         self.state = Some(u);
 
         let changed = result?;
         self.prev_visual_state = Some(vs);
+        self.last_motion = Some((state, motion));
         if changed {
             self.last_submitted_outcome = Some(outcome);
         }
@@ -994,6 +979,7 @@ pub fn run_memory_checkpoint_profile(
         shown: false,
         state: None,
         prev_visual_state: None,
+        last_motion: None,
         dirty: true,
         last_submitted_outcome: None,
         last_capture_provenance: RefCell::new(CaptureProvenance::NotCaptured),
@@ -1176,6 +1162,211 @@ mod recovery_tests {
     }
 
     #[test]
+    #[ignore = "requires interactive Windows Graphics Capture"]
+    fn notch_top_stays_solid_after_smart_peek() {
+        use std::time::{Duration, Instant};
+        let mut host = Host::new().unwrap();
+        host.set_canvas(540., 282., 1.).unwrap();
+        host.set_position_px(80, 80);
+        let mut u = UiState {
+            visible: true,
+            shape: 0,
+            skin: crate::core::model::SurfaceSkin::AppleOled,
+            canvas_w: 540.,
+            canvas_h: 282.,
+            body_y: 0.,
+            reduced_motion: false,
+            ..Default::default()
+        };
+        u.layout.ui_scale = 1.;
+        let mut failures = Vec::new();
+        for (state, w, h, r) in [
+            (visual_state::COMPACT_MUSIC, 190., 36., 18.),
+            (visual_state::SMART_PEEK, 92., 6., 3.),
+            (visual_state::COMPACT_MUSIC, 190., 36., 18.),
+            (visual_state::EXPANDED, 420., 208., 28.),
+        ] {
+            u.visual_state = state;
+            u.body_w = w;
+            u.body_h = h;
+            u.body_x = (540. - w) / 2.;
+            u.corner_radius = r;
+            u.shoulder = 14.;
+            host.apply(&u);
+            assert!(host.render_now_timed().presented);
+            let recorder = host.recorder().unwrap();
+            let start = Instant::now();
+            let mut last = None;
+            while start.elapsed() < Duration::from_millis(750) {
+                capture::pump_capture();
+                if let Some(frame) = recorder.next().unwrap() {
+                    last = Some(frame);
+                }
+            }
+            if state == visual_state::SMART_PEEK {
+                continue;
+            }
+            let (stride, _, pixels) = last.expect("live frame");
+            for side in [0, 1] {
+                let mut seams = 0;
+                for dx in 2..14 {
+                    let x = u.body_x as i32 + if side == 0 { dx } else { w as i32 - 1 - dx };
+                    for y in 1..10 {
+                        let i = ((y * stride + x) * 4) as usize;
+                        if pixels[i..i + 4] != [0, 0, 0, 255] {
+                            seams += 1;
+                        }
+                    }
+                }
+                eprintln!("width={w} side={side} seam pixels={seams}");
+                if seams > 0 {
+                    failures.push((w, side, seams));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+    #[test]
+    #[ignore = "requires interactive Windows Graphics Capture"]
+    fn live_text_stays_visible_across_ticks() {
+        use crate::ui::{view_model::lyric_status, UiRect};
+        use std::time::{Duration, Instant};
+        let mut host = Host::new().unwrap();
+        host.set_canvas(540., 282., 1.).unwrap();
+        host.set_position_px(80, 80);
+        host.content.clock_fixture = Some(windows::Win32::Foundation::SYSTEMTIME {
+            wHour: 9,
+            wMinute: 53,
+            wSecond: 59,
+            wMilliseconds: 200,
+            ..Default::default()
+        });
+        let mut u = UiState {
+            visible: true,
+            has_media: true,
+            playing: true,
+            lyrics_enabled: true,
+            lyrics_status: lyric_status::SYNCED,
+            lyrics_panel_open: true,
+            corner_radius: 18.,
+            canvas_w: 540.,
+            canvas_h: 282.,
+            ..Default::default()
+        };
+        u.layout.ui_scale = 1.;
+        u.layout.header_mode = UiRect {
+            x: 140.,
+            y: 0.,
+            w: 140.,
+            h: 32.,
+        };
+        u.layout.header_clock = u.layout.header_mode;
+        u.layout.lyric_box = UiRect {
+            x: 100.,
+            y: 110.,
+            w: 220.,
+            h: 100.,
+        };
+        u.layout.timer_display = UiRect {
+            x: 130.,
+            y: 65.,
+            w: 160.,
+            h: 64.,
+        };
+        for (name, expanded, timer, x, y, w, h) in [
+            ("compact timer", false, true, 246, 6, 48, 24),
+            ("expanded timer", true, true, 202, 65, 136, 64),
+            ("header", true, false, 288, 4, 44, 24),
+            ("expanded lyrics", true, false, 163, 135, 200, 50),
+            ("compact lyrics", false, false, 220, 5, 100, 26),
+            ("compact clock", false, false, 244, 5, 52, 26),
+        ] {
+            u.visual_state = if expanded {
+                visual_state::EXPANDED
+            } else {
+                visual_state::COMPACT_MUSIC
+            };
+            u.active_tab = if timer { 1 } else { 0 };
+            u.timer_running = timer;
+            u.lyrics_enabled = name != "compact clock";
+            u.body_h = if expanded { 230. } else { 36. };
+            u.body_w = if expanded { 420. } else { 190. };
+            u.body_x = (540. - u.body_w) / 2.;
+            u.timer_text = "09:54".into();
+            u.clock_text = if expanded {
+                "Sun, 20 Dec  09:53"
+            } else {
+                "09:53"
+            }
+            .into();
+            u.lyrics_line = "First line".into();
+            u.lyrics_next_line = "A longer second line".into();
+            u.lyrics_prev_line.clear();
+            u.lyric_index = 0;
+            u.lyric_track_key = "fixture".into();
+            host.apply(&u);
+            assert!(host.render_now_timed().presented);
+            let recorder = host.recorder().unwrap();
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(650) {
+                capture::pump_capture();
+                recorder.next().unwrap();
+            }
+            u.timer_text = "09:53".into();
+            u.clock_text = if expanded {
+                "Sun, 20 Dec  09:54"
+            } else {
+                "09:54"
+            }
+            .into();
+            u.lyrics_line = "A longer second line".into();
+            u.lyrics_prev_line = "First line".into();
+            u.lyrics_next_line.clear();
+            u.lyric_index = 1;
+            if name == "compact lyrics" {
+                u.body_w = 260.;
+                u.body_x = 140.;
+            }
+            host.apply(&u);
+            assert!(host.render_now_timed().presented);
+            let start = Instant::now();
+            let mut samples = Vec::new();
+            let mut centers = Vec::new();
+            while start.elapsed() < Duration::from_millis(450) {
+                capture::pump_capture();
+                if let Some((stride, _, pixels)) = recorder.next().unwrap() {
+                    let mut bright = 0;
+                    let mut sum_y = 0;
+                    let top = y + u.body_y as i32;
+                    for row in top..top + h {
+                        for col in x..x + w {
+                            if pixels[((row * stride + col) * 4 + 1) as usize] > 80 {
+                                bright += 1;
+                                sum_y += row - top;
+                            }
+                        }
+                    }
+                    samples.push(bright);
+                    centers.push(sum_y as f32 / bright.max(1) as f32);
+                }
+            }
+            eprintln!("{name}: {samples:?}");
+            if name.ends_with("lyrics") {
+                let min = centers.iter().copied().fold(f32::INFINITY, f32::min);
+                let max = centers.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                assert!(max - min > 1., "{name} {centers:?}");
+            }
+            assert!(
+                samples.len() >= 2
+                    && samples.iter().all(|&n| n > 10)
+                    && samples.first() != samples.last(),
+                "{name}: {samples:?}"
+            );
+        }
+        assert_eq!(host.stats().rebuilds, 0);
+    }
+
+    #[test]
     #[ignore = "requires interactive Windows composition and D3D hardware"]
     fn marquee_and_pomodoro_submit_without_rebuild() {
         let mut host = Host::new().unwrap();
@@ -1204,6 +1395,14 @@ mod recovery_tests {
             assert_eq!(host.content.marquee_active(), !reduced);
         }
         ui.active_tab = 1;
+        ui.layout.ui_scale = 1.;
+        ui.layout.timer_display = crate::ui::UiRect {
+            x: 180.,
+            y: 60.,
+            w: 152.,
+            h: 60.,
+        };
+        ui.timer_text = "15:00".into();
         ui.timer_running = true;
         ui.timer_remaining_ms = 900000;
         ui.timer_minutes = 25;
@@ -1212,6 +1411,33 @@ mod recovery_tests {
         host.apply(&ui);
         assert!(host.render_now_timed().presented);
         assert!(!host.content.marquee_active());
+        for (ms, text) in [(899000, "14:59"), (898000, "14:58")] {
+            ui.timer_remaining_ms = ms;
+            ui.timer_text = text.into();
+            host.apply(&ui);
+            assert!(host.render_now_timed().presented);
+        }
+        for (state, w, h) in [
+            (visual_state::COMPACT_MUSIC, 190., 36.),
+            (visual_state::EXPANDED, 434., 184.),
+        ] {
+            ui.visual_state = state;
+            ui.body_w = w;
+            ui.body_h = h;
+            ui.body_x = (540. - w) / 2.;
+            host.apply(&ui);
+            let before = host.stats();
+            assert!(host.render_now_timed().presented);
+            assert!(host.stats().animation_starts > before.animation_starts);
+        }
+        for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+            host.set_canvas(540., 282., dpi).unwrap();
+            ui.reduced_motion = true;
+            host.apply(&ui);
+            host.render_now_timed();
+            assert!(!host.is_animating());
+            assert!(host.next_recovery_delay_ms().is_none());
+        }
         assert_eq!(host.stats().rebuilds, 0);
     }
     #[test]
@@ -1513,7 +1739,7 @@ mod recovery_tests {
     #[test]
     fn volatile_text_ids_are_classified_correctly() {
         use super::components::ElementId;
-        assert!(ElementId::CompactClock.is_volatile_text());
+        assert!(ElementId::CompactLyric.is_volatile_text());
         assert!(ElementId::HeaderClock.is_volatile_text());
         assert!(ElementId::TimeElapsed.is_volatile_text());
         assert!(ElementId::TimeDuration.is_volatile_text());

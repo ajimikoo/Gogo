@@ -14,8 +14,8 @@ pub enum OverlayShape {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PanelScale {
-    #[default]
     Small,
+    #[default]
     Standard,
     Large,
 }
@@ -24,7 +24,7 @@ impl PanelScale {
     pub fn factor(self) -> f32 {
         match self {
             PanelScale::Small => 0.90,
-            PanelScale::Large => 1.15,
+            PanelScale::Large => 1.20,
             PanelScale::Standard => 1.00,
         }
     }
@@ -194,6 +194,7 @@ pub struct MediaTrack {
     pub cover_rgba: Arc<[u8]>,
     pub cover_hash: u64,
     pub anchor_position_sec: u32,
+    pub anchor_fraction_ms: u16,
     pub anchor_mono_ms: u64,
 }
 
@@ -219,6 +220,7 @@ impl Default for MediaTrack {
             cover_rgba: Arc::from([]),
             cover_hash: 0,
             anchor_position_sec: 0,
+            anchor_fraction_ms: 0,
             anchor_mono_ms: 0,
         }
     }
@@ -326,8 +328,6 @@ pub enum DeviceAction {
     Bluetooth,
     Dnd,
     Mic,
-    SavePower,
-    Dismiss,
     Brightness(i32),
 }
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -366,7 +366,7 @@ pub enum FullscreenStyle {
     TotalHide,
 }
 
-pub const HOVER_DELAY_PRESETS_MS: [u32; 3] = [60, 100, 200];
+pub const HOVER_DELAY_PRESETS_MS: [u32; 4] = [60, 100, 200, 290];
 
 pub const WIDGET_ORDERS: [[PanelTab; 3]; 6] = {
     use PanelTab::*;
@@ -413,7 +413,7 @@ impl Default for AppConfig {
             surface_skin: SurfaceSkin::default(),
             widget_order: DEFAULT_WIDGET_ORDER,
             shape: OverlayShape::Notch,
-            scale: PanelScale::Small,
+            scale: PanelScale::Standard,
             hide_when_idle: false,
             language: Language::Id,
             reduced_motion: false,
@@ -429,7 +429,7 @@ impl Default for AppConfig {
             lyrics_online_enabled: true,
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
-            hover_open_delay_ms: 100,
+            hover_open_delay_ms: 290,
             auto_check_updates: true,
             last_update_check_sec: 0,
         }
@@ -443,6 +443,7 @@ pub enum PomodoroMode {
     Break,
 }
 pub const FOCUS_PRESETS: [u32; 3] = [15, 25, 45];
+pub const BREAK_PRESETS: [u32; 3] = [5, 10, 15];
 pub const BREAK_MINUTES: u32 = 5;
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimerState {
@@ -526,8 +527,9 @@ impl TimerState {
     /// Set the configured duration (1..=1439 minutes) and reset.
     pub fn set_minutes(&mut self, minutes: u32, now_ms: u64) {
         let clamped = minutes.clamp(1, 1439);
-        self.focus_minutes = clamped;
-        self.mode = PomodoroMode::Focus;
+        if self.mode == PomodoroMode::Focus {
+            self.focus_minutes = clamped;
+        }
         self.configured_sec = clamped * 60;
         self.anchor_mono_ms = now_ms;
         self.reset_to_configured(now_ms);
@@ -581,6 +583,7 @@ pub struct AppState {
     pub charge_until: Option<u64>,
     pub low_pending: bool,
     pub flash_until: Option<u64>,
+    pub pages_until: Option<u64>,
     pub connected: Option<Peripheral>,
     pub device: DeviceStatus,
     pub clock_hour: u8,
@@ -594,6 +597,7 @@ pub struct AppState {
     pub screen_off: bool,
     pub system_reduced_motion: bool,
     pub hover_inside: bool,
+    pub hovered_zone: crate::core::layout::HitZone,
     pub panel_open: bool,
     pub panel_pinned: bool,
     pub music_volume_open: bool,
@@ -630,6 +634,7 @@ impl Default for AppState {
             charge_until: None,
             low_pending: false,
             flash_until: None,
+            pages_until: None,
             connected: None,
             device: DeviceStatus::default(),
             clock_hour: 9,
@@ -643,6 +648,7 @@ impl Default for AppState {
             screen_off: false,
             system_reduced_motion: false,
             hover_inside: false,
+            hovered_zone: crate::core::layout::HitZone::Outside,
             panel_open: false,
             panel_pinned: false,
             music_volume_open: false,
@@ -716,6 +722,7 @@ pub enum AppEvent {
         text: String,
     },
     PointerHoverChanged(bool),
+    PointerZoneChanged(crate::core::layout::HitZone),
     SummonFromKeyboard,
     EscapePressed,
     ClickedOutside,
@@ -804,6 +811,7 @@ pub struct AppEffects {
     pub mode_changed: bool,
     pub grid_changed: bool,
     pub header_changed: bool,
+    pub hover_changed: bool,
     pub open_settings: bool,
     pub mode_switch_dir: i32,
     pub session_switch_dir: i32,

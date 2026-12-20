@@ -312,6 +312,16 @@ impl Drop for DeviceBridge {
 
 fn worker_loop(shared: Arc<Shared>) {
     let _ = shared.worker_thread.set(thread::current());
+    // The desktop host keeps WinRT initialized across service restarts. The
+    // test harness has no host, but reuses process-wide WinRT factory caches.
+    #[cfg(test)]
+    {
+        static TEST_MTA: std::sync::Once = std::sync::Once::new();
+        TEST_MTA.call_once(|| {
+            let _cookie = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }
+                .expect("initialize test process MTA");
+        });
+    }
     let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
     worker_body(&shared);
     if com_initialized {
@@ -909,7 +919,6 @@ fn worker_body(shared: &Arc<Shared>) {
                 DeviceAction::Wifi => settings("network-wifi"),
                 DeviceAction::Bluetooth => settings("bluetooth"),
                 DeviceAction::Dnd => settings("notifications"),
-                DeviceAction::Dismiss => {}
                 DeviceAction::Mic => {
                     if let Some(m) = &handles.mic {
                         unsafe {
@@ -920,7 +929,6 @@ fn worker_body(shared: &Arc<Shared>) {
                     }
                 }
                 DeviceAction::Brightness(p) => brightness = Some(p),
-                DeviceAction::SavePower => settings("batterysaver"),
             }
         }
         if pending.do_rebind {

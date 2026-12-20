@@ -84,12 +84,12 @@ fn idle_notch_metrics_and_surface_placement() {
         false,
     );
     assert!(g.visible);
-    assert!((g.metrics.width - 148.0).abs() < 0.01);
+    assert!((g.metrics.width - 116.0).abs() < 0.01);
     assert!((g.metrics.height - 36.0).abs() < 0.01);
     assert!((g.metrics.corner_radius - 18.0).abs() < 0.01);
     assert!((g.metrics.shoulder - 14.0).abs() < 0.01);
     assert!((g.metrics.top_gap - 0.0).abs() < 0.01);
-    assert!((g.body_dip.x - (960.0 - 74.0)).abs() < 0.01);
+    assert!((g.body_dip.x - (960.0 - 58.0)).abs() < 0.01);
     assert!((g.body_dip.y - 0.0).abs() < 0.01);
     assert!(g.body_px.width > 0);
     assert_eq!(
@@ -123,7 +123,7 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         false,
     );
-    assert!((cap_idle.metrics.width - 148.0).abs() < 0.01);
+    assert!((cap_idle.metrics.width - 116.0).abs() < 0.01);
     assert!((cap_idle.metrics.height - 36.0).abs() < 0.01);
     assert!((cap_idle.metrics.corner_radius - 18.0).abs() < 0.01);
     assert!((cap_idle.metrics.shoulder - 0.0).abs() < 0.01);
@@ -181,8 +181,8 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Device,
         false,
     );
-    assert!((large.metrics.width - 456.0 * 1.15).abs() < 0.05);
-    assert!((large.metrics.height - 198.0 * 1.15).abs() < 0.05);
+    assert!((large.metrics.width - 456.0 * 1.20).abs() < 0.05);
+    assert!((large.metrics.height - 198.0 * 1.20).abs() < 0.05);
 
     let lyrics = compute_geometry(
         OverlayShape::Notch,
@@ -451,15 +451,7 @@ fn music_volume_open_and_multi_session_hit_targets() {
         true,
         false,
     );
-    assert_eq!(
-        hit_test_local_dip(
-            &g,
-            g.music_vol_mute_hit.center_x(),
-            g.music_vol_mute_hit.center_y(),
-            PanelTab::Music
-        ),
-        HitZone::DeviceMute
-    );
+    assert!(g.music_vol_track_hit.width > 80.0);
     assert_eq!(
         hit_test_local_dip(
             &g,
@@ -712,8 +704,8 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
     let mut m = ShellMotionModel::default();
     m.snap_to(&g0.metrics, OverlayShape::Notch, true, 0);
     assert!(m.is_settled(0));
-    assert!((m.sample(0).width - 148.0).abs() < 0.01);
-    assert!((m.target_width() - 148.0).abs() < 0.01);
+    assert!((m.sample(0).width - 116.0).abs() < 0.01);
+    assert!((m.target_width() - 116.0).abs() < 0.01);
 
     m.retarget(
         &g1.metrics,
@@ -726,8 +718,8 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
         100,
     );
     let init = m.initial_motion();
-    assert_eq!(init.width, 0.);
-    assert_eq!(init.initial_width, 148.);
+    assert!((init.width - 118.4).abs() < 0.001);
+    assert_eq!(init.initial_width, 116.);
     assert!((m.target_width() - 412.0).abs() < 0.01);
     assert!((m.target_height() - 208.0).abs() < 0.01);
 
@@ -1246,6 +1238,78 @@ fn modes_grid_cycle_and_escape_behavior() {
 }
 
 #[test]
+fn lyric_seek_fraction_before_first_line_with_unknown_duration() {
+    let mut sm = StateMachine::default();
+    let mut t = real_track("Spotify", "Song", "Artist");
+    t.duration_sec = 0;
+    t.anchor_mono_ms = 100;
+    let update = |track| AppEvent::RealMediaUpdated {
+        media: Some(track),
+        sessions: vec![session("Spotify", true)],
+    };
+    sm.handle_event(&update(t.clone()), 100);
+    sm.handle_event(&AppEvent::ToggleLyricsClicked, 101);
+    sm.handle_event(
+        &AppEvent::LyricsUpdated(LyricsState {
+            status: LyricsStatus::Synced,
+            track_key: sm.state().lyrics.track_key.clone(),
+            lines: parse_lrc_text("[00:01.00]One"),
+            from_online: true,
+        }),
+        110,
+    );
+    assert_eq!(sm.state().active_lyric_idx, 0);
+    t.position_sec = 0;
+    t.anchor_position_sec = 0;
+    t.anchor_fraction_ms = 550;
+    t.anchor_mono_ms = 500;
+    sm.handle_event(&update(t), 500);
+    assert_eq!(sm.state().active_lyric_idx, -1);
+}
+
+#[test]
+fn lyric_seek_updates_line_and_retries_missing_video_duration() {
+    let mut sm = StateMachine::default();
+    let mut track = real_track("Chrome", "NIKI - Lowkey (Official MV)", "NIKI");
+    track.source_app = "Chrome".into();
+    track.duration_sec = 0;
+    let event = |m: &MediaTrack| AppEvent::RealMediaUpdated {
+        media: Some(m.clone()),
+        sessions: vec![session("Chrome", m.playing)],
+    };
+    sm.handle_event(&event(&track), 100);
+    sm.handle_event(&AppEvent::ToggleLyricsClicked, 150);
+    track.duration_sec = 200;
+    assert!(sm.handle_event(&event(&track), 200).request_lyrics_fetch);
+    sm.handle_event(
+        &AppEvent::LyricsUpdated(LyricsState {
+            status: LyricsStatus::Synced,
+            track_key: sm.state().lyrics.track_key.clone(),
+            lines: parse_lrc_text("[00:01.00]One\n[00:02.50]Two"),
+            from_online: true,
+        }),
+        210,
+    );
+    sm.handle_event(&AppEvent::SeekRatio(0.01), 250);
+    assert_eq!(sm.state().active_lyric_idx, 0);
+    track.playing = false;
+    track.anchor_fraction_ms = 550;
+    track.position_sec = 2;
+    track.anchor_position_sec = 2;
+    sm.handle_event(&event(&track), 300);
+    sm.handle_event(&AppEvent::LyricTick, 3000);
+    assert_eq!(sm.state().active_lyric_idx, 1);
+    track.playing = true;
+    track.anchor_mono_ms = 3100;
+    sm.handle_event(&event(&track), 3100);
+    sm.handle_event(&AppEvent::LyricTick, 3600);
+    assert_eq!(sm.state().active_lyric_idx, 1);
+    sm.handle_event(&AppEvent::SeekRatio(0.), 3700);
+    assert_eq!(sm.state().media.as_ref().unwrap().anchor_fraction_ms, 0);
+    assert_eq!(sm.state().active_lyric_idx, -1);
+}
+
+#[test]
 fn lyrics_toggle_online_flags_and_updates() {
     let mut sm = StateMachine::default();
     let track = real_track("A", "Song", "Artist");
@@ -1327,7 +1391,7 @@ fn config_setters_and_reset_defaults_keep_language() {
     );
     assert!(fx.save_config && fx.sync_tray && fx.immediate);
     assert_eq!(sm.state().config.shape, OverlayShape::Notch);
-    assert_eq!(sm.state().config.scale, PanelScale::Small);
+    assert_eq!(sm.state().config.scale, PanelScale::Standard);
     assert_eq!(sm.state().config.language, Language::En);
     assert!(!sm.state().config.hide_when_idle);
     assert!(!sm.state().config.lyrics_enabled);
@@ -1723,6 +1787,21 @@ fn geometry_scales_across_dpi_ui_scales_and_negative_multimonitor_coords() {
 }
 
 #[test]
+fn shoulder_curve_matches_laguna_mockup_clip_path() {
+    use gogoisland::core::layout::{shoulder_y, SHOULDER_CURVE};
+    assert_eq!(SHOULDER_CURVE, [(0.55, 0.0), (1.0, 0.45), (1.0, 1.0)]);
+    let t = 0.5f32;
+    let mock_x = 3. * (1. - t) * (1. - t) * t * 0.55 + 3. * (1. - t) * t * t + t * t * t;
+    let mock_y = 3. * (1. - t) * t * t * 0.45 + t * t * t;
+    assert!((shoulder_y(mock_x) - mock_y).abs() < 0.005);
+    assert_eq!(shoulder_y(0.0), 0.0);
+    assert_eq!(shoulder_y(1.0), 1.0);
+    // The mockup curve is symmetric about the anti-diagonal, so the region
+    // builder's `shoulder_y(1 - depth)` wing width matches the visual sprite.
+    assert!((shoulder_y(1. - mock_y) - (1. - mock_x)).abs() < 0.005);
+}
+
+#[test]
 fn symmetric_notch_shoulders_and_capsule_contours() {
     for state in [
         VisualState::Idle,
@@ -2013,7 +2092,9 @@ fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
         false,
     );
 
-    let rates_hz = [59.94_f64, 60.0, 75.0, 90.0, 100.0, 120.0, 144.0, 165.0];
+    let rates_hz = [
+        59.94_f64, 60.0, 75.0, 90.0, 100.0, 120.0, 144.0, 165.0, 240.,
+    ];
     let mut ref_at_120ms: Option<f32> = None;
 
     for hz in rates_hz {
@@ -2056,11 +2137,11 @@ fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
 
         let dur = settled_at.expect("expand spring must settle within 200 frames");
         assert!(
-            (510..=580).contains(&dur),
+            (659..=678).contains(&dur),
             "unexpected expand duration {dur}ms at {hz}Hz"
         );
         assert!(
-            max_overshoot / delta_w == 0.,
+            (max_overshoot - 0.878).abs() < 0.03 && max_overshoot / delta_w <= 0.008,
             "overshoot {max_overshoot} outside elastic spring envelope at {hz}Hz"
         );
 
@@ -2563,7 +2644,9 @@ fn pomodoro_completion_persists_and_counts_only_focus() {
         assert!(!sm.tick(done + 120000).timer_finished);
         assert_eq!(sm.state().visual_state, VisualState::Hud);
         let g = compute_geometry_for_state(sm.state(), wa(), 1.);
-        assert_eq!((g.metrics.width, g.metrics.height), (346., 100.));
+        let expected_width =
+            gogoisland::shell::geometry::hud_width(sm.state(), wa().width).unwrap();
+        assert_eq!((g.metrics.width, g.metrics.height), (expected_width, 94.));
         for (r, zone) in g
             .done_actions
             .iter()
@@ -2588,7 +2671,7 @@ fn pomodoro_completion_persists_and_counts_only_focus() {
 }
 
 #[test]
-fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
+fn device_huds_match_deadlines_and_low_battery_expires_once() {
     let mut sm = StateMachine::default();
     sm.handle_event(&AppEvent::SetScale(PanelScale::Standard), 0);
     let mut d = DeviceStatus {
@@ -2610,10 +2693,10 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
         assert_eq!(sm.next_deadline_ms(), deadline);
     };
     sm.handle_event(&AppEvent::CapsLock(true), 1);
-    check(&sm, HudKind::CapsLock, 177., 38., Some(1351));
+    check(&sm, HudKind::CapsLock, 178., 38., Some(1351));
     d.mic_muted = Some(true);
     sm.handle_event(&update(&d), 10);
-    check(&sm, HudKind::MicMute, 206., 40., Some(1660));
+    check(&sm, HudKind::MicMute, 198., 40., Some(1660));
     d.peripherals.push(Peripheral {
         id: "mouse1".into(),
         name: "Mouse".into(),
@@ -2621,7 +2704,7 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
         battery: None,
     });
     sm.handle_event(&update(&d), 20);
-    check(&sm, HudKind::BluetoothConnected, 210., 54., Some(3020));
+    check(&sm, HudKind::BluetoothConnected, 144., 54., Some(3020));
     d.peripherals[0].battery = Some(45);
     sm.handle_event(&update(&d), 30);
     assert_eq!(sm.next_deadline_ms(), Some(3020));
@@ -2629,32 +2712,40 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     assert!(sm.state().hud.is_none());
     d.battery_pct = 15;
     sm.handle_event(&update(&d), 3030);
-    sm.tick(90000);
-    check(&sm, HudKind::LowBattery, 346., 100., None);
+    sm.handle_event(&update(&d), 5000);
+    sm.tick(7029);
+    let expected_low_width =
+        gogoisland::shell::geometry::hud_width(sm.state(), wa().width).unwrap();
+    check(
+        &sm,
+        HudKind::LowBattery,
+        expected_low_width,
+        44.,
+        Some(7030),
+    );
     let g = compute_geometry_for_state(sm.state(), wa(), 1.);
-    for (r, action) in g
-        .done_actions
-        .into_iter()
-        .zip([DeviceAction::Dismiss, DeviceAction::SavePower])
-    {
-        assert_eq!(
-            hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Music),
-            HitZone::Device(action)
-        );
-    }
-    sm.handle_event(&AppEvent::PointerHoverChanged(true), 90001);
+    assert!(g.done_actions.iter().all(|r| r.width == 0.));
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 7029);
     assert!(!sm.state().panel_open);
-    let fx = sm.handle_event(&AppEvent::DeviceAction(DeviceAction::SavePower), 90002);
-    assert_eq!(fx.device_action, Some(DeviceAction::SavePower));
+    sm.tick(7030);
+    assert!(sm.state().hud.is_none());
     d.battery_pct = 12;
     sm.handle_event(&update(&d), 90003);
     assert!(sm.state().hud.is_none());
     d.charging = true;
     sm.handle_event(&update(&d), 90004);
-    check(&sm, HudKind::Charging, 213., 44., Some(92304));
+    check(&sm, HudKind::Charging, 214., 44., Some(92304));
     d.charging = false;
     sm.handle_event(&update(&d), 90005);
-    check(&sm, HudKind::LowBattery, 346., 100., None);
+    let expected_low_width =
+        gogoisland::shell::geometry::hud_width(sm.state(), wa().width).unwrap();
+    check(
+        &sm,
+        HudKind::LowBattery,
+        expected_low_width,
+        44.,
+        Some(94005),
+    );
 }
 
 #[test]

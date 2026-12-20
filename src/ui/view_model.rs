@@ -148,11 +148,11 @@ impl UiLayout {
                 w: g.title_w,
                 h: g.title_h,
             },
-            subtitle_y: (g.title_y - b.y) + 25.6 * f,
+            subtitle_y: (g.title_y - b.y) + 23.0 * f,
             lyric_box: rel(g.lyric_rect),
             time_elapsed_x: g.time_elapsed_x - b.x,
             time_duration_x: g.time_duration_x - b.x,
-            time_w: 32.0 * f,
+            time_w: 44.0 * f,
             time_y: g.time_y - b.y,
             seek_track: rel(g.seek_track),
             music_vol_mute: rel(g.music_vol_mute_hit),
@@ -384,8 +384,12 @@ pub mod visual_state {
 /// canvas (`canvas_w` x `canvas_h`), matching `core::layout::OverlayGeometry`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
+    pub motion_state: crate::core::motion::MotionState,
+    pub slow_motion: bool,
+    pub pressed: crate::core::layout::HitZone,
     pub skin: crate::core::model::SurfaceSkin,
     pub hover: bool,
+    pub hovered_zone: crate::core::layout::HitZone,
     pub break_mode: bool,
     pub sessions_done: u8,
     pub indonesian: bool,
@@ -399,6 +403,7 @@ pub struct UiState {
     pub pinned: bool,
     pub multi_session: bool,
     pub mode_grid_open: bool,
+    pub pages_visible: bool,
     pub active_mode_name: String,
     pub active_mode_accent: (u8, u8, u8),
     pub grid_items: Vec<GridModeView>,
@@ -441,6 +446,8 @@ pub struct UiState {
     pub cover: Option<CoverImage>,
     pub lyrics_prev_line: String,
     pub lyrics_line: String,
+    pub lyric_index: i32,
+    pub lyric_track_key: String,
     pub lyrics_next_line: String,
     pub lyrics_enabled: bool,
     /// One of the values in [`lyric_status`].
@@ -488,7 +495,11 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            hovered_zone: crate::core::layout::HitZone::Outside,
             reduced_motion: false,
+            motion_state: Default::default(),
+            slow_motion: false,
+            pressed: crate::core::layout::HitZone::Outside,
             layout: UiLayout::default(),
             visible: false,
             focus: Default::default(),
@@ -496,6 +507,7 @@ impl Default for UiState {
             pinned: false,
             multi_session: false,
             mode_grid_open: false,
+            pages_visible: false,
             active_mode_name: "Musik".into(),
             active_mode_accent: (0xFF, 0x95, 0x85),
             grid_items: Vec::new(),
@@ -530,6 +542,8 @@ impl Default for UiState {
             cover: None,
             lyrics_prev_line: String::new(),
             lyrics_line: String::new(),
+            lyric_index: -1,
+            lyric_track_key: String::new(),
             lyrics_next_line: String::new(),
             lyrics_enabled: false,
             lyrics_status: lyric_status::DISABLED,

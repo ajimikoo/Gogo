@@ -38,7 +38,10 @@ impl App {
     }
 
     fn hover(&mut self, inside: bool) {
-        if self.pressed == Outside && self.sm.state().hover_inside != inside {
+        if self.pressed == Outside
+            && (self.sm.state().hover_inside != inside
+                || (!inside && self.sm.state().hovered_zone != Outside))
+        {
             self.dispatch(PointerHoverChanged(inside));
         }
     }
@@ -55,7 +58,7 @@ impl App {
         let live = self.motion.live_contour_geometry(&g, t);
         let (local_x, local_y) = (x as f32 / g.dpi_scale, y as f32 / g.dpi_scale);
         let inside = point_in_surface_contour(&live, local_x, local_y);
-        if id == WM_MOUSEMOVE && !inside && self.sm.state().hover_inside {
+        if id == WM_MOUSEMOVE && !inside {
             self.hover(false);
             return;
         }
@@ -87,7 +90,9 @@ impl App {
             if !use_hover_delay {
                 self.hover(true);
             }
-            return;
+            if !self.sm.state().panel_open && self.sm.state().visual_state != VisualState::Hud {
+                return;
+            }
         }
         let s = self.sm.state();
         let clickable = self.motion.controls_clickable(&g, t, s.panel_open);
@@ -105,7 +110,13 @@ impl App {
             s.media.is_some(),
         );
         self.hand = zone.is_control();
+        let hovered_changed = id == WM_MOUSEMOVE && zone != s.hovered_zone;
+        if hovered_changed {
+            self.dispatch(PointerZoneChanged(zone));
+        }
+        let s = self.sm.state();
         match id {
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open => return,
             WM_MOUSEWHEEL => {
                 let delta = (w.0 >> 16) as i16 as i32;
                 if zone == DeviceBrightness {
@@ -164,16 +175,6 @@ impl App {
                 unsafe {
                     SetCapture(self.hwnd);
                 }
-            }
-            WM_LBUTTONDOWN
-                if inside
-                    && matches!(
-                        s.visual_state,
-                        VisualState::Idle | VisualState::CompactMusic
-                    ) =>
-            {
-                self.dispatch(PointerHoverChanged(true));
-                return;
             }
             WM_LBUTTONDOWN => return,
             _ => {}
@@ -239,6 +240,9 @@ impl App {
             }
             z if id == WM_LBUTTONUP && z == zone => self.activate(z),
             _ => {}
+        }
+        if matches!(id, WM_LBUTTONDOWN | WM_LBUTTONUP) && pressed.is_control() {
+            self.draw();
         }
         if id == WM_LBUTTONUP && !inside {
             self.hover(false);
@@ -392,7 +396,9 @@ impl App {
             }
             0x02a1 => {
                 let s = self.sm.state();
+                let (x, y) = cursor_pos();
                 if self.pressed == Outside
+                    && self.inside(x, y)
                     && (!s.hover_inside || (s.fullscreen_peeked && !s.panel_open))
                 {
                     self.dispatch(PointerHoverChanged(true));
@@ -400,8 +406,9 @@ impl App {
             }
             0x02a3 => self.hover(false),
             WM_CAPTURECHANGED => {
+                let active = self.pressed.is_control();
                 self.pressed = Outside;
-                if self.picker_drag.take().is_some() {
+                if self.picker_drag.take().is_some() || active {
                     self.draw();
                 }
             }
@@ -645,6 +652,20 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         }
     };
     let g = geom();
+    if g.state == VisualState::CompactMusic {
+        for id in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            send(
+                id,
+                g.local_body.right() - 26. * g.ui_scale,
+                g.local_body.center_y(),
+                g.dpi_scale,
+            );
+        }
+        check(
+            |s| !s.panel_open && s.signal() == crate::core::model::Signal::Wave,
+            "compact click leaves music playing",
+        )?;
+    }
     send(
         WM_MOUSEMOVE,
         g.local_body.center_x(),
@@ -818,6 +839,8 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         "timer",
     )?;
 
+    let g = geom();
+    click_rect(g.timer_reset, g.dpi_scale);
     let g = geom();
     click_rect(g.pomodoro_modes[1], g.dpi_scale);
     click_rect(g.timer_toggle, g.dpi_scale);

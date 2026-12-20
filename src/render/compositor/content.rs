@@ -21,8 +21,8 @@ use super::components::{
 };
 use super::counters::CounterBank;
 use super::d2d::{BrushCache, CoverLru, SurfaceCache, TextFormatCache, MAX_SURFACE_CACHE};
-use super::shell::eval_ease_out;
 use super::widgets::{build_full_scene, mood, Mood};
+use crate::core::motion::{Motion, Profile, SpringScalar};
 use crate::ui::UiState;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -37,9 +37,45 @@ use windows::{
 use windows_numerics::{Vector2, Vector3};
 
 const TICKS_PER_MS: i64 = 10_000;
+#[derive(Clone, Copy, Debug)]
+struct Path([SpringScalar; 2]);
+impl Path {
+    fn new(
+        m: Motion,
+        from: [f32; 2],
+        to: [f32; 2],
+        prior: Option<(Self, Instant)>,
+        now: Instant,
+    ) -> Self {
+        Self(std::array::from_fn(|i| {
+            let velocity = prior.map(|(path, start)| {
+                path.0[i]
+                    .eval_at(now.saturating_duration_since(start).as_millis() as u64)
+                    .1
+            });
+            m.spring(from[i], to[i], velocity, false)
+        }))
+    }
+    fn at(self, ms: u64) -> [f32; 2] {
+        self.0.map(|axis| axis.position(ms))
+    }
+    fn frames(self, duration: u64) -> impl Iterator<Item = (f32, [f32; 2])> {
+        Motion::key_times(duration).into_iter().map(move |(p, ms)| {
+            (
+                p,
+                if ms == duration {
+                    self.0.map(|axis| axis.target)
+                } else {
+                    self.at(ms)
+                },
+            )
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Vec3Track {
+    path: Option<Path>,
     from: Vector3,
     to: Vector3,
     start: Instant,
@@ -49,6 +85,7 @@ struct Vec3Track {
 impl Vec3Track {
     fn static_at(v: Vector3, now: Instant) -> Self {
         Self {
+            path: None,
             from: v,
             to: v,
             start: now,
@@ -62,11 +99,15 @@ impl Vec3Track {
     }
 
     fn sample(&self, now: Instant) -> Vector3 {
-        if self.duration_ms == 0 {
+        if !self.is_in_flight(now) {
             return self.to;
         }
+        if let Some(path) = self.path {
+            let [x, y] = path.at(now.saturating_duration_since(self.start).as_millis() as u64);
+            return Vector3 { x, y, z: 0. };
+        }
         let elapsed_ms = now.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
-        let k = eval_ease_out(elapsed_ms / self.duration_ms as f32);
+        let k = 1. - (1. - elapsed_ms / self.duration_ms as f32).powi(2);
         Vector3 {
             x: self.from.x + (self.to.x - self.from.x) * k,
             y: self.from.y + (self.to.y - self.from.y) * k,
@@ -77,7 +118,7 @@ impl Vec3Track {
 
 #[derive(Clone, Copy, Debug)]
 struct Vec2Track {
-    from: Vector2,
+    path: Option<Path>,
     to: Vector2,
     start: Instant,
     duration_ms: u64,
@@ -86,7 +127,7 @@ struct Vec2Track {
 impl Vec2Track {
     fn static_at(v: Vector2, now: Instant) -> Self {
         Self {
-            from: v,
+            path: None,
             to: v,
             start: now,
             duration_ms: 0,
@@ -99,15 +140,14 @@ impl Vec2Track {
     }
 
     fn sample(&self, now: Instant) -> Vector2 {
-        if self.duration_ms == 0 {
+        if !self.is_in_flight(now) {
             return self.to;
         }
-        let elapsed_ms = now.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
-        let k = eval_ease_out(elapsed_ms / self.duration_ms as f32);
-        Vector2 {
-            x: self.from.x + (self.to.x - self.from.x) * k,
-            y: self.from.y + (self.to.y - self.from.y) * k,
-        }
+        let [x, y] = self
+            .path
+            .unwrap()
+            .at(now.saturating_duration_since(self.start).as_millis() as u64);
+        Vector2 { x, y }
     }
 }
 
@@ -134,8 +174,8 @@ impl ScalarTrack {
             return self.to;
         }
         let elapsed_ms = now.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
-        let k = eval_ease_out(elapsed_ms / self.duration_ms as f32);
-        self.from + (self.to - self.from) * k
+        let t = (elapsed_ms / self.duration_ms as f32).min(1.);
+        self.from + (self.to - self.from) * (1. - (1. - t).powi(2))
     }
 }
 
@@ -191,8 +231,11 @@ impl Reveals {
             opacity: HSTRING::from("Opacity"),
             fade: c.CreateScalarKeyFrameAnimation()?,
             easing: c.CreateCubicBezierEasingFunction(
-                Vector2 { x: 0.22, y: 1. },
-                Vector2 { x: 0.36, y: 1. },
+                Vector2 {
+                    x: 1. / 3.,
+                    y: 2. / 3.,
+                },
+                Vector2 { x: 2. / 3., y: 1. },
             )?,
         })
     }
@@ -219,6 +262,7 @@ impl Reveals {
         from: f32,
         to: f32,
         reveal: super::components::RevealGroup,
+        timing: Entrance,
         newly_visible: bool,
         now: Instant,
         ms: u64,
@@ -237,21 +281,9 @@ impl Reveals {
             RevealGroup::Controls => 2,
             RevealGroup::Chrome => 3,
         };
-        // The outside controls need enough room inside the moving shell clip.
-        let delay = if !newly_visible {
-            0
-        } else if ms == super::EXPAND_DURATION_MS {
-            match reveal {
-                RevealGroup::Shared => 0,
-                RevealGroup::Chrome => 84,
-                RevealGroup::Primary => 96,
-                RevealGroup::Controls => 112,
-            }
-        } else {
-            reveal.delay_ms().min(ms / 4)
-        };
-        let span = (ms - delay).min(160);
-        if newly_visible && to == 1. && pass[index] != PulseState::Occupied {
+        let delay = if newly_visible { timing.delay } else { 0 };
+        let span = (timing.span * (to - from).abs().sqrt()).round().max(1.) as u64;
+        if newly_visible && timing.grouped && to == 1. && pass[index] != PulseState::Occupied {
             if pass[index] == PulseState::Free {
                 self.prepare(0., 1., span, delay)?;
                 self.values.StartAnimation(&self.names[index], &self.fade)?;
@@ -288,7 +320,7 @@ impl Reveals {
         exit_ms: u64,
         counters: &CounterBank,
     ) -> Result<ScalarTrack> {
-        if (from - 1.0).abs() <= 0.02 && *exit_pulse != PulseState::Occupied {
+        if from == 1.0 && *exit_pulse != PulseState::Occupied {
             if *exit_pulse == PulseState::Free {
                 self.prepare(1.0, 0.0, exit_ms, 0)?;
                 self.values.StartAnimation(&self.exit_name, &self.fade)?;
@@ -316,15 +348,108 @@ impl Reveals {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Entrance {
+    delay: u64,
+    span: f32,
+    grouped: bool,
+}
+fn entrance(
+    ui: &UiState,
+    id: ElementId,
+    group: super::components::RevealGroup,
+    motion: Motion,
+    room: &impl Fn(f32) -> u64,
+) -> Entrance {
+    use super::components::RevealGroup::*;
+    use crate::ui::view_model::visual_state::{EXPANDED, HUD};
+    use ElementId::*;
+    let p = motion.profile;
+    let factor = motion.stretch() as f32;
+    let stagger = p.stagger / 100.;
+    let shared = match id {
+        Cover | TimeRing | MiniRing => Some(35.),
+        HeaderDate => Some(80.),
+        HeaderClock | ClockDigits(_) | TimeMainDisplay | CompactColon | CompactLyric => Some(48.),
+        CallIcon | HudAvatar | HudAvatarContent => Some(40.),
+        BatteryRing(_) => Some(28.),
+        Indicator(super::components::GlyphKind::Battery)
+            if ui.hud.as_ref().is_some_and(|h| {
+                matches!(
+                    h.kind,
+                    crate::core::model::HudKind::Charging
+                        | crate::core::model::HudKind::LowBattery
+                        | crate::core::model::HudKind::BatteryWarning
+                )
+            }) =>
+        {
+            Some(28.)
+        }
+        _ => None,
+    };
+    if let Some(wait) = shared {
+        return Entrance {
+            delay: (wait * stagger * factor).round() as u64,
+            span: 108. * p.fade / 144. * factor,
+            grouped: false,
+        };
+    }
+    if matches!(id, HoverPill(_) | FocusRing) {
+        return Entrance {
+            delay: 0,
+            span: Profile::RESPONSIVE.fade * factor,
+            grouped: false,
+        };
+    }
+    let words = matches!(
+        id,
+        LyricsPrev | LyricsActive | LyricsNext | LyricsBoxBg | LyricsDivider
+    );
+    let f = ui.layout.ui_scale;
+    let (wait, h) = match ui.visual_state {
+        HUD => (0., 0.),
+        EXPANDED if words => (55., ui.body_h - 36. * f),
+        EXPANDED if matches!(group, Chrome | Shared) => (0., 0.),
+        EXPANDED if ui.mode_grid_open => (24., 108. * f),
+        EXPANDED if ui.active_tab == 1 => (20., 117. * f),
+        EXPANDED => (
+            group.delay_ms() as f32,
+            if matches!(group, Controls) {
+                153.
+            } else {
+                108.
+            } * f,
+        ),
+        _ => (24., 0.),
+    };
+    let delay = ((p.delay + wait * stagger) * factor).round() as u64;
+    Entrance {
+        delay: delay.max(if h > 0. { room(h) } else { 0 }),
+        span: p.fade
+            * factor
+            * if ui.visual_state == HUD {
+                110. / 144.
+            } else {
+                1.
+            },
+        grouped: !words,
+    }
+}
+
 // The ring's geometry stays on the compositor between countdown ticks.
 struct ProgressRing {
+    running_until: Option<(Instant, u32, bool)>,
     arc: CompositionEllipseGeometry,
     brush: CompositionColorBrush,
-    size: Vector2,
 }
 impl ProgressRing {
     fn new(c: &Compositor, sprite: &SpriteVisual, size: Vector2) -> Result<Self> {
         let host = c.CreateShapeVisual()?;
+        let scale = c.CreateExpressionAnimationWithExpression(&HSTRING::from(
+            "Vector3(parentRing.Size.X/baseSize,parentRing.Size.Y/baseSize,1.0)",
+        ))?;
+        scale.SetReferenceParameter(&HSTRING::from("parentRing"), sprite)?;
+        scale.SetScalarParameter(&HSTRING::from("baseSize"), size.x)?;
         host.SetSize(size)?;
         let center = Vector2 {
             x: size.x / 2.,
@@ -361,10 +486,33 @@ impl ProgressRing {
         })?;
         let (arc, brush) = circle(Color::default())?;
         sprite.Children()?.RemoveAll()?;
-        sprite.Children()?.InsertAtTop(&host)?;
-        Ok(Self { arc, brush, size })
+        let wrapper = c.CreateContainerVisual()?;
+        wrapper.Children()?.InsertAtTop(&host)?;
+        wrapper.StartAnimation(&HSTRING::from("Scale"), &scale)?;
+        sprite.Children()?.InsertAtTop(&wrapper)?;
+        Ok(Self {
+            arc,
+            brush,
+            running_until: None,
+        })
     }
-    fn sync(&self, c: &Compositor, ui: &UiState) -> Result<()> {
+    fn sync(&mut self, c: &Compositor, ui: &UiState) -> Result<()> {
+        let deadline = Instant::now() + std::time::Duration::from_millis(ui.timer_remaining_ms);
+        let running = ui.timer_running && !ui.reduced_motion && ui.timer_remaining_ms > 0;
+        if running
+            && self.running_until.is_some_and(|(end, minutes, rest)| {
+                minutes == ui.timer_minutes as u32
+                    && rest == ui.break_mode
+                    && end
+                        .max(deadline)
+                        .duration_since(end.min(deadline))
+                        .as_millis()
+                        < 100
+            })
+        {
+            return Ok(());
+        }
+        self.running_until = running.then_some((deadline, ui.timer_minutes as u32, ui.break_mode));
         let (r, g, b, a) = if ui.break_mode {
             super::components::BATTERY_GREEN
         } else {
@@ -382,7 +530,7 @@ impl ProgressRing {
         let property = HSTRING::from("TrimEnd");
         self.arc.StopAnimation(&property)?;
         self.arc.SetTrimEnd(remaining_frac)?;
-        if ui.timer_running && !ui.reduced_motion && ui.timer_remaining_ms > 0 {
+        if running {
             let anim = c.CreateScalarKeyFrameAnimation()?;
             anim.InsertKeyFrame(0., remaining_frac)?;
             anim.InsertKeyFrameWithEasingFunction(1., 0., &c.CreateLinearEasingFunction()?)?;
@@ -395,17 +543,57 @@ impl ProgressRing {
     }
 }
 
+type TextSurface = (
+    CompositionDrawingSurface,
+    CompositionSurfaceBrush,
+    (i32, i32),
+);
+
+fn swap_columns(id: ElementId, old: &str, new: &str, animate: bool) -> Option<Vec<bool>> {
+    use ElementId::*;
+    if !animate || old == new {
+        return None;
+    }
+    let numeric = |s: &str| matches!(s.as_bytes(), [a,b,b':',c,d] if [a,b,c,d].iter().all(|n| n.is_ascii_digit()));
+    match id {
+        CompactLyric | LyricsPrev | LyricsActive | LyricsNext | HeaderDate => Some(vec![true]),
+        TimeMainDisplay | HeaderClock if numeric(old) && numeric(new) => {
+            Some(old.bytes().zip(new.bytes()).map(|(a, b)| a != b).collect())
+        }
+        _ => None,
+    }
+}
+
+fn lyric_motion(id: ElementId, reduced: bool, adjacent: bool) -> Option<u64> {
+    if reduced || !adjacent {
+        return None;
+    }
+    match id {
+        ElementId::CompactLyric => Some(300),
+        ElementId::LyricsActive | ElementId::LyricsPrev | ElementId::LyricsNext => Some(380),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LineMotion {
+    ms: u64,
+    incoming: f32,
+    outgoing: f32,
+}
+
 struct RetainedLayer {
+    strips: Vec<[SpriteVisual; 2]>,
+    previous: Option<TextSurface>,
+    countdown_size: Option<(SpringScalar, Instant)>,
+    feedback: Option<(SpringScalar, Instant)>,
+    loop_active: bool,
     pulse: Option<usize>,
     sprite: SpriteVisual,
     visible: bool,
     exiting: bool,
     exit_end: Option<Instant>,
-    owned_surface: Option<(
-        CompositionDrawingSurface,
-        CompositionSurfaceBrush,
-        (i32, i32),
-    )>,
+    owned_surface: Option<TextSurface>,
     ink: Ink,
     px_dim: (i32, i32),
     dpi: f32,
@@ -414,13 +602,290 @@ struct RetainedLayer {
     opacity_track: ScalarTrack,
 }
 
+fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> {
+    use crate::core::layout::HitZone as Z;
+    use ElementId::*;
+    Some(match id {
+        HeaderPinIcon | HoverPill(0) => Z::HeaderPin,
+        HeaderSettingsIcon | HoverPill(2) => Z::HeaderSettings,
+        HeaderModeIcon | HoverPill(1) => Z::HeaderMode,
+        HoverPill(i @ 10..=14) => return control(PlaybackBtnIcon(i - 10), ui),
+        PlaybackBtnIcon(i) => *[
+            Z::MusicLyric,
+            Z::Prev,
+            Z::PlayPause,
+            Z::Next,
+            Z::MusicVolume,
+        ]
+        .get(i as usize)?,
+        ResetIcon | HoverPill(20) => Z::TimerReset,
+        TimeModePill(0) | TimeBtnLabel(0) => Z::FocusMode,
+        TimeModePill(1) | TimeBtnLabel(1) => Z::BreakMode,
+        TimeToggleBg | TimeBtnLabel(2) => Z::TimerToggle,
+        TimePreset(i) | TimePresetText(i) => Z::FocusPreset(i),
+        SeekThumb => Z::SeekBar,
+        MusicVolThumb => Z::MusicVolumeTrack,
+        DoneAction(i) | DoneLabel(i) => match ui.hud.as_ref()?.kind {
+            crate::core::model::HudKind::IncomingCall => Z::Call(i == 1),
+            crate::core::model::HudKind::PomodoroDone => {
+                if i == 0 {
+                    Z::PomodoroDismiss
+                } else {
+                    Z::PomodoroContinue
+                }
+            }
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+impl RetainedLayer {
+    fn resize_countdown(
+        &mut self,
+        next: &Ink,
+        now: Instant,
+        motion: Motion,
+        instant: bool,
+        counters: &CounterBank,
+    ) -> Result<()> {
+        let (Ink::Text { size: from, .. }, Ink::Text { size: to, .. }) = (&self.ink, next) else {
+            return Ok(());
+        };
+        let key = HSTRING::from("Scale");
+        if instant {
+            self.sprite.StopAnimation(&key)?;
+            self.sprite.SetScale(Vector3 {
+                x: 1.,
+                y: 1.,
+                z: 1.,
+            })?;
+            self.countdown_size = None;
+            return Ok(());
+        }
+        if from == to || *to <= 0. {
+            return Ok(());
+        }
+        let (start, velocity) = self.countdown_size.map_or((*from, None), |(s, t)| {
+            let (x, v) = s.eval_at(now.saturating_duration_since(t).as_millis() as u64);
+            (x, Some(v))
+        });
+        let s = motion.spring(start, *to, velocity, false);
+        let c = self.sprite.Compositor()?;
+        let anim = c.CreateVector3KeyFrameAnimation()?;
+        let linear = c.CreateLinearEasingFunction()?;
+        let duration = motion.horizon();
+        for (p, ms) in Motion::key_times(duration) {
+            let k = if ms == duration {
+                1.
+            } else {
+                s.position(ms) / to
+            };
+            anim.InsertKeyFrameWithEasingFunction(p, Vector3 { x: k, y: k, z: 1. }, &linear)?;
+        }
+        let mut span = anim.Duration()?;
+        span.duration = duration as i64 * TICKS_PER_MS;
+        anim.SetDuration(span)?;
+        self.sprite.SetCenterPoint(Vector3 {
+            x: self.px_dim.0 as f32 / 2.,
+            y: self.px_dim.1 as f32 / 2.,
+            z: 0.,
+        })?;
+        self.sprite.StartAnimation(&key, &anim)?;
+        self.countdown_size = Some((s, now));
+        CounterBank::inc(&counters.animation_creations);
+        CounterBank::inc(&counters.animation_starts);
+        Ok(())
+    }
+    fn reset_text(&mut self) -> Result<()> {
+        if !self.strips.is_empty() {
+            self.sprite.Children()?.RemoveAll()?;
+            self.strips.clear();
+            if let Some((_, brush, _)) = &self.owned_surface {
+                self.sprite.SetBrush(brush)?;
+            }
+        }
+        self.previous = None;
+        Ok(())
+    }
+
+    // Keep the parent available for shell motion. Only its children crossfade.
+    fn swap_text(
+        &mut self,
+        c: &Compositor,
+        changed: &[bool],
+        line: Option<LineMotion>,
+        easing: &CubicBezierEasingFunction,
+        counters: &CounterBank,
+    ) -> Result<()> {
+        let (Ink::Text { size, .. }, Some((_, old, _)), Some((_, brush, (w, h)))) =
+            (&self.ink, &self.previous, &self.owned_surface)
+        else {
+            return Ok(());
+        };
+        let digits = changed.len() == 5;
+        if self.strips.is_empty() {
+            let width = self.px_dim.0 as f32;
+            let edges = if digits {
+                let digit = crate::shell::geometry::measure_weighted("0", *size, 600)? * self.dpi;
+                let colon = crate::shell::geometry::measure_weighted(":", *size, 600)? * self.dpi;
+                let mid = width / 2.;
+                vec![
+                    0.,
+                    (mid - colon / 2. - digit).round(),
+                    (mid - colon / 2.).round(),
+                    (mid + colon / 2.).round(),
+                    (mid + colon / 2. + digit).round(),
+                    width,
+                ]
+            } else {
+                vec![0., width]
+            };
+            for pair in edges.windows(2) {
+                let strips = [c.CreateSpriteVisual()?, c.CreateSpriteVisual()?];
+                for strip in &strips {
+                    strip.SetSize(self.sprite.Size()?)?;
+                    let clip = c.CreateInsetClip()?;
+                    clip.SetLeftInset(pair[0])?;
+                    clip.SetRightInset(width - pair[1])?;
+                    strip.SetClip(&clip)?;
+                    self.sprite.Children()?.InsertAtTop(strip)?;
+                    CounterBank::inc(&counters.layer_creations);
+                }
+                self.strips.push(strips);
+            }
+        }
+        self.sprite.SetBrush(None::<&CompositionBrush>)?;
+        for (&change, [outgoing, incoming]) in changed.iter().zip(&self.strips) {
+            if !digits {
+                incoming.SetSize(Vector2 {
+                    x: *w as f32,
+                    y: *h as f32,
+                })?;
+                outgoing.SetSize(Vector2 {
+                    x: self.px_dim.0 as f32,
+                    y: self.px_dim.1 as f32,
+                })?;
+                outgoing.SetOffset(Vector3 {
+                    x: (*w - self.px_dim.0) as f32 * 0.5,
+                    y: 0.,
+                    z: 0.,
+                })?;
+            }
+            incoming.SetBrush(brush)?;
+            outgoing.SetIsVisible(change)?;
+            if !change {
+                incoming.StopAnimation(&HSTRING::from("Opacity"))?;
+                incoming.StopAnimation(&HSTRING::from("Offset.Y"))?;
+                incoming.SetOpacity(1.)?;
+                incoming.SetOffset(Vector3::default())?;
+                continue;
+            }
+            outgoing.SetBrush(old)?;
+            let alpha = if digits { 0.68 } else { 0. };
+            let dy = line.map_or(if digits { -0.065 * size } else { 2. } * self.dpi, |l| {
+                l.incoming
+            });
+            for (strip, key, from, to) in [
+                (outgoing, "Opacity", 1. - alpha, 0.),
+                (incoming, "Opacity", alpha, 1.),
+                (incoming, "Offset.Y", dy, 0.),
+                (outgoing, "Offset.Y", 0., line.map_or(0., |l| l.outgoing)),
+            ] {
+                if from == to {
+                    continue;
+                }
+                let animation = c.CreateScalarKeyFrameAnimation()?;
+                animation.InsertKeyFrame(0., from)?;
+                animation.InsertKeyFrameWithEasingFunction(1., to, easing)?;
+                let mut duration = animation.Duration()?;
+                duration.duration =
+                    line.map_or(if digits { 165 } else { 170 }, |l| l.ms as i64) * TICKS_PER_MS;
+                animation.SetDuration(duration)?;
+                strip.StartAnimation(&HSTRING::from(key), &animation)?;
+                CounterBank::inc(&counters.animation_creations);
+                CounterBank::inc(&counters.animation_starts);
+            }
+        }
+        Ok(())
+    }
+    fn press(
+        &mut self,
+        pressed: bool,
+        now: Instant,
+        motion: Motion,
+        instant: bool,
+        linear: &LinearEasingFunction,
+        counters: &CounterBank,
+    ) -> Result<bool> {
+        let scale = if pressed && !instant { 0.93 } else { 1. };
+        if self.feedback.is_none() && scale == 1. {
+            return Ok(false);
+        }
+        let key = HSTRING::from("Scale");
+        let vector = |v| Vector3 { x: v, y: v, z: 1. };
+        if instant {
+            self.sprite.StopAnimation(&key)?;
+            self.sprite.SetScale(vector(1.))?;
+            self.feedback = None;
+            return Ok(true);
+        }
+        if self.feedback.is_some_and(|(s, _)| s.target == scale) {
+            return Ok(false);
+        }
+        let duration = 240 * motion.stretch();
+        let (x, v) = self.feedback.map_or((1., 0.), |(s, start)| {
+            let t = now.saturating_duration_since(start).as_millis() as u64;
+            if t >= duration {
+                (s.target, 0.)
+            } else {
+                s.eval_at(t)
+            }
+        });
+        let spring = Motion {
+            profile: Profile::RESPONSIVE,
+            rate: 26.,
+            ..motion
+        }
+        .spring(x, scale, Some(v), false);
+        let anim = self.sprite.Compositor()?.CreateVector3KeyFrameAnimation()?;
+        for i in 0..=20 {
+            let value = if i == 20 {
+                scale
+            } else {
+                spring.position(duration * i / 20)
+            };
+            anim.InsertKeyFrameWithEasingFunction(i as f32 / 20., vector(value), linear)?;
+        }
+        let mut span = anim.Duration()?;
+        span.duration = duration as i64 * TICKS_PER_MS;
+        anim.SetDuration(span)?;
+        self.sprite.SetCenterPoint(Vector3 {
+            x: self.size_track.to.x / 2.,
+            y: self.size_track.to.y / 2.,
+            z: 0.,
+        })?;
+        self.sprite.SetScale(vector(scale))?;
+        self.sprite.StartAnimation(&key, &anim)?;
+        self.feedback = Some((spring, now));
+        CounterBank::inc(&counters.animation_creations);
+        CounterBank::inc(&counters.animation_starts);
+        Ok(true)
+    }
+}
+
 pub(super) struct ContentScene {
+    lyric_track_key: String,
+    lyric_index: i32,
+    #[cfg(test)]
+    pub(super) clock_fixture: Option<windows::Win32::Foundation::SYSTEMTIME>,
     ring: Option<ProgressRing>,
     reduced_motion: bool,
     previous_tab: Option<usize>,
     reveals: Reveals,
     offset: Vector3KeyFrameAnimation,
     size: Vector2KeyFrameAnimation,
+    linear: LinearEasingFunction,
     layers: HashMap<ElementId, RetainedLayer>,
     active_count: usize,
     brush_cache: BrushCache,
@@ -434,11 +899,16 @@ impl ContentScene {
         CounterBank::add(&counters.animation_creations, 2);
         Ok(Self {
             ring: None,
+            lyric_track_key: String::new(),
+            lyric_index: -1,
+            #[cfg(test)]
+            clock_fixture: None,
             reduced_motion: false,
             previous_tab: None,
             reveals: Reveals::new(c, counters)?,
             offset: c.CreateVector3KeyFrameAnimation()?,
             size: c.CreateVector2KeyFrameAnimation()?,
+            linear: c.CreateLinearEasingFunction()?,
             layers: HashMap::with_capacity(48),
             active_count: 0,
             brush_cache: BrushCache::new(),
@@ -452,6 +922,8 @@ impl ContentScene {
         container.Children()?.RemoveAll()?;
         self.ring = None;
         self.layers.clear();
+        self.lyric_track_key.clear();
+        self.lyric_index = -1;
         self.active_count = 0;
         self.brush_cache.clear();
         self.surface_cache.clear();
@@ -482,7 +954,7 @@ impl ContentScene {
         let volatile_bytes: usize = self
             .layers
             .values()
-            .filter_map(|l| l.owned_surface.as_ref())
+            .flat_map(|l| l.owned_surface.iter().chain(l.previous.iter()))
             .map(|(_, _, (w, h))| (*w as usize).saturating_mul(*h as usize).saturating_mul(4))
             .sum();
         self.surface_cache
@@ -541,6 +1013,8 @@ impl ContentScene {
         ui: &UiState,
         dpi: f32,
         animate_ms: u64,
+        motion: Motion,
+        room: impl Fn(f32) -> u64,
         counters: &CounterBank,
     ) -> Result<bool> {
         let sync_t0 = Instant::now();
@@ -549,7 +1023,45 @@ impl ContentScene {
         let build_t0 = Instant::now();
         let motion_changed = self.reduced_motion != ui.reduced_motion;
         self.reduced_motion = ui.reduced_motion;
-        let items = build_full_scene(ui);
+        let mut items = build_full_scene(ui);
+        let adjacent = !ui.lyric_track_key.is_empty()
+            && self.lyric_track_key == ui.lyric_track_key
+            && ui.lyric_index >= 0
+            && ui.lyric_index.checked_sub(1) == Some(self.lyric_index);
+        self.lyric_track_key.clone_from(&ui.lyric_track_key);
+        self.lyric_index = ui.lyric_index;
+        let center = |id| {
+            items
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| (i.rect.y + i.rect.h * 0.5) * dpi)
+        };
+        let active = center(ElementId::LyricsActive);
+        let above = active
+            .zip(center(ElementId::LyricsPrev))
+            .map_or(0., |(a, b)| a - b);
+        let below = active
+            .zip(center(ElementId::LyricsNext))
+            .map_or(0., |(a, b)| b - a);
+        let edge = 7. * ui.layout.ui_scale * dpi;
+        let split_clock = items.iter().any(|i| i.id == ElementId::ClockDigits(true));
+        let header_clock = items.iter().any(|i| i.id == ElementId::HeaderClock);
+        let clock_center = items
+            .iter()
+            .find(|i| i.id == ElementId::HeaderClock)
+            .map(|i| {
+                let (x, _, w, _) = super::components::canvas_rect(ui, i.rect, dpi);
+                x.round() + w.round() * 0.5
+            });
+        for item in &mut items {
+            item.id = item.ink.retained_id(item.id);
+            if item.id == ElementId::MiniRing {
+                item.id = ElementId::TimeRing;
+            }
+            if item.id == ElementId::CallIcon {
+                item.id = ElementId::HudAvatarContent;
+            }
+        }
         let tab = (ui.visual_state == crate::ui::view_model::visual_state::EXPANDED
             && !ui.mode_grid_open)
             .then(|| ui.grid_items.iter().position(|i| i.selected))
@@ -568,7 +1080,31 @@ impl ContentScene {
         );
 
         let now = Instant::now();
-        let easing = (animate_ms > 0).then(|| self.reveals.easing.clone());
+        let anchor = |id| {
+            self.layers
+                .get(&id)
+                .filter(|l| l.visible && l.opacity_track.sample(now) > 0.)
+                .map(|l| {
+                    let off = l.offset_track.sample(now);
+                    let sz = l.size_track.sample(now);
+                    (
+                        Vector3 {
+                            x: off.x + sz.x / 2.,
+                            y: off.y + sz.y / 2.,
+                            z: 0.,
+                        },
+                        l.offset_track,
+                        l.opacity_track.sample(now),
+                    )
+                })
+        };
+        let clock_anchor = anchor(if header_clock {
+            ElementId::CompactColon
+        } else {
+            ElementId::HeaderClock
+        });
+        let art_anchor = anchor(ElementId::Cover);
+        let ring_anchor = anchor(ElementId::TimeRing);
         let span_ticks = (animate_ms.max(1) as i64) * TICKS_PER_MS;
 
         let children = container.Children()?;
@@ -589,12 +1125,23 @@ impl ContentScene {
         }
         for item in items {
             active_ids.insert(item.id);
+            let entering = self
+                .layers
+                .get(&item.id)
+                .is_none_or(|l| !l.visible || l.opacity_track.sample(now) == 0.);
             let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
-            let px_dim = (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32);
+            let px_dim = if matches!(item.ink, Ink::Text { .. }) {
+                (w_px.ceil().max(1.0) as i32, h_px.ceil().max(1.0) as i32)
+            } else {
+                (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32)
+            };
             // Snap settled text & glyph sprites to integer physical pixels so fractional DPI
             // (125%, 150%) renders 1:1 without bilinear resampling blur.
-            let snap_px =
-                !item.id.animates_size() && matches!(item.ink, Ink::Text { .. } | Ink::Glyph(_, _));
+            let snap_px = !item.id.animates_size()
+                && matches!(
+                    item.ink,
+                    Ink::Text { .. } | Ink::Glyph(_, _) | Ink::Pill { .. }
+                );
             let target_off = Vector3 {
                 x: if snap_px { ox.round() } else { ox },
                 y: if snap_px { oy.round() } else { oy },
@@ -628,7 +1175,7 @@ impl ContentScene {
                     }
                 }
                 let was_exiting = existing.exiting;
-                let was_hidden = !existing.visible;
+                let was_hidden = !existing.visible || (was_exiting && entering);
                 if was_exiting {
                     existing.exiting = false;
                     existing.exit_end = None;
@@ -641,14 +1188,64 @@ impl ContentScene {
                     any_changed = true;
                 }
 
-                let ink_changed = ((motion_changed || was_hidden || was_exiting)
-                    && item.id == ElementId::TrackTitle)
+                // The compact atlas advances independently of incidental UI snapshots.
+                if matches!(item.id, ElementId::ClockDigits(_)) && !was_hidden && !was_exiting {
+                    if let (Ink::Text { text: old, .. }, Ink::Text { text: new, .. }) =
+                        (&mut existing.ink, &item.ink)
+                    {
+                        old.clone_from(new);
+                    }
+                }
+                let ink_changed = (motion_changed && matches!(item.id, ElementId::ClockDigits(_)))
+                    || ((motion_changed || was_hidden || was_exiting)
+                        && item.id == ElementId::TrackTitle)
                     || existing.ink != item.ink
                     || (existing.dpi - dpi).abs() > 0.01;
                 let size_repaint = !item.id.animates_size()
                     && !matches!(item.ink, Ink::Solid(_))
                     && existing.px_dim != px_dim;
 
+                let reset_digits = animate_ms == 0
+                    || was_hidden
+                    || was_exiting
+                    || (size_repaint
+                        && !matches!(item.id, ElementId::CompactLyric | ElementId::HeaderDate))
+                    || existing.dpi != dpi;
+                let line = lyric_motion(item.id, ui.reduced_motion, adjacent).map(|ms| {
+                    let (incoming, outgoing) = match item.id {
+                        ElementId::LyricsPrev => (above, -edge),
+                        ElementId::LyricsActive => (below, -above),
+                        ElementId::LyricsNext => (edge, -below),
+                        _ => (edge, -edge),
+                    };
+                    LineMotion {
+                        ms,
+                        incoming,
+                        outgoing,
+                    }
+                });
+                let can_swap = line.is_some() || lyric_motion(item.id, false, true).is_none();
+                let swap = match (&existing.ink, &item.ink) {
+                    (
+                        Ink::Text {
+                            text: old, size: a, ..
+                        },
+                        Ink::Text {
+                            text: new, size: b, ..
+                        },
+                    ) => swap_columns(item.id, old, new, can_swap && !reset_digits && a == b),
+                    _ => None,
+                };
+                if swap.is_some() {
+                    std::mem::swap(&mut existing.previous, &mut existing.owned_surface);
+                } else if reset_digits || ink_changed || size_repaint {
+                    existing.reset_text()?;
+                }
+                if item.id == ElementId::TimeMainDisplay && (ink_changed || reset_digits) {
+                    let instant = animate_ms == 0 || was_hidden || existing.dpi != dpi;
+                    existing.px_dim = px_dim;
+                    existing.resize_countdown(&item.ink, now, motion, instant, counters)?;
+                }
                 if ink_changed || size_repaint {
                     self.apply_ink(
                         c,
@@ -663,6 +1260,9 @@ impl ContentScene {
                         dpi,
                         counters,
                     )?;
+                    if let Some(changed) = swap {
+                        existing.swap_text(c, &changed, line, &self.reveals.easing, counters)?;
+                    }
                     existing.ink = item.ink;
                     existing.px_dim = px_dim;
                     existing.dpi = dpi;
@@ -670,24 +1270,44 @@ impl ContentScene {
                 }
 
                 let anim_t0 = Instant::now();
-                let live_off = existing.offset_track.sample(now);
+                let mut live_off = existing.offset_track.sample(now);
                 let live_sz = existing.size_track.sample(now);
+                if item.id.is_shared() && !item.id.animates_size() && !was_hidden {
+                    live_off.x += (live_sz.x - target_sz.x) * 0.5;
+                    live_off.y += (live_sz.y - target_sz.y) * 0.5;
+                }
                 let live_op = existing.opacity_track.sample(now);
 
                 let moved = (existing.offset_track.to.x - target_off.x).abs() > 0.25
-                    || (existing.offset_track.to.y - target_off.y).abs() > 0.25;
+                    || (existing.offset_track.to.y - target_off.y).abs() > 0.25
+                    || (item.id.is_shared() && !item.id.animates_size() && live_sz != target_sz);
                 if moved
                     || (animate_ms == 0 && existing.offset_track.is_in_flight(now))
                     || was_hidden
                 {
                     if drag.is_none() && !was_hidden && item.id.is_shared() {
-                        if let Some(ref ease) = easing {
+                        if animate_ms > 0 {
                             if existing.offset_track.is_in_flight(now) {
                                 CounterBank::inc(&counters.reversal_retargets);
                             }
                             let anim = &self.offset;
-                            anim.InsertKeyFrame(0.0, live_off)?;
-                            anim.InsertKeyFrameWithEasingFunction(1.0, target_off, ease)?;
+                            let old = existing.offset_track;
+                            let path = Path::new(
+                                motion,
+                                [live_off.x, live_off.y],
+                                [target_off.x, target_off.y],
+                                old.path
+                                    .filter(|_| old.is_in_flight(now))
+                                    .map(|p| (p, old.start)),
+                                now,
+                            );
+                            for (t, [x, y]) in path.frames(animate_ms) {
+                                anim.InsertKeyFrameWithEasingFunction(
+                                    t,
+                                    Vector3 { x, y, z: 0. },
+                                    &self.linear,
+                                )?;
+                            }
                             let mut dur = anim.Duration()?;
                             dur.duration = span_ticks;
                             anim.SetDuration(dur)?;
@@ -697,6 +1317,7 @@ impl ContentScene {
                                 .StartAnimation(&HSTRING::from("Offset"), anim)?;
                             CounterBank::inc(&counters.animation_starts);
                             existing.offset_track = Vec3Track {
+                                path: Some(path),
                                 from: live_off,
                                 to: target_off,
                                 start: now,
@@ -722,13 +1343,31 @@ impl ContentScene {
                     || was_hidden
                 {
                     if !was_hidden && item.id.animates_size() {
-                        if let Some(ref ease) = easing {
+                        if animate_ms > 0 {
                             if existing.size_track.is_in_flight(now) {
                                 CounterBank::inc(&counters.reversal_retargets);
                             }
                             let anim = &self.size;
-                            anim.InsertKeyFrame(0.0, live_sz)?;
-                            anim.InsertKeyFrameWithEasingFunction(1.0, target_sz, ease)?;
+                            let old = existing.size_track;
+                            let path = Path::new(
+                                motion,
+                                [live_sz.x, live_sz.y],
+                                [target_sz.x, target_sz.y],
+                                old.path
+                                    .filter(|_| old.is_in_flight(now))
+                                    .map(|p| (p, old.start)),
+                                now,
+                            );
+                            for (t, [x, y]) in path.frames(animate_ms) {
+                                anim.InsertKeyFrameWithEasingFunction(
+                                    t,
+                                    Vector2 {
+                                        x: x.max(0.),
+                                        y: y.max(0.),
+                                    },
+                                    &self.linear,
+                                )?;
+                            }
                             let mut dur = anim.Duration()?;
                             dur.duration = span_ticks;
                             anim.SetDuration(dur)?;
@@ -738,7 +1377,7 @@ impl ContentScene {
                                 .StartAnimation(&HSTRING::from("Size"), anim)?;
                             CounterBank::inc(&counters.animation_starts);
                             existing.size_track = Vec2Track {
-                                from: live_sz,
+                                path: Some(path),
                                 to: target_sz,
                                 start: now,
                                 duration_ms: animate_ms,
@@ -769,6 +1408,7 @@ impl ContentScene {
                         start_op,
                         item.opacity,
                         item.reveal,
+                        entrance(ui, item.id, item.reveal, motion, &room),
                         was_hidden,
                         now,
                         animate_ms,
@@ -814,6 +1454,7 @@ impl ContentScene {
                     0.,
                     item.opacity,
                     item.reveal,
+                    entrance(ui, item.id, item.reveal, motion, &room),
                     true,
                     now,
                     animate_ms,
@@ -827,6 +1468,11 @@ impl ContentScene {
                 self.layers.insert(
                     item.id,
                     RetainedLayer {
+                        strips: Vec::new(),
+                        previous: None,
+                        countdown_size: None,
+                        feedback: None,
+                        loop_active: false,
                         pulse,
                         sprite,
                         visible: true,
@@ -843,13 +1489,100 @@ impl ContentScene {
                 );
                 any_changed = true;
             }
-            if let Some(layer) = self.layers.get(&item.id) {
+            if let Some(layer) = self.layers.get_mut(&item.id) {
+                let pressed = control(item.id, ui) == Some(ui.pressed);
+                any_changed |= layer.press(
+                    pressed,
+                    now,
+                    motion,
+                    animate_ms == 0,
+                    &self.linear,
+                    counters,
+                )?;
                 let sprite = &layer.sprite;
+                let handoff = match item.id {
+                    ElementId::HeaderDate if header_clock => clock_anchor,
+                    ElementId::HeaderClock if header_clock => clock_anchor,
+                    ElementId::ClockDigits(_) | ElementId::CompactColon if split_clock => {
+                        clock_anchor
+                    }
+                    ElementId::Cover if slide != 0. => ring_anchor.filter(|a| a.2 > 0.25),
+                    ElementId::TimeRing if slide != 0. => art_anchor.filter(|a| a.2 > 0.25),
+                    _ => None,
+                };
+                if let Some((center, prior, alpha)) = handoff.filter(|_| entering && animate_ms > 0)
+                {
+                    let mut from = Vector3 {
+                        x: center.x - target_sz.x / 2.,
+                        y: center.y - target_sz.y / 2.,
+                        z: 0.,
+                    };
+                    if item.id == ElementId::HeaderDate {
+                        from.x = target_off.x + center.x - clock_center.unwrap_or(center.x);
+                    }
+                    if matches!(
+                        item.id,
+                        ElementId::ClockDigits(_)
+                            | ElementId::CompactColon
+                            | ElementId::HeaderClock
+                    ) {
+                        if item.id != ElementId::HeaderClock {
+                            from.x += target_off.x + target_sz.x / 2.
+                                - (ui.body_x + ui.body_w / 2.) * dpi;
+                        }
+                        sprite.StopAnimation(&self.reveals.opacity)?;
+                        sprite.SetOpacity(alpha)?;
+                        layer.pulse = None;
+                        layer.opacity_track = self.reveals.show(
+                            sprite,
+                            &mut layer.pulse,
+                            &mut pass,
+                            alpha,
+                            1.,
+                            item.reveal,
+                            entrance(ui, item.id, item.reveal, motion, &room),
+                            false,
+                            now,
+                            animate_ms,
+                            counters,
+                        )?;
+                    }
+                    let path = Path::new(
+                        motion,
+                        [from.x, from.y],
+                        [target_off.x, target_off.y],
+                        prior
+                            .path
+                            .filter(|_| prior.is_in_flight(now))
+                            .map(|p| (p, prior.start)),
+                        now,
+                    );
+                    let anim = &self.offset;
+                    for (t, [x, y]) in path.frames(animate_ms) {
+                        anim.InsertKeyFrameWithEasingFunction(
+                            t,
+                            Vector3 { x, y, z: 0. },
+                            &self.linear,
+                        )?;
+                    }
+                    let mut span = anim.Duration()?;
+                    span.duration = span_ticks;
+                    anim.SetDuration(span)?;
+                    sprite.StartAnimation(&HSTRING::from("Offset"), anim)?;
+                    layer.offset_track = Vec3Track {
+                        path: Some(path),
+                        from,
+                        to: target_off,
+                        start: now,
+                        duration_ms: animate_ms,
+                    };
+                    CounterBank::inc(&counters.animation_starts);
+                }
                 if item.id == ElementId::TimeRing {
-                    if self.ring.as_ref().is_none_or(|r| r.size != target_sz) {
+                    if self.ring.is_none() {
                         self.ring = Some(ProgressRing::new(c, sprite, target_sz)?);
                     }
-                    if let Some(ring) = &self.ring {
+                    if let Some(ring) = &mut self.ring {
                         ring.sync(c, ui)?;
                     }
                 }
@@ -858,6 +1591,9 @@ impl ContentScene {
                     sprite.SetOffset(target_off)?;
                 }
                 if slide != 0.
+                    && !layer.offset_track.is_in_flight(now)
+                    && layer.opacity_track.from == 0.
+                    && layer.opacity_track.start >= now
                     && !matches!(
                         item.id,
                         ElementId::HeaderSettingsIcon
@@ -867,28 +1603,48 @@ impl ContentScene {
                             | ElementId::HeaderModeDot(_)
                     )
                 {
-                    let anim = c.CreateVector3KeyFrameAnimation()?;
-                    let linear = c.CreateLinearEasingFunction()?;
-                    for i in 0..=40 {
-                        let u = i as f32 / 40.;
+                    let anim = &self.offset;
+                    let from = Vector3 {
+                        x: target_off.x + slide,
+                        ..target_off
+                    };
+                    let path = Path::new(
+                        motion,
+                        [from.x, from.y],
+                        [target_off.x, target_off.y],
+                        None,
+                        now,
+                    );
+                    for (t, [x, y]) in path.frames(animate_ms) {
                         anim.InsertKeyFrameWithEasingFunction(
-                            u,
-                            Vector3 {
-                                x: target_off.x + slide * (1. - super::shell::spring_progress(u)),
-                                ..target_off
-                            },
-                            &linear,
+                            t,
+                            Vector3 { x, y, z: 0. },
+                            &self.linear,
                         )?;
                     }
                     let mut span = anim.Duration()?;
-                    span.duration = super::shell::SETTLE_MS as i64 * TICKS_PER_MS;
+                    span.duration = span_ticks;
                     anim.SetDuration(span)?;
-                    sprite.StartAnimation(&HSTRING::from("Offset"), &anim)?;
+                    sprite.StartAnimation(&HSTRING::from("Offset"), anim)?;
+                    layer.offset_track = Vec3Track {
+                        path: Some(path),
+                        from,
+                        to: target_off,
+                        start: now,
+                        duration_ms: animate_ms,
+                    };
+                    CounterBank::inc(&counters.animation_starts);
                 }
                 if matches!(
                     item.id,
                     ElementId::MascotEye(_) | ElementId::VisualizerBar(_)
                 ) {
+                    let active = !ui.reduced_motion
+                        && (!matches!(item.id, ElementId::VisualizerBar(_)) || ui.playing);
+                    if layer.loop_active == active {
+                        continue;
+                    }
+                    layer.loop_active = active;
                     let scale = HSTRING::from("Scale");
                     sprite.StopAnimation(&scale)?;
                     sprite.SetScale(Vector3 {
@@ -925,7 +1681,7 @@ impl ContentScene {
                         y: h_px / 2.,
                         z: 0.,
                     })?;
-                    if !ui.reduced_motion {
+                    if active {
                         let anim = c.CreateVector3KeyFrameAnimation()?;
                         let mut span = anim.Duration()?;
                         if let ElementId::VisualizerBar(i) = item.id {
@@ -997,20 +1753,30 @@ impl ContentScene {
         } else {
             PulseState::Free
         };
-        let exit_ms = (animate_ms / 2).clamp(60, 95);
         for (&id, layer) in &mut self.layers {
             if !active_ids.contains(&id) && layer.visible {
+                if layer.loop_active {
+                    layer.sprite.StopAnimation(&HSTRING::from("Scale"))?;
+                    layer.sprite.StopAnimation(&HSTRING::from("AnchorPoint"))?;
+                    layer.loop_active = false;
+                }
                 if id == ElementId::TrackTitle && !layer.exiting {
                     if let Some((_, brush, _)) = layer.owned_surface.as_ref() {
                         brush.StopAnimation(&HSTRING::from("Offset"))?;
                     }
                 }
                 if id == ElementId::TimeRing && !layer.exiting {
-                    if let Some(ring) = &self.ring {
+                    if let Some(ring) = &mut self.ring {
+                        ring.running_until = None;
                         ring.arc.StopAnimation(&HSTRING::from("TrimEnd"))?;
                     }
                 }
-                if animate_ms == 0 || (layer.exiting && layer.exit_end.is_none_or(|e| now >= e)) {
+                if animate_ms == 0
+                    || (header_clock
+                        && matches!(id, ElementId::ClockDigits(_) | ElementId::CompactColon))
+                    || (split_clock && id == ElementId::HeaderClock)
+                    || (layer.exiting && layer.exit_end.is_none_or(|e| now >= e))
+                {
                     if layer.pulse.is_none() {
                         let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
                     }
@@ -1040,7 +1806,7 @@ impl ContentScene {
                             .StartAnimation(&HSTRING::from("Scale"), &perk)?;
                     }
                     let live_op = layer.opacity_track.sample(now);
-                    if live_op <= 0.02 {
+                    if live_op <= 0. {
                         if layer.pulse.is_none() {
                             let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
                         }
@@ -1052,10 +1818,31 @@ impl ContentScene {
                         CounterBank::inc(&counters.layer_hides);
                     } else {
                         let anim_t0 = Instant::now();
+                        let shared = matches!(
+                            id,
+                            ElementId::TimeRing
+                                | ElementId::Cover
+                                | ElementId::HeaderClock
+                                | ElementId::HeaderDate
+                                | ElementId::TimeMainDisplay
+                                | ElementId::CallIcon
+                                | ElementId::BatteryRing(_)
+                        );
+                        let exit_ms = ((if shared { 68. } else { 62. }) * motion.profile.fade
+                            / 144.
+                            * live_op.sqrt()
+                            * motion.stretch() as f32)
+                            .round()
+                            .max(1.) as u64;
+                        let mut independent = PulseState::Occupied;
                         layer.opacity_track = self.reveals.fade_out(
                             &layer.sprite,
                             &mut layer.pulse,
-                            &mut exit_pulse,
+                            if shared {
+                                &mut independent
+                            } else {
+                                &mut exit_pulse
+                            },
                             live_op,
                             now,
                             exit_ms,
@@ -1242,6 +2029,7 @@ impl ContentScene {
                 text,
                 size,
                 weight,
+                tracking,
                 color,
                 align,
                 wrap,
@@ -1257,16 +2045,22 @@ impl ContentScene {
                     if !self.reduced_motion {
                         let mut metrics =
                             windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
-                        unsafe {
-                            write
-                                .CreateTextLayout(
-                                    &text.encode_utf16().collect::<Vec<_>>(),
-                                    &fmt,
-                                    65536.,
-                                    h,
-                                )?
-                                .GetMetrics(&mut metrics)?;
-                        }
+                        let layout = unsafe {
+                            write.CreateTextLayout(
+                                &text.encode_utf16().collect::<Vec<_>>(),
+                                &fmt,
+                                65536.,
+                                h,
+                            )
+                        }?;
+                        crate::shell::geometry::apply_text_features(
+                            write,
+                            &layout,
+                            text,
+                            *tracking,
+                            unsafe { fmt.GetFontSize() },
+                        )?;
+                        unsafe { layout.GetMetrics(&mut metrics)? };
                         if metrics.width + pad_left > w {
                             let fade = (12. * dpi).min(w * 0.2);
                             let width = (metrics.width.ceil() + pad_left + fade).min(8192.);
@@ -1293,6 +2087,7 @@ impl ContentScene {
                                     h,
                                     text,
                                     &fmt,
+                                    *tracking,
                                     *color,
                                 )
                             })?;
@@ -1350,6 +2145,8 @@ impl ContentScene {
                 // compositor. No Win32 clock deadline is needed while compact.
                 if let ElementId::ClockDigits(hour) = id {
                     let lt = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+                    #[cfg(test)]
+                    let lt = self.clock_fixture.unwrap_or(lt);
                     let (count, step, first) = if hour {
                         (24, 3600000i64, lt.wHour as i32)
                     } else {
@@ -1382,6 +2179,7 @@ impl ContentScene {
                                 h,
                                 &format!("{:02}", (first + i) % count),
                                 &fmt,
+                                *tracking,
                                 *color,
                             )?;
                         }
@@ -1392,18 +2190,29 @@ impl ContentScene {
                     brush.SetVerticalAlignmentRatio(0.)?;
                     let ticks = c.CreateVector2KeyFrameAnimation()?;
                     let hold = c.CreateStepEasingFunctionWithStepCount(1)?;
+                    hold.SetIsFinalStepSingleFrame(true)?;
                     ticks.InsertKeyFrame(0., Vector2::default())?;
                     let period = step * count as i64;
                     for i in 1..=count {
                         let fraction = (step * i as i64 - elapsed) as f32 / period as f32;
+                        let y = -h * (i % count) as f32;
+                        let settle = fraction + 165. / period as f32;
+                        let slide = !self.reduced_motion && settle < 1.;
                         ticks.InsertKeyFrameWithEasingFunction(
                             fraction,
                             Vector2 {
                                 x: 0.,
-                                y: -h * (i % count) as f32,
+                                y: if slide { y - 0.065 * size * dpi } else { y },
                             },
                             &hold,
                         )?;
+                        if slide {
+                            ticks.InsertKeyFrameWithEasingFunction(
+                                settle,
+                                Vector2 { x: 0., y },
+                                &self.reveals.easing,
+                            )?;
+                        }
                     }
                     let mut duration = ticks.Duration()?;
                     duration.duration = period * TICKS_PER_MS;
@@ -1411,7 +2220,7 @@ impl ContentScene {
                     ticks.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
                     brush.StartAnimation(&HSTRING::from("Offset"), &ticks)?;
                     sprite.SetBrush(&brush)?;
-                    *owned_surface = Some((surface, brush, px_dim));
+                    *owned_surface = Some((surface, brush, (px_dim.0, px_dim.1 * count)));
                     return Ok(());
                 }
                 if id.is_volatile_text() {
@@ -1443,7 +2252,7 @@ impl ContentScene {
                                 dc.SetDpi(96.0, 96.0);
                                 dc.Clear(None);
                             }
-                            paint_text_dc(write, dc, ox, oy, w, h, text, &fmt, *color)
+                            paint_text_dc(write, dc, ox, oy, w, h, text, &fmt, *tracking, *color)
                         })?;
                         sprite.SetBrush(brush)?;
                     }
@@ -1475,6 +2284,7 @@ impl ContentScene {
                             h,
                             text,
                             &fmt,
+                            *tracking,
                             *color,
                         )
                     },
@@ -1511,11 +2321,139 @@ impl ContentScene {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn lyric_motion_timing() {
+        use ElementId::*;
+        for (id, ms) in [
+            (CompactLyric, 300),
+            (LyricsPrev, 380),
+            (LyricsActive, 380),
+            (LyricsNext, 380),
+        ] {
+            assert_eq!(lyric_motion(id, false, true), Some(ms));
+            assert_eq!(lyric_motion(id, true, true), None);
+            assert_eq!(lyric_motion(id, false, false), None);
+        }
+        assert_eq!(lyric_motion(TimeMainDisplay, false, true), None);
+    }
+    #[test]
+    fn only_changed_text_animates() {
+        use ElementId::*;
+        for id in [
+            CompactLyric,
+            LyricsPrev,
+            LyricsActive,
+            LyricsNext,
+            HeaderDate,
+        ] {
+            assert_eq!(swap_columns(id, "one", "two", true), Some(vec![true]));
+            assert_eq!(swap_columns(id, "one", "one", true), None);
+            assert_eq!(swap_columns(id, "one", "two", false), None);
+        }
+        for id in [HeaderClock, TimeMainDisplay] {
+            assert_eq!(
+                swap_columns(id, "09:54", "09:53", true),
+                Some(vec![false, false, false, false, true])
+            );
+            assert_eq!(
+                swap_columns(id, "09:59", "10:00", true),
+                Some(vec![true, true, false, true, true])
+            );
+            assert_eq!(swap_columns(id, "09:54", "09:53", false), None);
+        }
+    }
+    #[test]
+    fn interrupted_opacity_samples_quadratic_reveal() {
+        let start = Instant::now();
+        let fade = ScalarTrack {
+            from: 0.,
+            to: 1.,
+            start,
+            duration_ms: 144,
+        };
+        assert!((fade.sample(start + Duration::from_millis(72)) - 0.75).abs() < 0.0001);
+    }
+    #[test]
+    fn notification_anchors_follow_moving_shell() {
+        for id in [
+            ElementId::Indicator(super::super::components::GlyphKind::Mic(false)),
+            ElementId::HudAvatar,
+            ElementId::BatteryRing(0),
+            ElementId::TimeRing,
+        ] {
+            assert!(id.is_shared());
+        }
+    }
+    #[test]
+    fn groups_wait_for_room_and_shared_elements_keep_their_stagger() {
+        use super::super::components::RevealGroup::*;
+        let ui = UiState {
+            visual_state: crate::ui::view_model::visual_state::EXPANDED,
+            ..Default::default()
+        };
+        let m = Motion::default();
+        let room = |_: f32| 103;
+        assert_eq!(
+            entrance(&ui, ElementId::PlaybackBtnIcon(2), Controls, m, &room).delay,
+            103
+        );
+        assert_eq!(entrance(&ui, ElementId::Cover, Shared, m, &room).delay, 32);
+        assert_eq!(
+            entrance(&ui, ElementId::HoverPill(12), Shared, m, &room).delay,
+            0
+        );
+        assert_eq!(
+            entrance(&ui, ElementId::HeaderDate, Shared, m, &room).delay,
+            72
+        );
+    }
+    #[test]
+    fn low_battery_has_no_press_feedback() {
+        use crate::core::model::HudKind;
+        let ui = UiState {
+            hud: Some(crate::ui::view_model::HudView {
+                kind: HudKind::LowBattery,
+                value_pct: 5,
+                flag: false,
+            }),
+            ..Default::default()
+        };
+        for i in 0..2 {
+            for id in [ElementId::DoneLabel(i), ElementId::DoneAction(i)] {
+                assert_eq!(control(id, &ui), None);
+            }
+        }
+    }
+    #[test]
+    fn unrelated_indicators_never_share_a_retained_layer() {
+        use super::super::components::GlyphKind::*;
+        let id = |g| Ink::Glyph(g, (255, 255, 255, 255)).retained_id(ElementId::HudIcon);
+        assert_ne!(id(Pause), id(Mic(true)));
+        assert_ne!(id(Battery), id(Complete));
+        assert_eq!(id(Mic(true)), id(Mic(false)));
+        assert_eq!(id(Battery), id(Cell(35, true)));
+    }
+    #[test]
+    fn retarget_shared_anchor_carries_both_velocity_components() {
+        let t = Instant::now();
+        let p = Path::new(Motion::default(), [10., 36.], [100., 18.], None, t);
+        let next = Path::new(
+            Motion::default(),
+            p.at(73),
+            [10., 36.],
+            Some((p, t)),
+            t + Duration::from_millis(73),
+        );
+        for i in 0..2 {
+            assert_eq!(p.0[i].eval_at(73), next.0[i].eval_at(0));
+        }
+    }
 
     #[test]
     fn vec3_track_samples_mid_flight_for_continuous_reversal() {
         let t0 = Instant::now() - Duration::from_millis(100);
         let tr = Vec3Track {
+            path: None,
             from: Vector3 {
                 x: 0.0,
                 y: 0.0,

@@ -817,19 +817,15 @@ impl Worker {
         } else {
             0
         };
-        let mut pos_sec = if pos_t > start_t {
-            (pos_t - start_t) / 10_000_000
-        } else {
-            0
-        };
-        if playing && last_updated_100ns > 0 && (dur_sec > 0 || pos_sec > 0) {
+        let mut pos_ms = pos_t.saturating_sub(start_t).max(0) / 10_000;
+        if playing && last_updated_100ns > 0 && (dur_sec > 0 || pos_ms > 0) {
             let ft = unsafe { GetSystemTimeAsFileTime() };
             let now_100ns = (((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)) as i64;
             if now_100ns > last_updated_100ns {
-                let age_sec = (now_100ns - last_updated_100ns) / 10_000_000;
+                let age_ms = (now_100ns - last_updated_100ns) / 10_000;
                 let max_age = if dur_sec > 0 { dur_sec } else { 86400 };
-                if age_sec >= 0 && age_sec <= max_age {
-                    pos_sec = pos_sec.saturating_add(age_sec);
+                if age_ms <= max_age * 1000 {
+                    pos_ms = pos_ms.saturating_add(age_ms);
                 }
             }
         }
@@ -838,6 +834,7 @@ impl Worker {
         } else {
             0u32
         };
+        let pos_sec = pos_ms / 1000;
         let position_sec = if duration_sec > 0 {
             pos_sec.clamp(0, duration_sec as i64) as u32
         } else if pos_sec > 0 {
@@ -909,6 +906,7 @@ impl Worker {
             cover_rgba: self.cached_rgba.clone(),
             cover_hash: self.cached_thumb_hash,
             anchor_position_sec,
+            anchor_fraction_ms: (pos_ms % 1000) as u16,
             anchor_mono_ms,
         };
 
@@ -1251,6 +1249,9 @@ fn media_equal(a: &Option<MediaTrack>, b: &Option<MediaTrack>) -> bool {
                 && x.cover_rgba == y.cover_rgba
                 && x.cover_hash == y.cover_hash
                 && x.anchor_position_sec == y.anchor_position_sec
+                && x.anchor_fraction_ms == y.anchor_fraction_ms
+                // An identical timestamp sampled later during playback can be a rewind.
+                && (!x.playing || (x.duration_sec==0 && x.position_sec==0 && x.anchor_fraction_ms==0) || x.anchor_mono_ms==y.anchor_mono_ms)
         }
         _ => false,
     }
@@ -1344,7 +1345,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_equality_ignores_monotonic_anchor_only() {
+    fn snapshot_equality_distinguishes_rewinds_from_paused_refreshes() {
         let base = GsmtcSnapshot {
             media: Some(MediaTrack {
                 title: "Song".into(),
@@ -1366,6 +1367,13 @@ mod tests {
         let mut anchor_moved = base.clone();
         anchor_moved.media.as_mut().unwrap().anchor_mono_ms = 999;
         assert!(snapshots_equal(&base, &anchor_moved));
+        let mut resumed = base.clone();
+        resumed.media.as_mut().unwrap().playing = true;
+        let mut seek = resumed.clone();
+        seek.media.as_mut().unwrap().anchor_mono_ms = 5100;
+        assert!(!snapshots_equal(&resumed, &seek));
+        anchor_moved.media.as_mut().unwrap().anchor_fraction_ms = 550;
+        assert!(!snapshots_equal(&base, &anchor_moved));
 
         let mut position_changed = base.clone();
         position_changed.media.as_mut().unwrap().position_sec = 13;

@@ -281,16 +281,11 @@ impl TextFormatCache {
         if self.entries.len() >= MAX_TEXT_FORMAT_CACHE {
             self.entries.clear();
         }
-        let dw_weight = match weight {
-            700.. => DWRITE_FONT_WEIGHT_BOLD,
-            600..=699 => DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            500..=599 => DWRITE_FONT_WEIGHT_MEDIUM,
-            _ => DWRITE_FONT_WEIGHT_NORMAL,
-        };
+        let dw_weight = DWRITE_FONT_WEIGHT(weight.clamp(100, 900) as i32);
         // SAFETY: `write` is owned by `Device` for the lifetime of the call.
         let fmt = unsafe {
             let f = write.CreateTextFormat(
-                w!("Segoe UI"),
+                w!("Segoe UI Variable"),
                 None,
                 dw_weight,
                 DWRITE_FONT_STYLE_NORMAL,

@@ -67,7 +67,7 @@ const ID_CARD_NOTCH: i32 = 3212;
 const ID_CARD_CAPSULE: i32 = 3205;
 const ID_SCALE_90: i32 = 3206;
 const ID_SCALE_100: i32 = 3207;
-const ID_SCALE_115: i32 = 3208;
+const ID_SCALE_120: i32 = 3208;
 const ID_LANG_ID: i32 = 3209;
 const ID_LANG_EN: i32 = 3210;
 const ID_CHK_REDUCED: i32 = 3211;
@@ -85,7 +85,8 @@ const ID_BTN_MONITOR: i32 = 3401;
 const ID_HOVER_60: i32 = 3402;
 const ID_HOVER_100: i32 = 3403;
 const ID_HOVER_200: i32 = 3404;
-const ID_CHK_AUTO_HIDE_FS: i32 = 3405;
+const ID_HOVER_290: i32 = 3405;
+const ID_CHK_AUTO_HIDE_FS: i32 = 3499;
 const ID_FS_SMART_PEEK: i32 = 3406;
 const ID_FS_TOTAL_HIDE: i32 = 3407;
 const ID_CHK_STARTUP: i32 = 3408;
@@ -196,7 +197,7 @@ pub struct SettingsLabels {
     pub row_scale: String,
     pub scale_90: String,
     pub scale_100: String,
-    pub scale_115: String,
+    pub scale_120: String,
     pub row_language: String,
     pub lang_id: String,
     pub lang_en: String,
@@ -247,7 +248,7 @@ impl SettingsLabels {
                 row_scale: "Scale".into(),
                 scale_90: "90%".into(),
                 scale_100: "100%".into(),
-                scale_115: "115%".into(),
+                scale_120: "120%".into(),
                 row_language: "Language".into(),
                 lang_id: "Indonesia".into(),
                 lang_en: "English".into(),
@@ -297,7 +298,7 @@ impl SettingsLabels {
                 row_scale: "Skala".into(),
                 scale_90: "90%".into(),
                 scale_100: "100%".into(),
-                scale_115: "115%".into(),
+                scale_120: "120%".into(),
                 row_language: "Bahasa".into(),
                 lang_id: "Indonesia".into(),
                 lang_en: "English".into(),
@@ -366,7 +367,7 @@ impl Default for SettingsState {
             shape: 0,
             skin: 0,
             widget_order: [PanelTab::Music, PanelTab::Time, PanelTab::Device],
-            scale: 0,
+            scale: 1,
             language: 0,
             hide_when_idle: false,
             reduced_motion: false,
@@ -375,7 +376,7 @@ impl Default for SettingsState {
             lyrics_online_enabled: true,
             monitor_device: String::new(),
             monitors: Vec::new(),
-            hover_open_delay_ms: 100,
+            hover_open_delay_ms: 290,
             auto_hide_fullscreen: true,
             fullscreen_style: FullscreenStyle::SmartPeek,
             startup_enabled: false,
@@ -488,7 +489,7 @@ struct WindowHost {
 
     // Tab 2: Perilaku
     btn_monitor: HWND,
-    btn_hover: [HWND; 3],
+    btn_hover: [HWND; 4],
     chk_auto_hide_fs: HWND,
     btn_fs_smart: HWND,
     btn_fs_total: HWND,
@@ -544,6 +545,7 @@ impl WindowHost {
                 self.btn_hover[0],
                 self.btn_hover[1],
                 self.btn_hover[2],
+                self.btn_hover[3],
                 self.chk_auto_hide_fs,
                 self.btn_fs_smart,
                 self.btn_fs_total,
@@ -651,6 +653,7 @@ impl WindowHost {
             self.btn_hover[0],
             self.btn_hover[1],
             self.btn_hover[2],
+            self.btn_hover[3],
             self.chk_auto_hide_fs,
             self.btn_fs_smart,
             self.btn_fs_total,
@@ -794,7 +797,7 @@ impl SettingsHost {
             chk_lyrics: HWND::default(),
             chk_lyrics_online: HWND::default(),
             btn_monitor: HWND::default(),
-            btn_hover: [HWND::default(); 3],
+            btn_hover: [HWND::default(); 4],
             chk_auto_hide_fs: HWND::default(),
             btn_fs_smart: HWND::default(),
             btn_fs_total: HWND::default(),
@@ -915,7 +918,7 @@ impl SettingsHost {
             let chip_start_x = CONTENT_X + CONTENT_W - 14.0 - chip_total_w;
             let chip_gap = 6.0;
             let sc_w = (chip_total_w - chip_gap * 2.0) / 3.0;
-            for (i, &id) in [ID_SCALE_90, ID_SCALE_100, ID_SCALE_115].iter().enumerate() {
+            for (i, &id) in [ID_SCALE_90, ID_SCALE_100, ID_SCALE_120].iter().enumerate() {
                 h.btn_scale[i] = create_owner_btn(
                     hwnd,
                     hinst,
@@ -1017,8 +1020,8 @@ impl SettingsHost {
                 h.font_body,
             );
 
-            let hover_ids = [ID_HOVER_60, ID_HOVER_100, ID_HOVER_200];
-            let hv_w = (mon_w - chip_gap * 2.0) / 3.0;
+            let hover_ids = [ID_HOVER_60, ID_HOVER_100, ID_HOVER_200, ID_HOVER_290];
+            let hv_w = (mon_w - chip_gap * 3.0) / 4.0;
             for (i, &id) in hover_ids.iter().enumerate() {
                 h.btn_hover[i] = create_owner_btn(
                     hwnd,
@@ -1705,9 +1708,9 @@ unsafe fn paint_active_tab_chrome(hdc: HDC, host: &WindowHost) {
                 198.0,
                 &l.row_scale,
                 Some(if en {
-                    "Overall panel size (90% default)"
+                    "Follows display DPI (default 100%)"
                 } else {
-                    "Ukuran keseluruhan panel (default 90%)"
+                    "Mengikuti DPI layar (default 100%)"
                 }),
             );
             draw_hline(hdc, div_l, div_r, s(352.0), COLOR_DIVIDER);
@@ -2193,12 +2196,12 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
             );
         }
-        ID_SCALE_90 | ID_SCALE_100 | ID_SCALE_115 => {
-            let idx = (id - ID_SCALE_90).clamp(0, 2);
+        ID_SCALE_90 | ID_SCALE_100 | ID_SCALE_120 => {
+            let idx = id - ID_SCALE_90;
             let label = match idx {
                 0 => &state.labels.scale_90,
                 1 => &state.labels.scale_100,
-                _ => &state.labels.scale_115,
+                _ => &state.labels.scale_120,
             };
             draw_segmented_chip(host, hdc, rc, label, state.scale == idx, pressed);
         }
@@ -2285,8 +2288,8 @@ unsafe fn paint_owner_item(host: &WindowHost, dis: &DRAWITEMSTRUCT) {
                 (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
             );
         }
-        ID_HOVER_60 | ID_HOVER_100 | ID_HOVER_200 => {
-            let idx = (id - ID_HOVER_60).clamp(0, 2) as usize;
+        ID_HOVER_60..=ID_HOVER_290 => {
+            let idx = (id - ID_HOVER_60) as usize;
             let ms = HOVER_DELAY_PRESETS_MS[idx];
             draw_segmented_chip(
                 host,
@@ -2628,7 +2631,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     ID_CARD_CAPSULE => host.emit(SettingsAction::SetShape(1)),
                     ID_SCALE_90 => host.emit(SettingsAction::SetScale(0)),
                     ID_SCALE_100 => host.emit(SettingsAction::SetScale(1)),
-                    ID_SCALE_115 => host.emit(SettingsAction::SetScale(2)),
+                    ID_SCALE_120 => host.emit(SettingsAction::SetScale(2)),
                     ID_LANG_ID => host.emit(SettingsAction::SetLanguage(0)),
                     ID_LANG_EN => host.emit(SettingsAction::SetLanguage(1)),
                     ID_CHK_REDUCED => {
@@ -2664,14 +2667,8 @@ unsafe extern "system" fn settings_wnd_proc(
                         };
                         host.emit(SettingsAction::SetMonitorDevice(next));
                     }
-                    ID_HOVER_60 => host.emit(SettingsAction::SetHoverOpenDelayMs(
-                        HOVER_DELAY_PRESETS_MS[0],
-                    )),
-                    ID_HOVER_100 => host.emit(SettingsAction::SetHoverOpenDelayMs(
-                        HOVER_DELAY_PRESETS_MS[1],
-                    )),
-                    ID_HOVER_200 => host.emit(SettingsAction::SetHoverOpenDelayMs(
-                        HOVER_DELAY_PRESETS_MS[2],
+                    ID_HOVER_60..=ID_HOVER_290 => host.emit(SettingsAction::SetHoverOpenDelayMs(
+                        HOVER_DELAY_PRESETS_MS[(id - ID_HOVER_60) as usize],
                     )),
                     ID_CHK_AUTO_HIDE_FS => {
                         let next = !host.state.borrow().auto_hide_fullscreen;
@@ -2771,12 +2768,12 @@ mod tests {
     #[test]
     fn default_settings_state_matches_fase4_defaults() {
         let s = SettingsState::default();
-        assert_eq!(s.scale, 0);
+        assert_eq!(s.scale, 1);
         assert_eq!(
             s.widget_order,
             [PanelTab::Music, PanelTab::Time, PanelTab::Device]
         );
-        assert_eq!(s.hover_open_delay_ms, 100);
+        assert_eq!(s.hover_open_delay_ms, 290);
         assert!(s.auto_hide_fullscreen);
         assert_eq!(s.fullscreen_style, FullscreenStyle::SmartPeek);
         assert!(!s.lyrics_enabled);

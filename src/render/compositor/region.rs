@@ -140,7 +140,7 @@ pub(super) fn fill_input_region_points(points: &mut Vec<POINT>, key: RegionKey) 
         } else if s < 0 && t < r as f32 {
             arc(r, r as f32 - t)
         } else if s > 0 && t < s as f32 {
-            -(s as f32) * crate::core::layout::corner_y(1. - t / s as f32)
+            -(s as f32) * crate::core::layout::shoulder_y(1. - t / s as f32)
         } else {
             0.0
         };

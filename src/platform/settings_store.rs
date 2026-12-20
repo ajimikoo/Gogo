@@ -254,6 +254,7 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
         match s.to_ascii_lowercase().as_str() {
             "small" => cfg.scale = PanelScale::Small,
             "large" => cfg.scale = PanelScale::Large,
+            "auto" => cfg.scale = PanelScale::Standard,
             "standard" => cfg.scale = PanelScale::Standard,
             _ => {}
         }
@@ -314,7 +315,7 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     }
     if let Some(ms) = obj.get("hover_open_delay_ms").and_then(|v| v.as_u64()) {
         match ms {
-            60 | 100 | 200 => cfg.hover_open_delay_ms = ms as u32,
+            60 | 100 | 200 | 290 => cfg.hover_open_delay_ms = ms as u32,
             280 => cfg.hover_open_delay_ms = 200,
             _ => {}
         }
@@ -575,6 +576,26 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn scale_migrates_auto_to_standard() {
+        use PanelScale::*;
+        assert_eq!(AppConfig::default().scale, Standard);
+        assert_eq!(Large.factor(), 1.2);
+        let dir = std::env::temp_dir().join(format!("gogo-scale-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (key, scale) in [
+            ("small", Small),
+            ("standard", Standard),
+            ("large", Large),
+            ("auto", Standard),
+        ] {
+            fs::write(&path, format!(r#"{{"scale":"{key}"}}"#)).unwrap();
+            let cfg = load_config_from_path(&path, &AppConfig::default());
+            assert_eq!(cfg.scale, scale);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
     fn all_nondefault_config() -> AppConfig {
         AppConfig {
             surface_skin: SurfaceSkin::WarmPaper,
@@ -656,7 +677,7 @@ mod tests {
         assert!(save_config_to_path(&default_path, &AppConfig::default()));
         let default_text = fs::read_to_string(&default_path).unwrap();
         assert!(default_text.contains("\"shape\": \"notch\""));
-        assert!(default_text.contains("\"scale\": \"small\""));
+        assert!(default_text.contains("\"scale\": \"standard\""));
         assert!(default_text.contains("\"language\": \"id\""));
 
         let _ = fs::remove_dir_all(&dir);

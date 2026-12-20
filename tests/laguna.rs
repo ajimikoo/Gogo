@@ -42,7 +42,7 @@ fn geometry_and_contour_are_mirrored_at_breakpoints_and_fractional_dpi() {
             ] {
                 let wa = screen(width);
                 for (state, tab, lyrics, base, h) in [
-                    (VisualState::Idle, PanelTab::Music, false, 148_f32, 36.),
+                    (VisualState::Idle, PanelTab::Music, false, 116_f32, 36.),
                     (VisualState::CompactMusic, PanelTab::Music, false, 190., 36.),
                     (VisualState::Expanded, PanelTab::Music, false, 412., 208.),
                     (
@@ -86,8 +86,8 @@ fn geometry_and_contour_are_mirrored_at_breakpoints_and_fractional_dpi() {
                     assert!(((clock - b.center_x()) * dpi).abs() <= 1.);
                     if state == VisualState::Expanded && tab == PanelTab::Music {
                         assert_eq!(g.play_hit.center_x(), g.wide_music_left_col.center_x());
-                        assert!(g.prev_hit.x >= g.music_vol_hit.right());
-                        assert!(g.next_hit.right() <= g.lyric_hit.x);
+                        assert!(g.prev_hit.x >= g.lyric_hit.right());
+                        assert!(g.next_hit.right() <= g.music_vol_hit.x);
                         assert!(g.lyric_rect.right() <= b.right());
                     }
                     for row in 0..=16 {
@@ -137,7 +137,7 @@ fn timer_wins_over_charging_and_disconnect_does_not_leave_a_timer_for_the_glyph(
 }
 
 #[test]
-fn decision_preemption_resumes_exactly_once_and_rejects_stale_actions() {
+fn battery_expiry_resumes_pomodoro_after_call_preemption() {
     let mut sm = StateMachine::default();
     sm.handle_event(&SummonFromKeyboard, 0);
     sm.handle_event(&TimerToggle, 1);
@@ -149,29 +149,19 @@ fn decision_preemption_resumes_exactly_once_and_rejects_stale_actions() {
     assert_eq!(sm.state().hud.as_ref().unwrap().value_pct, 5);
     sm.handle_event(&IncomingCall("Raka".into()), t + 3);
     assert_eq!(kind(&sm), Some(HudKind::IncomingCall));
-    assert_eq!(
-        sm.handle_event(
-            &AppEvent::DeviceAction(gogoisland::core::model::DeviceAction::SavePower),
-            t + 4
-        )
-        .device_action,
-        None
-    );
     sm.handle_event(&PomodoroContinue, t + 5);
     assert!(sm.state().timer.finished);
     sm.handle_event(&ResolveCall(true), t + 6);
     assert_eq!(kind(&sm), Some(HudKind::ConnectedCall));
     sm.tick(t + 1656);
     assert_eq!(kind(&sm), Some(HudKind::LowBattery));
-    sm.handle_event(
-        &AppEvent::DeviceAction(gogoisland::core::model::DeviceAction::SavePower),
-        t + 1657,
-    );
-    sm.handle_event(&PowerSaverConfirmed, t + 1658);
-    assert_eq!(kind(&sm), Some(HudKind::PowerSaver));
-    sm.tick(t + 3008);
+    sm.handle_event(&SummonFromKeyboard, t + 3000);
+    sm.handle_event(&SummonFromKeyboard, t + 4000);
+    sm.tick(t + 5655);
+    assert_eq!(kind(&sm), Some(HudKind::LowBattery));
+    sm.tick(t + 5656);
     assert_eq!(kind(&sm), Some(HudKind::PomodoroDone));
-    sm.handle_event(&PomodoroContinue, t + 3009);
+    sm.handle_event(&PomodoroContinue, t + 5657);
     assert!(sm.state().timer.running);
     assert_eq!(sm.state().timer.mode, PomodoroMode::Break);
     assert_eq!(sm.state().timer.sessions_done, 1);
@@ -202,7 +192,7 @@ fn microphone_remeasures_both_directions_and_expanded_keeps_the_header() {
         let g = compute_geometry_for_state(sm.state(), screen(1366.), 1.25);
         assert_eq!(
             g.metrics.width + 2. * g.metrics.shoulder,
-            if muted { 234. } else { 200. }
+            if muted { 226. } else { 201. }
         );
         assert_eq!(g.metrics.height, 40.);
         assert_eq!(sm.next_deadline_ms(), Some(n * 40 + 1650));
@@ -280,6 +270,75 @@ fn repeated_reversal_preserves_derivative_and_center_at_every_sample() {
     }
     assert!(motion.is_settled(6000));
     assert_eq!(motion.sample(6000).width, 434.);
+}
+
+#[test]
+fn laguna_header_is_centered_in_the_38_dip_row() {
+    let g = compute_geometry(
+        OverlayShape::Notch,
+        VisualState::Expanded,
+        PanelScale::Standard,
+        screen(1920.),
+        1.,
+        false,
+        PanelTab::Music,
+        true,
+    );
+    for r in [g.header_pin_hit, g.header_mode_hit, g.header_settings_hit] {
+        assert_eq!((r.y - g.local_body.y, r.height), (4., 30.));
+    }
+    assert_eq!(g.header_mode_hit.center_x(), g.local_body.center_x());
+}
+
+#[test]
+fn laguna_page_switch_restarts_a_single_deadline() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&PointerHoverChanged(true), 0);
+    sm.handle_event(&PointerZoneChanged(HitZone::HeaderMode), 1);
+    assert_eq!(sm.next_deadline_ms(), None);
+    sm.handle_event(&CycleModeStep(1), 100);
+    assert_eq!(sm.next_deadline_ms(), Some(1750));
+    sm.handle_event(&SelectTab(PanelTab::Music), 500);
+    assert_eq!(sm.next_deadline_ms(), Some(2150));
+    assert!(sm.tick(2150).header_changed);
+    assert_eq!(sm.next_deadline_ms(), None);
+}
+
+#[test]
+fn compact_slots_are_passive_and_hover_opens_the_panel() {
+    let mut sm = StateMachine::default();
+    sm.handle_event(&ToggleSimulatedMedia, 0);
+    let s = sm.state_mut();
+    s.config.lyrics_enabled = true;
+    s.lyrics.status = LyricsStatus::Synced;
+    s.lyrics.lines = vec![LyricLine {
+        time_ms: 0,
+        text: "Laguna ".repeat(50),
+    }];
+    s.active_lyric_idx = 0;
+    let geom = |s: &AppState| compute_geometry_for_state(s, screen(1920.), 1.25);
+    let before = geom(sm.state());
+    let x = before.local_body.right() - 26.;
+    let y = before.local_body.center_y();
+    for px in [before.cover_x + 10., before.local_body.center_x(), x] {
+        assert_eq!(
+            hit_test_local_dip(&before, px, y, PanelTab::Music),
+            HitZone::Body
+        );
+    }
+    sm.handle_event(&TimerToggle, 1);
+    let timer = geom(sm.state());
+    assert_eq!(
+        hit_test_local_dip(
+            &timer,
+            timer.local_body.right() - 26.,
+            timer.local_body.center_y(),
+            PanelTab::Time
+        ),
+        HitZone::Body
+    );
+    sm.handle_event(&PointerHoverChanged(true), 2);
+    assert!(sm.state().panel_open && sm.state().timer.running);
 }
 
 #[test]

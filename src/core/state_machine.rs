@@ -4,13 +4,12 @@
 //! Stopwatch) widget logic and all `AppEvent` variants in `model.rs`.
 
 use super::lyrics::{
-    active_lyric_index, make_track_key, project_position_ms, project_position_sec,
-    simulated_lyrics_for,
+    active_lyric_index, project_position_ms, project_position_sec, simulated_lyrics_for,
 };
 use super::model::{
-    count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceAction,
-    DeviceStatus, FullscreenStyle, HudKind, HudState, LyricsState, LyricsStatus, PanelMode,
-    PanelTab, RemoteCmd, VisualState,
+    count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceStatus,
+    FullscreenStyle, HudKind, HudState, LyricsState, LyricsStatus, PanelMode, PanelTab, RemoteCmd,
+    VisualState,
 };
 use super::model::{PomodoroMode, DEFAULT_WIDGET_ORDER, WIDGET_ORDERS};
 
@@ -195,7 +194,7 @@ impl StateMachine {
 
     fn current_track_key(&self) -> String {
         match self.state.media.as_ref() {
-            Some(media) => make_track_key(&media.session_id, &media.title, &media.artist),
+            Some(media) => media.lyric_key(),
             None => String::new(),
         }
     }
@@ -292,7 +291,12 @@ impl StateMachine {
         }
     }
 
-    fn sync_visual_and_effects(&mut self, prev: VisualState, effects: &mut AppEffects) {
+    fn sync_visual_and_effects(
+        &mut self,
+        prev: VisualState,
+        effects: &mut AppEffects,
+        now_ms: u64,
+    ) {
         // Independent pending decisions survive preemption, preserving the underlying view.
         let confirming = self.state.hud.as_ref().is_some_and(|h| {
             matches!(
@@ -326,7 +330,15 @@ impl StateMachine {
                 kind,
                 value_pct,
                 flag,
-                expires_ms: u64::MAX,
+                expires_ms: if kind == HudKind::LowBattery {
+                    self.state
+                        .hud
+                        .as_ref()
+                        .filter(|h| h.kind == kind)
+                        .map_or_else(|| now_ms.saturating_add(4000), |h| h.expires_ms)
+                } else {
+                    u64::MAX
+                },
             };
             effects.hud_changed |= self.state.hud.as_ref() != Some(&next);
             self.state.hud = Some(next);
@@ -345,6 +357,9 @@ impl StateMachine {
         }
         let next = self.resolve_visual_state();
         self.state.visual_state = next;
+        if next != VisualState::Expanded || self.state.mode_grid_open {
+            self.state.pages_until = None;
+        }
         if !self.state.panel_open {
             self.state.music_volume_open = false;
             self.state.mode_grid_open = false;
@@ -392,6 +407,7 @@ impl StateMachine {
         let mut fx = AppEffects::default();
         let prev = self.state.visual_state;
         let was_open = self.state.panel_open;
+        let previous_mode = self.state.active_mode;
         self.apply_event(ev, now_ms, &mut fx);
         if !was_open
             && self.state.panel_open
@@ -417,7 +433,19 @@ impl StateMachine {
             self.state.presets_open = false;
         }
 
-        self.sync_visual_and_effects(prev, &mut fx);
+        self.sync_visual_and_effects(prev, &mut fx, now_ms);
+        if self.state.visual_state == VisualState::Expanded
+            && !self.state.mode_grid_open
+            && previous_mode != self.state.active_mode
+            && (was_open
+                || matches!(
+                    ev,
+                    AppEvent::CycleModeStep(_) | AppEvent::SelectTab(_) | AppEvent::SelectMode(_)
+                ))
+        {
+            self.state.pages_until = Some(now_ms.saturating_add(1650));
+            fx.header_changed = true;
+        }
         fx
     }
 
@@ -621,6 +649,7 @@ impl StateMachine {
                 let normalized = match *ms {
                     0..=80 => 60,
                     81..=150 => 100,
+                    290 => 290,
                     _ => 200,
                 };
                 if self.state.config.hover_open_delay_ms != normalized {
@@ -680,7 +709,17 @@ impl StateMachine {
                     fx.clock_changed = true;
                 }
             }
+            AppEvent::PointerZoneChanged(zone) => {
+                if self.state.hovered_zone != *zone {
+                    self.state.hovered_zone = *zone;
+                    fx.hover_changed = true;
+                }
+            }
             AppEvent::PointerHoverChanged(flag) => {
+                if !*flag && self.state.hovered_zone != crate::core::layout::HitZone::Outside {
+                    self.state.hovered_zone = crate::core::layout::HitZone::Outside;
+                    fx.hover_changed = true;
+                }
                 if self.state.visual_state == VisualState::Hud
                     && (self.state.timer.finished
                         || self.state.low_pending
@@ -748,7 +787,9 @@ impl StateMachine {
                     return;
                 }
                 self.hover_leave_deadline_ms = None;
-                self.state.hud = None;
+                if !self.state.low_pending {
+                    self.state.hud = None;
+                }
                 if self.state.panel_open {
                     self.state.panel_open = false;
                     self.state.panel_pinned = false;
@@ -771,6 +812,7 @@ impl StateMachine {
                         self.state.incoming = None;
                     } else if h.kind == HudKind::LowBattery {
                         self.state.low_pending = false;
+                        self.state.pending_level = None;
                     } else if h.kind == HudKind::PomodoroDone {
                         self.state.timer.reset_to_configured(now_ms);
                     }
@@ -873,7 +915,9 @@ impl StateMachine {
                 if !self.state.panel_open {
                     self.state.panel_open = true;
                     self.state.panel_pinned = true;
-                    self.state.hud = None;
+                    if !self.state.low_pending {
+                        self.state.hud = None;
+                    }
                     fx.take_focus = true;
                 }
                 self.state.mode_grid_open = !self.state.mode_grid_open;
@@ -1142,6 +1186,13 @@ impl StateMachine {
                                 && m.accent == new_media.accent
                         });
                     let prev_lyric_idx = self.state.active_lyric_idx;
+                    let video_changed = meta_same
+                        && new_media.needs_video_match()
+                        && self
+                            .state
+                            .media
+                            .as_ref()
+                            .is_some_and(|m| m.duration_sec != new_media.duration_sec);
 
                     let mut stored = new_media.clone();
                     if stored.anchor_mono_ms == 0 && stored.anchor_position_sec == 0 {
@@ -1155,11 +1206,13 @@ impl StateMachine {
                         && stored.playing
                         && stored.duration_sec == 0
                         && stored.position_sec == 0
+                        && stored.anchor_fraction_ms == 0
                     {
                         if let Some(prev_media) = self.state.media.as_ref() {
                             if prev_media.playing && prev_media.anchor_mono_ms > 0 {
                                 stored.anchor_mono_ms = prev_media.anchor_mono_ms;
                                 stored.anchor_position_sec = prev_media.anchor_position_sec;
+                                stored.anchor_fraction_ms = prev_media.anchor_fraction_ms;
                                 stored.position_sec = project_position_sec(prev_media, now_ms);
                             }
                         }
@@ -1173,7 +1226,11 @@ impl StateMachine {
                         self.state.active_lyric_idx = -1;
                         fx.cancel_lyrics_fetch = true;
                     }
-                    if same_track {
+                    if video_changed && self.state.config.lyrics_enabled {
+                        fx.track_changed = !same_track;
+                        fx.playback_ticked = true;
+                        self.refresh_lyrics_for_track(fx, now_ms);
+                    } else if same_track {
                         fx.playback_ticked = true;
                         if self.state.config.lyrics_enabled
                             && self.state.lyrics.status == LyricsStatus::Disabled
@@ -1235,20 +1292,7 @@ impl StateMachine {
                 }
             }
             AppEvent::DeviceAction(action) => {
-                if matches!(action, DeviceAction::SavePower | DeviceAction::Dismiss) {
-                    if !self
-                        .state
-                        .hud
-                        .as_ref()
-                        .is_some_and(|h| h.kind == HudKind::LowBattery)
-                    {
-                        return;
-                    }
-                    self.state.low_pending = false;
-                }
-                if *action != DeviceAction::Dismiss {
-                    fx.device_action = Some(*action);
-                }
+                fx.device_action = Some(*action);
             }
             AppEvent::DeviceMuteToggleClicked => {
                 if self.state.device.audio_available {
@@ -1350,6 +1394,7 @@ impl StateMachine {
                 let target = (r * media.duration_sec as f32).round() as u32;
                 media.position_sec = target;
                 media.anchor_position_sec = target;
+                media.anchor_fraction_ms = 0;
                 media.anchor_mono_ms = now_ms;
                 let simulated = media.simulated;
                 let session_id = media.session_id.clone();
@@ -1633,10 +1678,10 @@ impl StateMachine {
         fx.clock_changed |= bat_changed;
         let low =
             |d: &DeviceStatus| d.has_battery && !d.charging && (0..=15).contains(&d.battery_pct);
-        if !device.has_battery || device.charging {
+        if !low(device) {
             self.state.low_pending = false;
             self.state.pending_level = None;
-        } else if low(device) && (!low(&prev_dev) || self.state.low_pending) {
+        } else if !low(&prev_dev) || self.state.low_pending {
             self.state.low_pending = true;
             self.state.pending_level = Some(
                 self.state
@@ -1771,6 +1816,10 @@ impl StateMachine {
             self.state.charge_until = None;
             fx.visual_changed = true;
         }
+        if self.state.pages_until.is_some_and(|d| now_ms >= d) {
+            self.state.pages_until = None;
+            fx.header_changed = true;
+        }
         if self.state.flash_until.is_some_and(|d| now_ms >= d) {
             self.state.flash_until = None;
             fx.device_changed = true;
@@ -1798,6 +1847,15 @@ impl StateMachine {
             .as_ref()
             .is_some_and(|h| now_ms >= h.expires_ms)
         {
+            if self
+                .state
+                .hud
+                .as_ref()
+                .is_some_and(|h| h.kind == HudKind::LowBattery)
+            {
+                self.state.low_pending = false;
+                self.state.pending_level = None;
+            }
             self.state.hud = None;
             fx.hud_changed = true;
         }
@@ -1835,7 +1893,7 @@ impl StateMachine {
             }
         }
 
-        self.sync_visual_and_effects(prev, &mut fx);
+        self.sync_visual_and_effects(prev, &mut fx, now_ms);
         fx
     }
 
@@ -1848,6 +1906,9 @@ impl StateMachine {
             });
         };
         if let Some(d) = self.state.charge_until {
+            consider(d);
+        }
+        if let Some(d) = self.state.pages_until {
             consider(d);
         }
         if let Some(d) = self.state.flash_until {

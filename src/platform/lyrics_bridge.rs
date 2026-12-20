@@ -34,6 +34,7 @@ const FOLDERID_MUSIC: GUID = GUID::from_u128(0x4bd8d571_6d19_48d3_be97_422220080
 
 #[derive(Clone)]
 struct Request {
+    lookup: Lookup,
     track_key: String,
     title: String,
     artist: String,
@@ -41,6 +42,132 @@ struct Request {
     allow_online: bool,
     gen: u64,
     cancel: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+enum Lookup {
+    Music,
+    Video(VideoSong),
+    LocalOnly,
+}
+
+#[derive(Clone)]
+struct VideoSong {
+    artist: String,
+    title: String,
+}
+
+fn words(s: &str) -> String {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn unsupported_version(title: &str) -> bool {
+    let text = format!(" {} ", words(title));
+    [
+        " live ",
+        " remix ",
+        " cover ",
+        " acoustic ",
+        " instrumental ",
+        " karaoke ",
+        " slowed ",
+        " sped up ",
+        " reverb ",
+        " mashup ",
+        " nightcore ",
+        " remaster ",
+        " remastered ",
+        " edit ",
+        " version ",
+    ]
+    .iter()
+    .any(|v| text.contains(v))
+}
+
+impl VideoSong {
+    fn from_track(track: &MediaTrack) -> Option<Self> {
+        let title = track.title.trim().trim_end_matches(" - YouTube").trim();
+        let normalized = format!(" {} ", words(title));
+        if !(30..=900).contains(&track.duration_sec)
+            || unsupported_version(title)
+            || [
+                " podcast ",
+                " interview ",
+                " tutorial ",
+                " gameplay ",
+                " vlog ",
+                " reaction ",
+                " review ",
+                " episode ",
+                " trailer ",
+                " shorts ",
+                " walkthrough ",
+            ]
+            .iter()
+            .any(|s| normalized.contains(s))
+        {
+            return None;
+        }
+        let marked = [
+            " official mv ",
+            " official video ",
+            " music video ",
+            " official audio ",
+            " lyric video ",
+            " lyrics ",
+            " visualizer ",
+            " official m v ",
+        ]
+        .iter()
+        .any(|s| normalized.contains(s));
+        let channel = track.artist.trim();
+        let channel = if channel.to_ascii_lowercase().ends_with(" - topic") {
+            channel[..channel.len() - " - topic".len()].trim()
+        } else {
+            channel
+        };
+        let (artist, title) = if let Some((artist, title)) = split_artist_title(title) {
+            if !marked && words(&artist) != words(channel) {
+                return None;
+            }
+            (artist, title)
+        } else if marked
+            || track.artist.to_lowercase().ends_with(" - topic")
+            || track.source_app.eq_ignore_ascii_case("youtube music")
+        {
+            (channel.to_owned(), clean_title_for_search(title))
+        } else {
+            return None;
+        };
+        if words(&artist).is_empty() || words(&title).is_empty() {
+            return None;
+        }
+        Some(Self { artist, title })
+    }
+
+    fn matches(&self, map: &serde_json::Map<String, serde_json::Value>, duration: u32) -> bool {
+        let Some(title) = map
+            .get("trackName")
+            .or_else(|| map.get("name"))
+            .and_then(|v| v.as_str())
+        else {
+            return false;
+        };
+        let Some(artist) = map.get("artistName").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        !unsupported_version(title)
+            && words(&clean_title_for_search(title)) == words(&self.title)
+            && words(artist) == words(&self.artist)
+            && map
+                .get("duration")
+                .and_then(|v| v.as_f64())
+                .is_some_and(|d| (d - duration as f64).abs() <= 3.)
+    }
 }
 
 struct State {
@@ -162,7 +289,12 @@ impl LyricsBridge {
         if track.title.is_empty() {
             return;
         }
-        let key = make_track_key(&track.session_id, &track.title, &track.artist);
+        let key = track.lyric_key();
+        let lookup = if track.needs_video_match() {
+            VideoSong::from_track(track).map_or(Lookup::LocalOnly, Lookup::Video)
+        } else {
+            Lookup::Music
+        };
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let prev_flag = {
             let mut st = self.shared.state.lock().unwrap();
@@ -174,6 +306,7 @@ impl LyricsBridge {
             st.online_allowed = allow_online;
             let prev = st.active_cancel.clone();
             st.pending = Some(Request {
+                lookup,
                 track_key: key,
                 title: track.title.clone(),
                 artist: track.artist.clone(),
@@ -422,6 +555,8 @@ fn handle_request(shared: &Arc<Shared>, req: &Request) {
     } else if !req.allow_online || !online_allowed(shared) {
         res.status = LyricsStatus::LocalOnly;
         res.from_online = false;
+    } else if matches!(req.lookup, Lookup::LocalOnly) {
+        res.status = LyricsStatus::NotFound;
     } else {
         if is_cancelled(shared, req) {
             return;
@@ -438,7 +573,18 @@ fn handle_request(shared: &Arc<Shared>, req: &Request) {
             return;
         }
 
-        let queries = build_lrclib_queries(&req.title, &req.artist, req.duration_sec);
+        let video = match &req.lookup {
+            Lookup::Video(v) => Some(v),
+            _ => None,
+        };
+        let mut queries = if let Some(v) = video {
+            build_lrclib_queries(&v.title, &v.artist, req.duration_sec)
+        } else {
+            build_lrclib_queries(&req.title, &req.artist, req.duration_sec)
+        };
+        if video.is_some() {
+            queries.truncate(2);
+        }
 
         let mut parsed = false;
         let mut had_network_error = false;
@@ -455,10 +601,11 @@ fn handle_request(shared: &Arc<Shared>, req: &Request) {
                 break;
             }
             if resp.ok
-                && parse_lrclib_json(
+                && parse_candidates(
                     &String::from_utf8_lossy(&resp.body),
                     &mut res,
                     req.duration_sec,
+                    video,
                 )
             {
                 parsed = true;
@@ -766,10 +913,7 @@ fn split_artist_title(title: &str) -> Option<(String, String)> {
             }
             let parsed_title = clean_title_for_search(right);
             if !parsed_title.is_empty() && !is_noise_suffix(&parsed_title.to_ascii_lowercase()) {
-                let parsed_artist = primary_artist_for_search(left);
-                if !parsed_artist.is_empty() {
-                    return Some((parsed_artist, parsed_title));
-                }
+                return Some((left.to_owned(), parsed_title));
             }
         }
     }
@@ -781,7 +925,9 @@ fn build_lrclib_queries(raw_title: &str, raw_artist: &str, duration_sec: u32) ->
     let mut clean_title = clean_title_for_search(raw_title);
     let split = split_artist_title(raw_title);
     if let Some((ref parsed_artist, ref parsed_title)) = split {
-        if !primary_artist.is_empty() && names_equal_ci(parsed_artist, &primary_artist) {
+        if !primary_artist.is_empty()
+            && names_equal_ci(&primary_artist_for_search(parsed_artist), &primary_artist)
+        {
             clean_title = parsed_title.clone();
         }
     }
@@ -838,7 +984,16 @@ fn build_lrclib_queries(raw_title: &str, raw_artist: &str, duration_sec: u32) ->
     queries
 }
 
+#[cfg(test)]
 fn parse_lrclib_json(body: &str, res: &mut LyricsState, duration_sec: u32) -> bool {
+    parse_candidates(body, res, duration_sec, None)
+}
+fn parse_candidates(
+    body: &str,
+    res: &mut LyricsState,
+    duration_sec: u32,
+    video: Option<&VideoSong>,
+) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return false;
     };
@@ -847,6 +1002,9 @@ fn parse_lrclib_json(body: &str, res: &mut LyricsState, duration_sec: u32) -> bo
         serde_json::Value::Array(items) => items.iter().filter_map(|v| v.as_object()).collect(),
         _ => Vec::new(),
     };
+    if let Some(v) = video {
+        candidates.retain(|map| v.matches(map, duration_sec));
+    }
     if duration_sec > 0 && candidates.len() > 1 {
         let target = duration_sec as f64;
         candidates.sort_by(|a, b| {
@@ -874,6 +1032,9 @@ fn parse_lrclib_json(body: &str, res: &mut LyricsState, duration_sec: u32) -> bo
                 }
             }
         }
+    }
+    if video.is_some() {
+        return false;
     }
     for map in &candidates {
         if let Some(plain) = map.get("plainLyrics").and_then(|v| v.as_str()) {
@@ -1127,6 +1288,67 @@ mod tests {
     }
 
     #[test]
+    fn video_match_preserves_full_credit() {
+        let mut track = real_track(
+            "Simon & Garfunkel - Song (Official MV)",
+            "Simon & Garfunkel",
+        );
+        track.source_app = "YouTube".into();
+        let song = VideoSong::from_track(&track).unwrap();
+        let matches = |artist: &str| {
+            let v = serde_json::json!({"trackName":"Song","artistName":artist,"duration":200});
+            song.matches(v.as_object().unwrap(), 200)
+        };
+        assert!(matches("Simon & Garfunkel"));
+        assert!(!matches("Simon"));
+        assert!(!matches("Simon, Other"));
+    }
+    #[test]
+    fn video_match_rejects_piano_version() {
+        let song =
+            VideoSong::from_track(&real_track("NIKI - Lowkey (Official MV)", "NIKI")).unwrap();
+        let v = serde_json::json!({"trackName":"Lowkey (Piano Version)","artistName":"NIKI","duration":200});
+        assert!(!song.matches(v.as_object().unwrap(), 200));
+    }
+    #[test]
+    fn video_match_prefers_correct_artist_over_duration() {
+        let mut state = LyricsState::default();
+        let body = r#"[{"artistName":"Other","trackName":"Lowkey","duration":200,"syncedLyrics":"[00:01]Wrong"},{"artistName":"NIKI","trackName":"Lowkey","duration":202,"syncedLyrics":"[00:01]Right"}]"#;
+        let mut track = real_track("NIKI - Lowkey (Official MV)", "Video Channel");
+        track.source_app = "Chrome".into();
+        let video = VideoSong::from_track(&track).unwrap();
+        assert!(parse_candidates(body, &mut state, 200, Some(&video)));
+        assert_eq!(state.lines[0].text, "Right");
+        for (name, duration) in [
+            ("Lowkey (Live)", 200),
+            ("Lowkey", 204),
+            ("Lowkey (Remix)", 200),
+        ] {
+            let candidate = serde_json::json!({"trackName":name,"artistName":"NIKI","duration":duration,"syncedLyrics":"[00:01]Wrong"});
+            assert!(!parse_candidates(
+                &candidate.to_string(),
+                &mut state,
+                200,
+                Some(&video)
+            ));
+        }
+        let key = track.lyric_key();
+        track.duration_sec += 10;
+        assert_ne!(key, track.lyric_key());
+        for title in [
+            "NIKI - Lowkey (Cover)",
+            "Podcast - Interview",
+            "Just a video",
+            "Game - Gameplay",
+            "Daily Vlog",
+        ] {
+            track.title = title.into();
+            assert!(VideoSong::from_track(&track).is_none());
+        }
+        track.source_app = "Spotify".into();
+        assert!(!track.needs_video_match());
+    }
+    #[test]
     fn parse_lrclib_json_synced_plain_and_array() {
         let mut state = LyricsState::default();
         let body = r#"{"syncedLyrics":"[00:01.00]Hello\n[00:02.50]World","plainLyrics":"nope"}"#;
@@ -1324,6 +1546,7 @@ mod tests {
         });
         let cancel = Arc::new(AtomicBool::new(false));
         let req = Request {
+            lookup: Lookup::Music,
             track_key: make_track_key("s", "Song A", "Artist A"),
             title: "Song A".into(),
             artist: "Artist A".into(),

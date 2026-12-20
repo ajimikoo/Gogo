@@ -23,48 +23,12 @@ use windows_numerics::Vector2;
 
 const TICKS_PER_MS: i64 = 10_000;
 
-fn eval_cubic_bezier(u: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
-    let x_target = u.clamp(0.0, 1.0);
-    if x_target <= 0.0 {
-        return 0.0;
-    }
-    if x_target >= 1.0 {
-        return 1.0;
-    }
-    let mut t = x_target;
-    for _ in 0..6 {
-        let mt = 1.0 - t;
-        let bx = 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t;
-        let dbx = 3.0 * mt * mt * x1 + 6.0 * mt * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
-        if dbx.abs() < 1e-5 {
-            break;
-        }
-        t = (t - (bx - x_target) / dbx).clamp(0.0, 1.0);
-    }
-    let mt = 1.0 - t;
-    (3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t).clamp(0.0, 1.0)
-}
-
-/// Restrained Apple-inspired cubic-bezier(0.22, 1.0, 0.36, 1.0) evaluator
-/// for analytical mid-flight retargeting (matches `CreateCubicBezierEasingFunction`).
-pub(super) fn eval_ease_out(u: f32) -> f32 {
-    eval_cubic_bezier(u, 0.22, 1.0, 0.36, 1.0)
-}
-
-pub(super) const SETTLE_MS: u64 = 650;
-pub(super) fn spring_progress(u: f32) -> f32 {
-    if u >= 1. {
-        return 1.;
-    }
-    let x = u * 8.5;
-    1. - (1. + x) * (-x).exp()
-}
 pub(super) fn surface_color(skin: SurfaceSkin) -> super::d2d::Rgba {
     match skin {
         SurfaceSkin::AppleOled => (0, 0, 0, 255),
         SurfaceSkin::WarmPaper => (245, 243, 238, 255),
-        SurfaceSkin::FrostedGlass => (20, 21, 26, 204),
-        SurfaceSkin::FrostLight => (245, 245, 247, 209),
+        SurfaceSkin::FrostedGlass => (16, 17, 26, 204),
+        SurfaceSkin::FrostLight => (250, 250, 250, 220),
     }
 }
 
@@ -181,6 +145,7 @@ impl RetainedShell {
             ("R", 11.0),
             ("S", 10.0),
             ("Notch", 1.0),
+            ("CapsuleOpacity", 1.0),
             ("CanvasW", 480.0),
             ("CanvasH", 272.0),
         ] {
@@ -245,9 +210,11 @@ impl RetainedShell {
             Ok(e)
         };
 
-        // The capsule remains circular. The notch uses a cached split cubic path.
-        self.body_visual
-            .StartAnimation(&HSTRING::from("Opacity"), &bind("1.0 - m.Notch")?)?;
+        // Keep the shape gate bound while Smart Peek animates the capsule's opacity.
+        self.body_visual.StartAnimation(
+            &HSTRING::from("Opacity"),
+            &bind("(1.0 - m.Notch) * m.CapsuleOpacity")?,
+        )?;
         self.body_geom
             .StartAnimation(&HSTRING::from("Offset"), &bind("Vector2(m.X,m.Y)")?)?;
         self.body_geom
@@ -450,7 +417,7 @@ impl RetainedShell {
         skin: SurfaceSkin,
         duration_ms: u64,
     ) -> Result<()> {
-        let opacity_prop = HSTRING::from("Opacity");
+        let opacity_prop = HSTRING::from("CapsuleOpacity");
         if active {
             self.body_brush.SetColor(Color {
                 A: 255,
@@ -460,7 +427,7 @@ impl RetainedShell {
             })?;
             self.body_shape.SetStrokeThickness(0.0)?;
             self.current_stroke = Some(((0, 0, 0, 0), 0));
-            self.body_visual.StopAnimation(&opacity_prop)?;
+            self.props.StopAnimation(&opacity_prop)?;
             if duration_ms > 0 && !self.smart_peek_visual {
                 let anim = c.CreateScalarKeyFrameAnimation()?;
                 anim.InsertKeyFrame(0.0, 0.85)?;
@@ -468,9 +435,9 @@ impl RetainedShell {
                 let mut span = anim.Duration()?;
                 span.duration = duration_ms as i64 * TICKS_PER_MS;
                 anim.SetDuration(span)?;
-                self.body_visual.StartAnimation(&opacity_prop, &anim)?;
+                self.props.StartAnimation(&opacity_prop, &anim)?;
             } else {
-                self.body_visual.SetOpacity(0.42)?;
+                self.props.InsertScalar(&opacity_prop, 0.42)?;
             }
             self.smart_peek_visual = true;
         } else if self.smart_peek_visual {
@@ -482,7 +449,8 @@ impl RetainedShell {
                 B: b,
             })?;
             self.current_stroke = None;
-            self.body_visual.StopAnimation(&opacity_prop)?;
+            self.props.StopAnimation(&opacity_prop)?;
+            self.props.InsertScalar(&opacity_prop, 1.0)?;
             if duration_ms > 0 {
                 let anim = c.CreateScalarKeyFrameAnimation()?;
                 anim.InsertKeyFrame(0.0, 0.42)?;
@@ -490,13 +458,7 @@ impl RetainedShell {
                 let mut span = anim.Duration()?;
                 span.duration = (duration_ms.min(180)) as i64 * TICKS_PER_MS;
                 anim.SetDuration(span)?;
-                self.body_visual.StartAnimation(&opacity_prop, &anim)?;
-            } else {
-                let visibility =
-                    c.CreateExpressionAnimationWithExpression(&HSTRING::from("1.0 - m.Notch"))?;
-                visibility.SetReferenceParameter(&HSTRING::from("m"), &self.props)?;
-                self.body_visual
-                    .StartAnimation(&opacity_prop, &visibility)?;
+                self.props.StartAnimation(&opacity_prop, &anim)?;
             }
             self.smart_peek_visual = false;
         }
@@ -506,7 +468,6 @@ impl RetainedShell {
     pub(super) fn invalidate_surfaces(&mut self) {
         self.shoulder_surfaces = None;
         self.shoulder_cache_key = None;
-        self.smart_peek_visual = false;
     }
 
     /// Submits a one-shot compositor animation from the current live state to `target`.
@@ -514,7 +475,7 @@ impl RetainedShell {
     pub(super) fn animate_to(
         &mut self,
         target: ShellTarget,
-        rate: Option<f64>,
+        cue: crate::core::motion::Motion,
         duration_ms: u64,
         counters: &CounterBank,
     ) -> Result<bool> {
@@ -543,7 +504,7 @@ impl RetainedShell {
 
         // Sample the same analytical model used by hit testing. Only the compositor
         // interpolates between submission and the next change of destination.
-        let duration_ms = if from.approx_eq(target) {
+        let duration_ms = if from.approx_eq(target) && !was_in_flight {
             0
         } else {
             duration_ms
@@ -558,9 +519,7 @@ impl RetainedShell {
         if duration_ms == 0 {
             motion.snap_to(&target.metrics(), shape, true, start);
         } else {
-            if let Some(rate) = rate {
-                motion.set_next_rate(rate);
-            }
+            motion.set_motion(cue);
             motion.retarget(
                 &target.metrics(),
                 shape,
@@ -579,12 +538,16 @@ impl RetainedShell {
             duration_ms: start + duration_ms,
         };
         let values = |s: ShellTarget| [s.x, s.y, s.w, s.h, s.r, s.s];
+        let samples = crate::core::motion::Motion::key_times(duration_ms)
+            .map(|(fraction, offset)| (fraction, values(track.at(start + offset))));
         for (i, name) in ["X", "Y", "W", "H", "R", "S"].into_iter().enumerate() {
             let key = HSTRING::from(name);
             self.props.StopAnimation(&key)?;
             self.props.InsertScalar(&key, values(target)[i])?;
             if duration_ms == 0
-                || (values(from)[i] - values(target)[i]).abs() < 0.001 && !was_in_flight
+                || samples
+                    .iter()
+                    .all(|(_, s)| (s[i] - values(target)[i]).abs() < 0.001)
             {
                 continue;
             }
@@ -593,13 +556,8 @@ impl RetainedShell {
             let mut span = tween.Duration()?;
             span.duration = duration_ms as i64 * TICKS_PER_MS;
             tween.SetDuration(span)?;
-            for step in 0..=100 {
-                let offset = duration_ms * step / 100;
-                tween.InsertKeyFrameWithEasingFunction(
-                    offset as f32 / duration_ms as f32,
-                    values(track.at(start + offset))[i],
-                    &self.linear,
-                )?;
+            for &(fraction, sample) in &samples {
+                tween.InsertKeyFrameWithEasingFunction(fraction, sample[i], &self.linear)?;
             }
             self.props.StartAnimation(&key, &tween)?;
             CounterBank::inc(&counters.animation_starts);
@@ -617,7 +575,24 @@ impl RetainedShell {
             .is_some_and(|t| !t.is_done(Instant::now()))
     }
 
-    /// Predicted live shell geometry from the analytical cubic-bezier track.
+    pub(super) fn room_delay(&self, min_height: f32) -> u64 {
+        let Some(track) = &self.track else { return 0 };
+        let start = self.epoch.elapsed().as_millis() as u64;
+        if track.at(start).h >= min_height {
+            return 0;
+        }
+        let (mut lo, mut hi) = (start, track.duration_ms);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if track.at(mid).h >= min_height {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        lo - start
+    }
+    /// Predicted presentation geometry from the same spring samples as the compositor.
     pub(super) fn current_live(&self) -> Option<ShellTarget> {
         self.track.as_ref().map(|t| t.sample(Instant::now()))
     }
@@ -660,13 +635,12 @@ fn build_shoulder_surface(
             y: oy + dim * y,
         };
         sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_FILLED);
-        for [(a, b), (c, d), (e, f)] in crate::core::layout::CORNER {
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: pt(a, b),
-                point2: pt(c, d),
-                point3: pt(e, f),
-            });
-        }
+        let [a, b, c] = crate::core::layout::SHOULDER_CURVE;
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(a.0, a.1),
+            point2: pt(b.0, b.1),
+            point3: pt(c.0, c.1),
+        });
         sink.AddLine(pt(1., 0.));
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         sink.Close()?;
@@ -725,14 +699,46 @@ mod tests {
     }
 
     #[test]
-    fn ease_out_is_monotonic_and_bounded() {
-        assert_eq!(eval_ease_out(0.0), 0.0);
-        assert_eq!(eval_ease_out(1.0), 1.0);
-        let mut prev = 0.0f32;
-        for i in 1..=20 {
-            let v = eval_ease_out(i as f32 / 20.0);
-            assert!(v >= prev && v <= 1.0);
-            prev = v;
+    fn presentation_samples_keep_center_through_reversals() {
+        for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut motion = ShellMotionModel::default();
+            let mut to = ShellTarget {
+                x: 300. * dpi,
+                y: 0.,
+                w: 116. * dpi,
+                h: 36. * dpi,
+                r: 18. * dpi,
+                s: 14. * dpi,
+                notch: 1.,
+                expand: 0.,
+            };
+            motion.snap_to(&to.metrics(), OverlayShape::Notch, true, 0);
+            for i in 0..100 {
+                let start = i * 31;
+                to.w = if i % 2 == 0 { 412. } else { 116. } * dpi;
+                to.x = 358. * dpi - to.w / 2.;
+                motion.retarget(
+                    &to.metrics(),
+                    OverlayShape::Notch,
+                    true,
+                    i % 2 == 0,
+                    i % 2 == 1,
+                    false,
+                    false,
+                    start,
+                );
+                let track = ShellAnimTrack {
+                    motion,
+                    to,
+                    start: Instant::now(),
+                    duration_ms: start + 1000,
+                };
+                for dt in 0..31 {
+                    let s = track.at(start + dt);
+                    assert!((s.x + s.w / 2. - 358. * dpi).abs() < 0.001);
+                }
+                motion = track.motion;
+            }
         }
     }
 
@@ -766,14 +772,13 @@ mod tests {
     }
 
     #[test]
-    fn content_curve_is_monotone_and_settles() {
-        let mut prev = 0.;
-        for i in 0..=100 {
-            let v = spring_progress(i as f32 / 100.);
-            assert!(v >= prev && v <= 1.);
-            prev = v;
-        }
-        assert_eq!(prev, 1.);
-        assert!((spring_progress(4.744 / 8.5) - 0.95).abs() < 0.001);
+    fn responsive_button_matches_240ms_reference() {
+        let motion = crate::core::motion::Motion {
+            profile: crate::core::motion::Profile::RESPONSIVE,
+            ..Default::default()
+        };
+        let spring = motion.spring(1., 0.93, None, false);
+        assert!(spring.position(12) < 1.);
+        assert!((spring.position(240) - 0.93).abs() < 0.001);
     }
 }

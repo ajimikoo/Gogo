@@ -2,6 +2,40 @@
 
 use super::model::{LyricLine, LyricsState, MediaTrack};
 
+impl MediaTrack {
+    pub fn needs_video_match(&self) -> bool {
+        if self.simulated {
+            return false;
+        }
+        let app = format!("{} {}", self.source_app, self.session_id).to_ascii_lowercase();
+        [
+            "youtube",
+            "chrome",
+            "chromium",
+            "msedge",
+            "microsoftedge",
+            "firefox",
+            "brave",
+            "opera",
+            "vivaldi",
+            "browser",
+            "waterfox",
+            "arc.exe",
+        ]
+        .iter()
+        .any(|s| app.contains(s))
+            || self.source_app.eq_ignore_ascii_case("edge")
+    }
+    pub fn lyric_key(&self) -> String {
+        let key = make_track_key(&self.session_id, &self.title, &self.artist);
+        if self.needs_video_match() {
+            format!("{key}|video:{}", self.duration_sec)
+        } else {
+            key
+        }
+    }
+}
+
 pub fn make_track_key(session_id: &str, title: &str, artist: &str) -> String {
     format!(
         "{}:{}|{}:{}|{}:{}",
@@ -25,10 +59,16 @@ pub fn project_position_ms(track: &MediaTrack, now_mono_ms: u64) -> u64 {
         } else {
             track.position_sec
         };
-        return pos as u64 * 1000;
+        let ms = pos as u64 * 1000 + track.anchor_fraction_ms as u64;
+        return if track.duration_sec > 0 {
+            ms.min(track.duration_sec as u64 * 1000)
+        } else {
+            ms
+        };
     }
     let elapsed_ms = now_mono_ms.saturating_sub(track.anchor_mono_ms);
-    let base_ms = track.anchor_position_sec as u64 * 1000 + elapsed_ms;
+    let base_ms =
+        track.anchor_position_sec as u64 * 1000 + track.anchor_fraction_ms as u64 + elapsed_ms;
     if track.duration_sec > 0 {
         let dur_ms = track.duration_sec as u64 * 1000;
         base_ms.min(dur_ms)

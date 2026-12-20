@@ -17,7 +17,7 @@ pub fn snapshot_with_target(
     let strings = ui_strings(c.language);
     let body = live.local_body;
     let target_body = target.local_body;
-    let layout = UiLayout::from_geometry(target, c.scale.factor());
+    let layout = UiLayout::from_geometry(target, target.ui_scale);
     let mode_idx = PanelMode::ALL
         .iter()
         .position(|&m| m == s.active_mode)
@@ -47,6 +47,8 @@ pub fn snapshot_with_target(
         .collect();
 
     let mut ui = UiState {
+        motion_state: s.into(),
+        slow_motion: c.slow_motion,
         indonesian: c.language == Language::Id,
         break_mode: s.timer.mode == PomodoroMode::Break,
         sessions_done: s.timer.sessions_done,
@@ -57,6 +59,7 @@ pub fn snapshot_with_target(
         pinned: s.panel_pinned,
         multi_session: s.has_multi_sessions(),
         mode_grid_open: s.mode_grid_open,
+        pages_visible: s.pages_until.is_some_and(|end| now < end),
         active_mode_name: strings.mode_names[mode_idx].into(),
         skin: if s.high_contrast {
             SurfaceSkin::AppleOled
@@ -64,6 +67,7 @@ pub fn snapshot_with_target(
             c.surface_skin
         },
         hover: s.hover_inside,
+        hovered_zone: s.hovered_zone,
         active_mode_accent: (10, 132, 255),
         grid_items,
         music_volume_open: s.inline_volume(),
@@ -137,8 +141,14 @@ pub fn snapshot_with_target(
                 "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
             ]
         };
+        let weekdays = if c.language == Language::Id {
+            ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+        } else {
+            ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        };
         ui.clock_text = format!(
-            "{} {}  {}",
+            "{}, {} {}  {}",
+            weekdays[lt.wDayOfWeek as usize],
             lt.wDay,
             months[lt.wMonth as usize - 1],
             ui.clock_text
@@ -185,6 +195,8 @@ fn music(ui: &mut UiState, s: &AppState, m: &MediaTrack, now: u64) {
         });
     }
     ui.lyrics_enabled = s.config.lyrics_enabled;
+    ui.lyric_index = s.active_lyric_idx;
+    ui.lyric_track_key.clone_from(&s.lyrics.track_key);
     ui.lyrics_status = s.lyrics.status as i32;
     ui.lyrics_panel_open = s.lyrics_panel_open();
     if !s.lyrics.lines.is_empty() {
