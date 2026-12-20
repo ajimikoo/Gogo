@@ -203,6 +203,7 @@ pub struct MediaTrack {
     pub cover_rgba: Arc<[u8]>,
     pub cover_hash: u64,
     pub anchor_position_sec: u32,
+    pub anchor_fraction_ms: u16,
     pub anchor_mono_ms: u64,
 }
 
@@ -228,6 +229,7 @@ impl Default for MediaTrack {
             cover_rgba: Arc::from([]),
             cover_hash: 0,
             anchor_position_sec: 0,
+            anchor_fraction_ms: 0,
             anchor_mono_ms: 0,
         }
     }

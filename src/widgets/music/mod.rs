@@ -32,31 +32,16 @@ impl MusicWidget {
 /// Project current track playback position in whole seconds using monotonic anchor.
 #[inline]
 pub fn project_position_sec(media: &MediaTrack, now_ms: u64) -> u32 {
-    if !media.playing || media.anchor_mono_ms == 0 {
-        return media.position_sec;
-    }
-    let delta_sec = now_ms.saturating_sub(media.anchor_mono_ms) / 1000;
-    let base = media.anchor_position_sec.saturating_add(delta_sec as u32);
-    if media.duration_sec > 0 {
-        base.min(media.duration_sec)
-    } else {
-        base
-    }
+    (project_position_ms(media, now_ms) / 1000) as u32
 }
 
 /// Project current track playback position in milliseconds using monotonic anchor.
 #[inline]
 pub fn project_position_ms(media: &MediaTrack, now_ms: u64) -> u64 {
-    if !media.playing || media.anchor_mono_ms == 0 {
-        return media.position_sec as u64 * 1000;
+    if media.anchor_mono_ms == 0 {
+        return media.position_sec as u64 * 1000 + media.anchor_fraction_ms as u64;
     }
-    let base =
-        media.anchor_position_sec as u64 * 1000 + now_ms.saturating_sub(media.anchor_mono_ms);
-    if media.duration_sec > 0 {
-        base.min(media.duration_sec as u64 * 1000)
-    } else {
-        base
-    }
+    crate::core::lyrics::project_position_ms(media, now_ms)
 }
 
 impl IslandWidget for MusicWidget {

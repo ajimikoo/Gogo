@@ -1238,6 +1238,48 @@ fn modes_grid_cycle_and_escape_behavior() {
 }
 
 #[test]
+fn lyric_seek_updates_line_and_retries_missing_video_duration() {
+    let mut sm = StateMachine::default();
+    let mut track = real_track("Chrome", "NIKI - Lowkey (Official MV)", "NIKI");
+    track.source_app = "Chrome".into();
+    track.duration_sec = 0;
+    let event = |m: &MediaTrack| AppEvent::RealMediaUpdated {
+        media: Some(m.clone()),
+        sessions: vec![session("Chrome", m.playing)],
+    };
+    sm.handle_event(&event(&track), 100);
+    sm.handle_event(&AppEvent::ToggleLyricsClicked, 150);
+    track.duration_sec = 200;
+    assert!(sm.handle_event(&event(&track), 200).request_lyrics_fetch);
+    sm.handle_event(
+        &AppEvent::LyricsUpdated(LyricsState {
+            status: LyricsStatus::Synced,
+            track_key: sm.state().lyrics.track_key.clone(),
+            lines: parse_lrc_text("[00:01.00]One\n[00:02.50]Two"),
+            from_online: true,
+        }),
+        210,
+    );
+    sm.handle_event(&AppEvent::SeekRatio(0.01), 250);
+    assert_eq!(sm.state().active_lyric_idx, 0);
+    track.playing = false;
+    track.anchor_fraction_ms = 550;
+    track.position_sec = 2;
+    track.anchor_position_sec = 2;
+    sm.handle_event(&event(&track), 300);
+    sm.handle_event(&AppEvent::LyricTick, 3000);
+    assert_eq!(sm.state().active_lyric_idx, 1);
+    track.playing = true;
+    track.anchor_mono_ms = 3100;
+    sm.handle_event(&event(&track), 3100);
+    sm.handle_event(&AppEvent::LyricTick, 3600);
+    assert_eq!(sm.state().active_lyric_idx, 1);
+    sm.handle_event(&AppEvent::SeekRatio(0.), 3700);
+    assert_eq!(sm.state().media.as_ref().unwrap().anchor_fraction_ms, 0);
+    assert_eq!(sm.state().active_lyric_idx, -1);
+}
+
+#[test]
 fn lyrics_toggle_online_flags_and_updates() {
     let mut sm = StateMachine::default();
     let track = real_track("A", "Song", "Artist");

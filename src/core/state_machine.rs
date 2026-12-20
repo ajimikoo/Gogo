@@ -4,8 +4,7 @@
 //! Stopwatch) widget logic and all `AppEvent` variants in `model.rs`.
 
 use super::lyrics::{
-    active_lyric_index, make_track_key, project_position_ms, project_position_sec,
-    simulated_lyrics_for,
+    active_lyric_index, project_position_ms, project_position_sec, simulated_lyrics_for,
 };
 use super::model::{
     count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceAction,
@@ -195,7 +194,7 @@ impl StateMachine {
 
     fn current_track_key(&self) -> String {
         match self.state.media.as_ref() {
-            Some(media) => make_track_key(&media.session_id, &media.title, &media.artist),
+            Some(media) => media.lyric_key(),
             None => String::new(),
         }
     }
@@ -1184,6 +1183,13 @@ impl StateMachine {
                                 && m.accent == new_media.accent
                         });
                     let prev_lyric_idx = self.state.active_lyric_idx;
+                    let video_changed = meta_same
+                        && new_media.needs_video_match()
+                        && self
+                            .state
+                            .media
+                            .as_ref()
+                            .is_some_and(|m| m.duration_sec != new_media.duration_sec);
 
                     let mut stored = new_media.clone();
                     if stored.anchor_mono_ms == 0 && stored.anchor_position_sec == 0 {
@@ -1202,6 +1208,7 @@ impl StateMachine {
                             if prev_media.playing && prev_media.anchor_mono_ms > 0 {
                                 stored.anchor_mono_ms = prev_media.anchor_mono_ms;
                                 stored.anchor_position_sec = prev_media.anchor_position_sec;
+                                stored.anchor_fraction_ms = prev_media.anchor_fraction_ms;
                                 stored.position_sec = project_position_sec(prev_media, now_ms);
                             }
                         }
@@ -1215,7 +1222,11 @@ impl StateMachine {
                         self.state.active_lyric_idx = -1;
                         fx.cancel_lyrics_fetch = true;
                     }
-                    if same_track {
+                    if video_changed && self.state.config.lyrics_enabled {
+                        fx.track_changed = !same_track;
+                        fx.playback_ticked = true;
+                        self.refresh_lyrics_for_track(fx, now_ms);
+                    } else if same_track {
                         fx.playback_ticked = true;
                         if self.state.config.lyrics_enabled
                             && self.state.lyrics.status == LyricsStatus::Disabled
@@ -1392,6 +1403,7 @@ impl StateMachine {
                 let target = (r * media.duration_sec as f32).round() as u32;
                 media.position_sec = target;
                 media.anchor_position_sec = target;
+                media.anchor_fraction_ms = 0;
                 media.anchor_mono_ms = now_ms;
                 let simulated = media.simulated;
                 let session_id = media.session_id.clone();
