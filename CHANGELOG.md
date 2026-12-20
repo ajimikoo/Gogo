@@ -1,6 +1,6 @@
 # Changelog
 
-Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
+Seluruh perubahan penting pada proyek Gogo dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
 <!-- release-pr:36 -->
 ## [v0.4.0] (Pre-release · Prototipe)

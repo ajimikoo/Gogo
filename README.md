@@ -1,8 +1,9 @@
 <div align="center">
 
-<img src="assets/logo.svg" alt="GogoIsland Logo" width="84" height="84" />
-
-# GogoIsland
+<h1><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/gogo-horizontal-dark.svg">
+  <img src="assets/gogo-horizontal-light.svg" alt="Gogo" width="320">
+</picture></h1>
 
 **Beautiful when noticed. Quiet when forgotten.**
 
@@ -37,7 +38,7 @@ A lightweight, pure-native **Windows 10/11 Dynamic Island** utility built in **R
 
 | Metric | Value |
 | --- | --- |
-| **Standalone Binary** | `~0.99 MiB` (`GogoIsland.exe`) · `~0.55 MiB` portable ZIP |
+| **Standalone Binary** | `GogoIsland.exe` or portable ZIP |
 | **Idle Overhead** | **0 idle timer wakeups** · 0 per-frame CPU shell rasterization |
 | **Rendering Stack** | Rust + `windows-rs` + `Windows.UI.Composition` + D3D11 + Direct2D + DirectWrite |
 | **External Runtimes** | None (zero Electron, zero WebView2, zero .NET, zero Slint) |
@@ -47,7 +48,7 @@ A lightweight, pure-native **Windows 10/11 Dynamic Island** utility built in **R
 
 ## Download & Install
 
-Grab the latest build from the **Releases** page on GitHub:
+Download **Gogo** (formerly GogoIsland) from [GitHub Releases](https://github.com/ajimikoo/GogoIsland/releases/latest). Existing settings, notes and tasks stay in the same location.
 
 - **Per-User Installer** (`GogoIsland-v*-Setup.exe`) — recommended for new installs; installs under `%LOCALAPPDATA%\GogoIsland` with no administrator/UAC prompt required.
 - **Portable Archive** (`GogoIsland-v*-win-x64.zip`) — extract and run `GogoIsland.exe` directly from any folder.
@@ -58,7 +59,7 @@ Choose **Settings → Appearance → Scale** to switch between 70%, 80%, 90% (de
 
 Hover opens the island after 60 ms by default. Under **Settings → Behavior**, choose 60, 100, 200, or 290 ms, or switch to Click to disable hover opening.
 
-GogoIsland includes an optional, passive update check once every 24 hours on startup (toggleable anytime in **Settings → About**).
+Gogo includes an optional, passive update check once every 24 hours on startup (toggleable anytime in **Settings → About**).
 
 ---
 
@@ -129,7 +130,7 @@ cargo run --release
 | Area | Guides |
 | --- | --- |
 | **Architecture** | [Overview](docs/architecture/ARCHITECTURE.md) · [ADR-001 Renderer](docs/architecture/ADR-001-renderer.md) · [Motion](docs/architecture/MOTION.md) · [Resource Lifecycle](docs/architecture/RESOURCE_LIFECYCLE.md) · [Build & Release](docs/architecture/BUILD_AND_RELEASE.md) · [Migration Guide](docs/architecture/MIGRATION.md) · [Sprint R05 Report](docs/architecture/SPRINT_R05_REPORT.md) |
-| **Product & Design** | [Roadmap](docs/product/ROADMAP.md) · [Features](docs/product/FEATURES.md) · [Design System](docs/design/DESIGN_SYSTEM.md) · [Motion Guidelines](docs/design/MOTION_GUIDELINES.md) |
+| **Product & Design** | [Brand guide](docs/design/BRAND.md) · [Roadmap](docs/product/ROADMAP.md) · [Features](docs/product/FEATURES.md) · [Design System](docs/design/DESIGN_SYSTEM.md) · [Motion Guidelines](docs/design/MOTION_GUIDELINES.md) |
 | **Development** | [Build from Source](BUILD_FROM_SOURCE.md) · [Contributing](CONTRIBUTING.md) |
 
 ---

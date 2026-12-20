@@ -1,8 +1,8 @@
-# GogoIsland Product Roadmap
+# Gogo Product Roadmap
 
 ## 1. Product Vision & Target Audience
 
-GogoIsland is a lightweight, native Windows 10/11 (x64) Dynamic Island crafted for **Everyday / General Windows Users (Pengguna Umum)**, **Students (Pelajar)**, **University Students (Mahasiswa)**, and **Remote Workers (WFH / WFA)**.
+Gogo is a lightweight, native Windows 10/11 (x64) Dynamic Island crafted for **Everyday / General Windows Users (Pengguna Umum)**, **Students (Pelajar)**, **University Students (Mahasiswa)**, and **Remote Workers (WFH / WFA)**.
 
 Its core promise is **measurable daily productivity**: cutting Alt-Tab context-switching, keeping focus unbroken, surfacing actionable info at a glance without opening full apps, and reducing everyday desktop friction.
 
@@ -12,7 +12,7 @@ Its core promise is **measurable daily productivity**: cutting Alt-Tab context-s
 - **Zero idle overhead.** `0` idle timer wakeups — the Win32 timer disarms completely when no deadline is active.
 - **Privacy-first & local-first.** No accounts, no telemetry, no analytics, and no microphone audio capture.
 
-| Persona | Core Daily Needs | Daily Productivity Value | GogoIsland Capabilities |
+| Persona | Core Daily Needs | Daily Productivity Value | Gogo Capabilities |
 | :--- | :--- | :--- | :--- |
 | **Everyday / General Windows Users (Pengguna Umum)** | Effortless media, sound, brightness, quick reminders, and clipboard access without cluttering the screen. | Cuts repetitive Alt-Tab and taskbar hunting; keeps routine controls one glance away. | Media/seek & volume controls, brightness/battery HUD, quick timers, scratchpad, clipboard snippets, daily checklists. |
 | **Students (Pelajar)** | Staying on top of homework, study blocks, and class schedules without desktop distractions. | Protects study flow with visual timeboxing and single-glance schedules instead of opening browsers or apps. | Focus/Pomodoro presets, quick checklists, local timetable countdowns, quiet study music controls & lyrics. |

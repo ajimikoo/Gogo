@@ -83,7 +83,7 @@ impl TrayManager {
             icon,
             owns_icon,
             added: false,
-            tooltip: Mutex::new("GogoIsland".to_string()),
+            tooltip: Mutex::new("Gogo".to_string()),
             menu_state: Mutex::new(TrayMenuState::default()),
             language: Mutex::new(Language::default()),
         };

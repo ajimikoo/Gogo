@@ -1,4 +1,4 @@
-//! Shared domain types for the GogoIsland core.
+//! Shared domain types for the Gogo core.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

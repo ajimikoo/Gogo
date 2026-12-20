@@ -22,13 +22,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "GogoIsland Contributors\0"
-            VALUE "FileDescription", "GogoIsland Native Windows Overlay\0"
+            VALUE "CompanyName", "Gogo Contributors\0"
+            VALUE "FileDescription", "Gogo\0"
             VALUE "FileVersion", GOGO_VERSION_STR "\0"
             VALUE "InternalName", "GogoIsland\0"
             VALUE "LegalCopyright", "GPL-3.0-only\0"
             VALUE "OriginalFilename", "GogoIsland.exe\0"
-            VALUE "ProductName", "GogoIsland\0"
+            VALUE "ProductName", "Gogo\0"
             VALUE "ProductVersion", GOGO_VERSION_STR "\0"
         END
     END

@@ -23,7 +23,11 @@ use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 use crate::core::lyrics::{make_track_key, parse_lrc_text, simulated_lyrics_for};
 use crate::core::model::{LyricLine, LyricsState, LyricsStatus, MediaTrack};
 
-const USER_AGENT: &str = "GogoIsland/0.3 (https://github.com/ajimikoo/GogoIsland)";
+const USER_AGENT: &str = concat!(
+    "Gogo/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/ajimikoo/GogoIsland)"
+);
 const LRCLIB_HOST: &str = "lrclib.net";
 const MAX_BODY_BYTES: usize = 512 * 1024;
 const MAX_LRC_BYTES: u64 = 512 * 1024;

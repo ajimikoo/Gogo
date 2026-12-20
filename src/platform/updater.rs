@@ -23,7 +23,7 @@ use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING
 const API_HOST: &str = "api.github.com";
 const WEB_HOST: &str = "github.com";
 const REPO_SLUG: &str = "ajimikoo/GogoIsland";
-const USER_AGENT: &str = concat!("GogoIsland/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("Gogo/", env!("CARGO_PKG_VERSION"));
 const ASSET_EXE_NAME: &str = "GogoIsland.exe";
 const MAX_JSON_BYTES: usize = 512 * 1024;
 const MAX_EXE_BYTES: usize = 32 * 1024 * 1024;

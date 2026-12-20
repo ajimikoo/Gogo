@@ -327,7 +327,7 @@ pub fn applicable_changelog_releases(
 
 /// Extract safe, bounded plain-text update preview from a GitHub release `body`.
 ///
-/// Matches GogoIsland's release workflow format (`## GogoIsland v...`,
+/// Matches Gogo's release workflow format (`## Gogo v...`,
 /// `### What's New`, bullets, `### Windows x64 (Rust Native)`):
 /// - When a `### What's New` / `### Yang Baru` section is present, extracts only
 ///   the bullets/text in that section.

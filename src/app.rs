@@ -234,7 +234,7 @@ pub fn run() -> Result<(), String> {
     }
     if args.iter().any(|a| a == "--renderer") {
         return Err(
-            "--renderer selection has been removed; GogoIsland uses Windows Composition exclusively."
+            "--renderer selection has been removed. Gogo uses Windows Composition exclusively."
                 .into(),
         );
     }
@@ -397,17 +397,12 @@ pub fn run() -> Result<(), String> {
         }
         if let Some(warning) = loaded.warning {
             let message = if matches!(warning, SettingsLoadWarning::FutureVersion(_)) {
-                w!("Settings were created by a newer GogoIsland version and will not be overwritten.")
+                w!("Settings were created by a newer Gogo version and will not be overwritten.")
             } else {
                 w!("Settings could not be read safely and will not be overwritten.")
             };
             unsafe {
-                let _ = MessageBoxW(
-                    None,
-                    message,
-                    w!("GogoIsland settings"),
-                    MB_OK | MB_ICONWARNING,
-                );
+                let _ = MessageBoxW(None, message, w!("Gogo settings"), MB_OK | MB_ICONWARNING);
             }
         }
         s.system_reduced_motion = is_system_reduced_motion_active();
@@ -437,7 +432,7 @@ pub fn run() -> Result<(), String> {
                 let text = windows::core::HSTRING::from(message.as_str());
                 // SAFETY: text lives through this synchronous call.
                 unsafe {
-                    MessageBoxW(None, &text, w!("GogoIsland renderer"), MB_OK | MB_ICONERROR);
+                    MessageBoxW(None, &text, w!("Gogo renderer"), MB_OK | MB_ICONERROR);
                 }
             }
         })?;
@@ -941,8 +936,8 @@ impl App {
         sys.tray.set_language(c.language);
         let tooltip = match &update_available_version {
             Some(ver) => match c.language {
-                Language::En => format!("GogoIsland · Update available (v{ver})"),
-                Language::Id => format!("GogoIsland · Update tersedia (v{ver})"),
+                Language::En => format!("Gogo · Update available (v{ver})"),
+                Language::Id => format!("Gogo · Update tersedia (v{ver})"),
             },
             None => ui_strings(c.language).tray_tooltip.to_string(),
         };

@@ -373,9 +373,9 @@ pub fn project_update_ui(
             manual_button_text: check_label.to_string(),
             manual_button_enabled: false,
             status_text: if en {
-                format!("v{version} installed. Restarting GogoIsland...")
+                format!("v{version} installed. Restarting Gogo...")
             } else {
-                format!("v{version} terpasang. Memulai ulang GogoIsland...")
+                format!("v{version} terpasang. Memulai ulang Gogo...")
             },
             status_tone: Tone::Success,
             sidebar_button_text: if en {
@@ -717,6 +717,14 @@ mod tests {
             );
             assert!(!restart.manual_button_enabled);
             assert!(!restart.sidebar_button_enabled);
+            assert_eq!(
+                restart.status_text,
+                if en {
+                    "v0.4.0 installed. Restarting Gogo..."
+                } else {
+                    "v0.4.0 terpasang. Memulai ulang Gogo..."
+                }
+            );
 
             let ro = project_update_ui(
                 &UpdateStatus::ReadOnlyDir {

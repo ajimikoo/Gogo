@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Release packaging and version synchronization helper for GogoIsland (Rust Native).
+    Release packaging and version synchronization helper for Gogo (Rust Native).
 
 .DESCRIPTION
     Replaces the legacy C++ tools/release_tool.cpp utility. Supports:
@@ -144,6 +144,8 @@ switch ($Action) {
                     Copy-Item -Path $p -Destination (Join-Path $stage $f) -Force
                 }
             }
+            $brandDir = New-Item -ItemType Directory -Path (Join-Path $stage "assets")
+            Copy-Item -Path (Join-Path $RepoRoot "assets\gogo-horizontal-*.svg") -Destination $brandDir.FullName
             Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
         }
         finally {

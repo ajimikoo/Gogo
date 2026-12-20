@@ -1,4 +1,4 @@
-# GogoIsland Production Features
+# Gogo Production Features
 
 ## Shell & Interaction
 - **Shapes**: Notch (top-edge concave shoulders) and Capsule (floating pill), configurable via tray menu or native Win32 Settings window.

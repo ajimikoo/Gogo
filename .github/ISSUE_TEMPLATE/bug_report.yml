@@ -1,5 +1,5 @@
 name: Laporan Bug
-description: Laporkan masalah perilaku, tampilan, klik area transparan, DPI, atau performa GogoIsland
+description: Laporkan masalah perilaku, tampilan, klik area transparan, DPI, atau performa Gogo
 title: "[Bug]: "
 labels:
   - "bug"
@@ -11,7 +11,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Versi GogoIsland
+      label: Versi Gogo
       description: Contoh v0.0.1 (lihat menu tray atau detail EXE)
       placeholder: "v0.0.1"
     validations:
