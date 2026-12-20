@@ -1163,6 +1163,71 @@ mod recovery_tests {
 
     #[test]
     #[ignore = "requires interactive Windows Graphics Capture"]
+    fn notch_top_stays_solid_after_smart_peek() {
+        use std::time::{Duration, Instant};
+        let mut host = Host::new().unwrap();
+        host.set_canvas(540., 282., 1.).unwrap();
+        host.set_position_px(80, 80);
+        let mut u = UiState {
+            visible: true,
+            shape: 0,
+            skin: crate::core::model::SurfaceSkin::AppleOled,
+            canvas_w: 540.,
+            canvas_h: 282.,
+            body_y: 0.,
+            reduced_motion: false,
+            ..Default::default()
+        };
+        u.layout.ui_scale = 1.;
+        let mut failures = Vec::new();
+        for (state, w, h, r) in [
+            (visual_state::COMPACT_MUSIC, 190., 36., 18.),
+            (visual_state::SMART_PEEK, 92., 6., 3.),
+            (visual_state::COMPACT_MUSIC, 190., 36., 18.),
+            (visual_state::EXPANDED, 420., 208., 28.),
+        ] {
+            u.visual_state = state;
+            u.body_w = w;
+            u.body_h = h;
+            u.body_x = (540. - w) / 2.;
+            u.corner_radius = r;
+            u.shoulder = 14.;
+            host.apply(&u);
+            assert!(host.render_now_timed().presented);
+            let recorder = host.recorder().unwrap();
+            let start = Instant::now();
+            let mut last = None;
+            while start.elapsed() < Duration::from_millis(750) {
+                capture::pump_capture();
+                if let Some(frame) = recorder.next().unwrap() {
+                    last = Some(frame);
+                }
+            }
+            if state == visual_state::SMART_PEEK {
+                continue;
+            }
+            let (stride, _, pixels) = last.expect("live frame");
+            for side in [0, 1] {
+                let mut seams = 0;
+                for dx in 2..14 {
+                    let x = u.body_x as i32 + if side == 0 { dx } else { w as i32 - 1 - dx };
+                    for y in 1..10 {
+                        let i = ((y * stride + x) * 4) as usize;
+                        if pixels[i..i + 4] != [0, 0, 0, 255] {
+                            seams += 1;
+                        }
+                    }
+                }
+                eprintln!("width={w} side={side} seam pixels={seams}");
+                if seams > 0 {
+                    failures.push((w, side, seams));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+    #[test]
+    #[ignore = "requires interactive Windows Graphics Capture"]
     fn live_text_stays_visible_across_ticks() {
         use crate::ui::{view_model::lyric_status, UiRect};
         use std::time::{Duration, Instant};

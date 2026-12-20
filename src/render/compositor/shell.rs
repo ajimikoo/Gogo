@@ -145,6 +145,7 @@ impl RetainedShell {
             ("R", 11.0),
             ("S", 10.0),
             ("Notch", 1.0),
+            ("CapsuleOpacity", 1.0),
             ("CanvasW", 480.0),
             ("CanvasH", 272.0),
         ] {
@@ -209,9 +210,11 @@ impl RetainedShell {
             Ok(e)
         };
 
-        // The capsule remains circular. The notch uses a cached split cubic path.
-        self.body_visual
-            .StartAnimation(&HSTRING::from("Opacity"), &bind("1.0 - m.Notch")?)?;
+        // Keep the shape gate bound while Smart Peek animates the capsule's opacity.
+        self.body_visual.StartAnimation(
+            &HSTRING::from("Opacity"),
+            &bind("(1.0 - m.Notch) * m.CapsuleOpacity")?,
+        )?;
         self.body_geom
             .StartAnimation(&HSTRING::from("Offset"), &bind("Vector2(m.X,m.Y)")?)?;
         self.body_geom
@@ -414,7 +417,7 @@ impl RetainedShell {
         skin: SurfaceSkin,
         duration_ms: u64,
     ) -> Result<()> {
-        let opacity_prop = HSTRING::from("Opacity");
+        let opacity_prop = HSTRING::from("CapsuleOpacity");
         if active {
             self.body_brush.SetColor(Color {
                 A: 255,
@@ -424,7 +427,7 @@ impl RetainedShell {
             })?;
             self.body_shape.SetStrokeThickness(0.0)?;
             self.current_stroke = Some(((0, 0, 0, 0), 0));
-            self.body_visual.StopAnimation(&opacity_prop)?;
+            self.props.StopAnimation(&opacity_prop)?;
             if duration_ms > 0 && !self.smart_peek_visual {
                 let anim = c.CreateScalarKeyFrameAnimation()?;
                 anim.InsertKeyFrame(0.0, 0.85)?;
@@ -432,9 +435,9 @@ impl RetainedShell {
                 let mut span = anim.Duration()?;
                 span.duration = duration_ms as i64 * TICKS_PER_MS;
                 anim.SetDuration(span)?;
-                self.body_visual.StartAnimation(&opacity_prop, &anim)?;
+                self.props.StartAnimation(&opacity_prop, &anim)?;
             } else {
-                self.body_visual.SetOpacity(0.42)?;
+                self.props.InsertScalar(&opacity_prop, 0.42)?;
             }
             self.smart_peek_visual = true;
         } else if self.smart_peek_visual {
@@ -446,7 +449,8 @@ impl RetainedShell {
                 B: b,
             })?;
             self.current_stroke = None;
-            self.body_visual.StopAnimation(&opacity_prop)?;
+            self.props.StopAnimation(&opacity_prop)?;
+            self.props.InsertScalar(&opacity_prop, 1.0)?;
             if duration_ms > 0 {
                 let anim = c.CreateScalarKeyFrameAnimation()?;
                 anim.InsertKeyFrame(0.0, 0.42)?;
@@ -454,13 +458,7 @@ impl RetainedShell {
                 let mut span = anim.Duration()?;
                 span.duration = (duration_ms.min(180)) as i64 * TICKS_PER_MS;
                 anim.SetDuration(span)?;
-                self.body_visual.StartAnimation(&opacity_prop, &anim)?;
-            } else {
-                let visibility =
-                    c.CreateExpressionAnimationWithExpression(&HSTRING::from("1.0 - m.Notch"))?;
-                visibility.SetReferenceParameter(&HSTRING::from("m"), &self.props)?;
-                self.body_visual
-                    .StartAnimation(&opacity_prop, &visibility)?;
+                self.props.StartAnimation(&opacity_prop, &anim)?;
             }
             self.smart_peek_visual = false;
         }
@@ -470,7 +468,6 @@ impl RetainedShell {
     pub(super) fn invalidate_surfaces(&mut self) {
         self.shoulder_surfaces = None;
         self.shoulder_cache_key = None;
-        self.smart_peek_visual = false;
     }
 
     /// Submits a one-shot compositor animation from the current live state to `target`.
