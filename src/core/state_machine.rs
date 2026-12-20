@@ -787,7 +787,9 @@ impl StateMachine {
                     return;
                 }
                 self.hover_leave_deadline_ms = None;
-                self.state.hud = None;
+                if !self.state.low_pending {
+                    self.state.hud = None;
+                }
                 if self.state.panel_open {
                     self.state.panel_open = false;
                     self.state.panel_pinned = false;
@@ -913,7 +915,9 @@ impl StateMachine {
                 if !self.state.panel_open {
                     self.state.panel_open = true;
                     self.state.panel_pinned = true;
-                    self.state.hud = None;
+                    if !self.state.low_pending {
+                        self.state.hud = None;
+                    }
                     fx.take_focus = true;
                 }
                 self.state.mode_grid_open = !self.state.mode_grid_open;

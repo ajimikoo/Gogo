@@ -155,6 +155,8 @@ fn battery_expiry_resumes_pomodoro_after_call_preemption() {
     assert_eq!(kind(&sm), Some(HudKind::ConnectedCall));
     sm.tick(t + 1656);
     assert_eq!(kind(&sm), Some(HudKind::LowBattery));
+    sm.handle_event(&SummonFromKeyboard, t + 3000);
+    sm.handle_event(&SummonFromKeyboard, t + 4000);
     sm.tick(t + 5655);
     assert_eq!(kind(&sm), Some(HudKind::LowBattery));
     sm.tick(t + 5656);
