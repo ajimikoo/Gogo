@@ -1739,6 +1739,10 @@ fn accent_brightens_dark_chromatic_pixel_to_meet_contrast() {
 fn i18n_has_id_and_en_strings() {
     let id = ui_strings(Language::Id);
     let en = ui_strings(Language::En);
+    assert_eq!(id.tray_tooltip, "Gogo · Native Windows");
+    assert_eq!(en.tray_tooltip, "Gogo · Native Windows");
+    assert_eq!(id.first_run_title, "Gogo siap di tepi atas");
+    assert_eq!(en.first_run_title, "Gogo is ready at the top");
     assert_eq!(id.tab_music, "Musik");
     assert_eq!(en.tab_music, "Music");
     assert_eq!(id.timer_finished, "Waktu habis");

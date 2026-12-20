@@ -1,10 +1,10 @@
-# GogoIsland Technical Design
+# Gogo Technical Design
 
-This document summarizes the production technical design of GogoIsland following the Sprint R05 Rust Native consolidation. For deep-dive specifications, see `docs/architecture/`.
+This document summarizes the production technical design of Gogo following the Sprint R05 Rust Native consolidation. For deep-dive specifications, see `docs/architecture/`.
 
 ## 1. System Overview
 
-GogoIsland runs as a single native x64 Windows executable (`GogoIsland.exe`) with a clean separation between deterministic core logic, runtime scheduling, Win32 platform bridges, and the retained `Windows.UI.Composition` renderer:
+Gogo runs as a single native x64 Windows executable (`GogoIsland.exe`) with a clean separation between deterministic core logic, runtime scheduling, Win32 platform bridges, and the retained `Windows.UI.Composition` renderer:
 
 ```
 Platform Bridges (GSMTC, WASAPI/DXVA2, Tray, Lyrics, Settings)

@@ -40,7 +40,7 @@ const SETTINGS_STYLE: WINDOW_STYLE = WINDOW_STYLE(
     WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_CLIPCHILDREN.0,
 );
 const SETTINGS_CLASS: PCWSTR = w!("GogoIslandSettings");
-const SETTINGS_TITLE: PCWSTR = w!("GogoIsland Settings");
+const SETTINGS_TITLE: PCWSTR = w!("Gogo Settings");
 
 // Logical DIP layout (matching the Laguna redesign mockup proportions cleanly).
 const LOGICAL_WIDTH: f32 = 850.0;
@@ -274,7 +274,7 @@ impl SettingsLabels {
     pub fn from_language(lang_code: i32) -> Self {
         if lang_code == 1 {
             Self {
-                title_text: "GogoIsland Settings".into(),
+                title_text: "Gogo Settings".into(),
                 tab_appearance: "Appearance".into(),
                 tab_widget: "Widgets".into(),
                 tab_behavior: "Behavior".into(),
@@ -331,7 +331,7 @@ impl SettingsLabels {
                 fs_total_hide_sub: "0px hidden · press Alt + G to peek".into(),
                 sec_system: "System".into(),
                 row_startup: "Start with Windows".into(),
-                row_startup_sub: "Launch GogoIsland quietly in the tray when you sign in".into(),
+                row_startup_sub: "Launch Gogo quietly in the tray when you sign in".into(),
                 row_hide_idle: "Hide when idle".into(),
                 row_hide_idle_sub: "Tuck the island away when no media or timer is active".into(),
                 row_hotkey: "Global hotkey (Alt + Shift + I)".into(),
@@ -359,7 +359,7 @@ impl SettingsLabels {
             }
         } else {
             Self {
-                title_text: "Pengaturan GogoIsland".into(),
+                title_text: "Pengaturan Gogo".into(),
                 tab_appearance: "Tampilan".into(),
                 tab_widget: "Widget".into(),
                 tab_behavior: "Perilaku".into(),
@@ -421,7 +421,7 @@ impl SettingsLabels {
                 fs_total_hide_sub: "0px tersembunyi · tekan Alt + G untuk mengintip".into(),
                 sec_system: "Sistem".into(),
                 row_startup: "Mulai saat Windows menyala".into(),
-                row_startup_sub: "Jalankan GogoIsland di tray saat masuk Windows".into(),
+                row_startup_sub: "Jalankan Gogo di tray saat masuk Windows".into(),
                 row_hide_idle: "Sembunyikan saat diam".into(),
                 row_hide_idle_sub: "Sembunyikan island saat tidak ada media atau timer aktif"
                     .into(),
@@ -854,8 +854,6 @@ struct WindowHost {
     deferred_repaints: RefCell<Vec<HWND>>,
     on_action: Box<dyn Fn(SettingsAction)>,
     dpi_scale: Cell<f32>,
-    app_icon_sidebar: Cell<HICON>,
-    app_icon_about: Cell<HICON>,
     app_icon_title_lg: Cell<HICON>,
     app_icon_title_sm: Cell<HICON>,
     active_tab: Cell<SettingsTab>,
@@ -1193,41 +1191,6 @@ impl WindowHost {
             self.emit(SettingsAction::MarkChangelogSeen);
         }
     }
-    fn reload_icons(&self, hwnd: HWND, scale: f32) {
-        let hinst = module_hinstance();
-        let s = |v: f32| (v * scale).round() as i32;
-        let new_sidebar = load_app_icon(hinst, s(36.0));
-        let new_about = load_app_icon(hinst, s(36.0));
-        let old_sidebar = self.app_icon_sidebar.replace(new_sidebar);
-        let old_about = self.app_icon_about.replace(new_about);
-        unsafe {
-            if !old_sidebar.0.is_null() {
-                let _ = DestroyIcon(old_sidebar);
-            }
-            if !old_about.0.is_null() {
-                let _ = DestroyIcon(old_about);
-            }
-            let lg = self.app_icon_title_lg.get();
-            if !lg.0.is_null() {
-                let _ = SendMessageW(
-                    hwnd,
-                    WM_SETICON,
-                    Some(WPARAM(ICON_BIG as usize)),
-                    Some(LPARAM(lg.0 as isize)),
-                );
-            }
-            let sm = self.app_icon_title_sm.get();
-            if !sm.0.is_null() {
-                let _ = SendMessageW(
-                    hwnd,
-                    WM_SETICON,
-                    Some(WPARAM(ICON_SMALL as usize)),
-                    Some(LPARAM(sm.0 as isize)),
-                );
-            }
-        }
-    }
-
     fn apply_dpi(&self, hwnd: HWND, new_dpi: u32, suggested: Option<RECT>) {
         let mut scale = (new_dpi.max(96) as f32) / 96.0;
         let suggested = suggested.map(|mut rc| {
@@ -1266,8 +1229,6 @@ impl WindowHost {
             rc
         });
         self.dpi_scale.set(scale);
-
-        self.reload_icons(hwnd, scale);
 
         if let Some(rc) = suggested {
             unsafe {
@@ -1419,12 +1380,7 @@ impl Drop for WindowHost {
         self.stop_anim_timer(self.hwnd.get());
         self.anim.borrow_mut().clear_tracks();
         unsafe {
-            for icon_cell in [
-                &self.app_icon_sidebar,
-                &self.app_icon_about,
-                &self.app_icon_title_lg,
-                &self.app_icon_title_sm,
-            ] {
+            for icon_cell in [&self.app_icon_title_lg, &self.app_icon_title_sm] {
                 let icon = icon_cell.replace(HICON::default());
                 if !icon.0.is_null() {
                     let _ = DestroyIcon(icon);
@@ -1479,13 +1435,10 @@ impl SettingsHost {
         let chrome_width = win_w - s(LOGICAL_WIDTH);
         win_w = win_w.min(available_width);
         let dpi_scale = dpi_scale.min((win_w - chrome_width).max(1) as f32 / LOGICAL_WIDTH);
-        let s = |v: f32| (v * dpi_scale).round() as i32;
         let win_h = win_h.min(work.bottom - work.top);
         let win_x = work.left + ((work.right - work.left) - win_w) / 2;
         let win_y = (work.top + ((work.bottom - work.top) - win_h) / 2).max(work.top);
 
-        let app_icon_sidebar = load_app_icon(hinst, s(36.0));
-        let app_icon_about = load_app_icon(hinst, s(36.0));
         let cx_lg = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
         let cx_sm = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
         let app_icon_title_lg = load_app_icon(hinst, cx_lg);
@@ -1506,8 +1459,6 @@ impl SettingsHost {
             wallpaper_gen: Cell::new(0),
             fetching_wallpaper: Cell::new(false),
             deferred_repaints: RefCell::new(Vec::new()),
-            app_icon_sidebar: Cell::new(app_icon_sidebar),
-            app_icon_about: Cell::new(app_icon_about),
             app_icon_title_lg: Cell::new(app_icon_title_lg),
             app_icon_title_sm: Cell::new(app_icon_title_sm),
             active_tab: Cell::new(SettingsTab::Appearance),
@@ -2375,6 +2326,13 @@ mod tests {
                 assert!(h.renderer.borrow().is_some());
                 assert_eq!(GetPixel(dc, 10, 10), COLORREF(0x201c1c));
                 assert_eq!(GetPixel(dc, 200, 10), COLORREF(0x181515));
+                // Sample the blue mascot above its eyes and the white stem of the first g.
+                let mark = GetPixel(dc, 35, 30).0;
+                assert!(mark & 0xff < 0x30 && (mark >> 16) & 0xff > 0xd0);
+                assert_eq!(GetPixel(dc, 69, 40), COLORREF(0xffffff));
+                if tab == SettingsTab::About {
+                    assert_eq!(GetPixel(dc, INNER_X as i32 + 56, 109), COLORREF(0xffffff));
+                }
             }
             SelectObject(dc, old);
             let _ = DeleteObject(bitmap.into());

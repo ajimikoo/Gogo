@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Unified Rust Native build and packaging script for GogoIsland.
+    Unified Rust Native build and packaging script for Gogo.
 
 .DESCRIPTION
-    Builds GogoIsland from the repository root using Cargo (Windows.UI.Composition
+    Builds Gogo from the repository root using Cargo (Windows.UI.Composition
     native backend), optionally runs the test suite, places the executable at
     build/GogoIsland.exe, and optionally creates a portable build/GogoIsland.zip.
 
@@ -50,7 +50,7 @@ try {
         $targetSubdir = "release"
     }
 
-    Write-Host "==> Building GogoIsland ($Config)..." -ForegroundColor Cyan
+    Write-Host "==> Building Gogo ($Config)..." -ForegroundColor Cyan
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     & cargo @buildArgs
     if ($LASTEXITCODE -ne 0) {
@@ -90,6 +90,8 @@ try {
                     Copy-Item -Path $docPath -Destination (Join-Path $stagingDir $doc) -Force
                 }
             }
+            $brandDir = New-Item -ItemType Directory -Path (Join-Path $stagingDir "assets")
+            Copy-Item -Path (Join-Path $RepoRoot "assets\gogo-horizontal-*.svg") -Destination $brandDir.FullName
             Compress-Archive -Path (Join-Path $stagingDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
         }
         finally {

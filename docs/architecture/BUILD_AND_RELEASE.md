@@ -11,8 +11,8 @@
 - Runs `cargo test --locked` (unless `-SkipTests` is passed).
 - Compiles `GogoIsland.exe` with `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, and embedded Win32 icon/version resources (`build.rs` -> `resources/app.rc` via Windows SDK `rc.exe`).
 - Outputs only:
-  - `build\GogoIsland.exe` (~0.77 MiB)
-  - `build\GogoIsland.zip` (~0.44 MiB, when `-Package` is passed)
+  - `build\GogoIsland.exe`
+  - `build\GogoIsland.zip` (when `-Package` is passed)
 
 ## Release Tooling (`tools/release.ps1`)
 

@@ -1,8 +1,8 @@
-# GogoIsland Architecture
+# Gogo Architecture
 
 ## Decision Summary (ADR-001)
 
-GogoIsland is implemented exclusively in **Rust (Edition 2021)** targeting native **Windows 10/11 (x64)** using **Win32**, **`Windows.UI.Composition`**, **Direct3D 11**, **Direct2D**, and **DirectWrite** via **`windows-rs`**.
+Gogo is implemented exclusively in **Rust (Edition 2021)** targeting native **Windows 10/11 (x64)** using **Win32**, **`Windows.UI.Composition`**, **Direct3D 11**, **Direct2D**, and **DirectWrite** via **`windows-rs`**.
 
 Legacy C++20, Slint, and experimental raster-per-frame Native R04 renderers have been permanently removed.
 

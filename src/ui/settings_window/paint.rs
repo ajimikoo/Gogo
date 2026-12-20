@@ -5,13 +5,14 @@
 use super::*;
 use anim::{lerp_rgb, Channel};
 use std::collections::HashMap;
-use windows::core::Result;
+use windows::core::{Interface, Result};
 use windows::Win32::Graphics::{
     Direct2D::{Common::*, *},
     DirectWrite::*,
     Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
     Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC},
 };
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows_numerics::{Matrix3x2, Vector2};
 const BG: u32 = 0x151518;
 const SIDE: u32 = 0x1c1c20;
@@ -21,6 +22,13 @@ const TEXT: u32 = 0xf3f3f6;
 const MUTED: u32 = 0xa9a9b3;
 const BLUE: u32 = 0xabd2ff;
 const ACTION: u32 = 0x3b3b41;
+const LOGO_SVG: &[u8] = include_bytes!("../../../assets/gogo-horizontal-dark.svg");
+const LOGO_VIEWPORT: D2D_SIZE_F = D2D_SIZE_F {
+    width: 416.,
+    height: 124.8,
+};
+const LOGO_WIDTH: f32 = 160.;
+const LOGO_SCALE: f32 = LOGO_WIDTH / LOGO_VIEWPORT.width;
 pub(super) fn color(c: u32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: (c >> 16 & 255) as f32 / 255.,
@@ -44,6 +52,7 @@ pub(super) struct Renderer {
     write: IDWriteFactory,
     fonts: RefCell<HashMap<(u32, bool, bool), IDWriteTextFormat>>,
     wallpaper: RefCell<Option<(String, u64, Option<ID2D1Bitmap>)>>,
+    logo: Option<(ID2D1DeviceContext5, ID2D1SvgDocument)>,
 }
 impl Renderer {
     pub(super) unsafe fn new() -> Result<Self> {
@@ -56,6 +65,11 @@ impl Renderer {
             ..Default::default()
         })?;
         let brush = dc.CreateSolidColorBrush(&color(TEXT), None)?;
+        let logo = dc.cast::<ID2D1DeviceContext5>().ok().and_then(|context| {
+            let stream = SHCreateMemStream(Some(LOGO_SVG))?;
+            let document = context.CreateSvgDocument(&stream, LOGO_VIEWPORT).ok()?;
+            Some((context, document))
+        });
         Ok(Self {
             dc,
             factory,
@@ -63,6 +77,7 @@ impl Renderer {
             write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
             fonts: RefCell::default(),
             wallpaper: RefCell::default(),
+            logo,
         })
     }
     pub(super) fn ink(&self, c: u32) -> &ID2D1SolidColorBrush {
@@ -265,6 +280,30 @@ impl Renderer {
             );
         }
     }
+    fn logo(&self, x: f32, y: f32) {
+        let Some((context, document)) = &self.logo else {
+            self.text(
+                rect(x, y, LOGO_WIDTH, LOGO_VIEWPORT.height * LOGO_SCALE),
+                "Gogo",
+                22.,
+                true,
+                TEXT,
+                false,
+            );
+            return;
+        };
+        unsafe {
+            let mut transform = Matrix3x2::identity();
+            self.dc.GetTransform(&mut transform);
+            self.dc.SetTransform(
+                &(Matrix3x2::scale(LOGO_SCALE, LOGO_SCALE)
+                    * Matrix3x2::translation(x, y)
+                    * transform),
+            );
+            context.DrawSvgDocument(document);
+            self.dc.SetTransform(&transform);
+        }
+    }
     unsafe fn page(&self, h: &WindowHost, s: &SettingsState) -> Option<preview::WaveKey> {
         let tab = h.active_tab.get();
         let l = &s.labels;
@@ -273,16 +312,9 @@ impl Renderer {
         self.dc.Clear(Some(&color(BG)));
         self.fill(rect(0., 0., SIDEBAR_WIDTH, height), 0., SIDE);
         self.fill(rect(SIDEBAR_WIDTH - 1., 0., 1., height), 0., 0x26262b);
+        self.logo((SIDEBAR_WIDTH - LOGO_WIDTH) / 2., 14.);
         self.text(
-            rect(65., 24., 115., 23.),
-            "GogoIsland",
-            16.,
-            true,
-            TEXT,
-            false,
-        );
-        self.text(
-            rect(65., 47., 110., 18.),
+            rect(20., 74., 140., 18.),
             &format!("v{APP_VERSION}"),
             12.,
             false,
@@ -536,14 +568,7 @@ impl Renderer {
         let l = &s.labels;
         let en = s.language == 1;
         self.group(78., 58., &[""]);
-        self.text(
-            rect(INNER_X + 48., 78., 320., 58.),
-            "GogoIsland",
-            15.,
-            true,
-            TEXT,
-            false,
-        );
+        self.logo(INNER_X, 83.);
         self.right(
             rect(RIGHT - 140., 78., 140., 58.),
             &format!("v{APP_VERSION}"),
@@ -670,11 +695,15 @@ fn update_message(s: &SettingsState) -> &str {
     if !s.sidebar_update_enabled {
         return &s.update_status_text;
     }
-    match (s.available_update_version.is_some(),s.language==1){
-        (true,true)=>"Update available. Installing verifies the download and restarts GogoIsland.",
-        (true,false)=>"Pembaruan tersedia. Pemasangan akan memverifikasi unduhan dan memulai ulang GogoIsland.",
-        (false,true)=>"Update available. This folder is read-only. Open the release page to download.",
-        (false,false)=>"Pembaruan tersedia. Folder ini hanya-baca. Unduh melalui halaman rilis.",
+    match (s.available_update_version.is_some(), s.language == 1) {
+        (true, true) => "Update available. Installing verifies the download and restarts Gogo.",
+        (true, false) => {
+            "Pembaruan tersedia. Pemasangan akan memverifikasi unduhan dan memulai ulang Gogo."
+        }
+        (false, true) => {
+            "Update available. This folder is read-only. Open the release page to download."
+        }
+        (false, false) => "Pembaruan tersedia. Folder ini hanya-baca. Unduh melalui halaman rilis.",
     }
 }
 fn toggle(s: &SettingsState, id: i32) -> Option<bool> {
@@ -1136,37 +1165,16 @@ pub(super) unsafe fn draw(h: &WindowHost, dc: HDC, rc: RECT, item: Option<&DRAWI
         );
         return;
     }
-    if item.is_none() {
-        for (icon, x, y) in [
-            (h.app_icon_sidebar.get(), 19., 27.),
-            (h.app_icon_about.get(), INNER_X, 89. - h.scroll_y.get()),
-        ] {
-            if x == INNER_X && h.active_tab.get() != SettingsTab::About {
-                continue;
-            }
-            let _ = DrawIconEx(
-                dc,
-                h.s(x),
-                h.s(y),
-                icon,
-                h.s(36.),
-                h.s(36.),
-                0,
-                None,
-                DI_NORMAL,
-            );
-        }
-        if preview::sync_wave(h, desired_wave) {
-            let top = h.s(78. - h.scroll_y.get());
-            let bot = h.s(234. - h.scroll_y.get());
-            let wave_rc = RECT {
-                left: h.s(CONTENT_X),
-                top,
-                right: h.s(CONTENT_X + CONTENT_W),
-                bottom: bot,
-            };
-            let _ = InvalidateRect(Some(h.hwnd.get()), Some(&wave_rc), false);
-        }
+    if item.is_none() && preview::sync_wave(h, desired_wave) {
+        let top = h.s(78. - h.scroll_y.get());
+        let bot = h.s(234. - h.scroll_y.get());
+        let wave_rc = RECT {
+            left: h.s(CONTENT_X),
+            top,
+            right: h.s(CONTENT_X + CONTENT_W),
+            bottom: bot,
+        };
+        let _ = InvalidateRect(Some(h.hwnd.get()), Some(&wave_rc), false);
     }
     let deferred: Vec<HWND> = h.deferred_repaints.borrow_mut().drain(..).collect();
     for target in deferred {

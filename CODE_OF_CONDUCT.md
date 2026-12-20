@@ -1,6 +1,6 @@
-# Kode Etik Kontributor · GogoIsland
+# Kode Etik Kontributor · Gogo
 
-Proyek GogoIsland berkomitmen menjaga lingkungan kolaborasi yang aman, ramah, dan menghormati semua kontributor tanpa memandang latar belakang atau tingkat pengalaman.
+Proyek Gogo berkomitmen menjaga lingkungan kolaborasi yang aman, ramah, dan menghormati semua kontributor tanpa memandang latar belakang atau tingkat pengalaman.
 
 ## Perilaku yang Diharapkan
 

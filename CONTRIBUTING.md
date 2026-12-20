@@ -1,6 +1,6 @@
-# Contributing to GogoIsland
+# Contributing to Gogo
 
-Thank you for helping improve GogoIsland.
+Thank you for helping improve Gogo.
 
 ## Architecture Principles
 

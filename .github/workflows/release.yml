@@ -147,7 +147,7 @@ jobs:
             }
           }
           $notesLines = @(
-            "## GogoIsland $tag ($kindLabel)",
+            "## Gogo $tag ($kindLabel)",
             ""
           )
           if ($changes.Count) {
@@ -242,7 +242,7 @@ jobs:
             }
             gh release upload $tag $setup $zip $sums --clobber
           } else {
-            $createArgs = @("release", "create", $tag, "--draft", "--verify-tag", "--title", "GogoIsland $tag", "--notes-file", "dist\RELEASE_NOTES.md")
+            $createArgs = @("release", "create", $tag, "--draft", "--verify-tag", "--title", "Gogo $tag", "--notes-file", "dist\RELEASE_NOTES.md")
             if ($isPre) { $createArgs += "--prerelease" }
             gh @createArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

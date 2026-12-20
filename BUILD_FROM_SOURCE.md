@@ -1,4 +1,4 @@
-# Building GogoIsland from Source
+# Building Gogo from Source
 
 ## Requirements
 
@@ -17,8 +17,8 @@ From the repository root (`D:\GogoIsland`):
 ```
 
 Outputs:
-- `build\GogoIsland.exe` — Standalone native x64 executable (~0.77 MiB)
-- `build\GogoIsland.zip` — Portable archive (`GogoIsland.exe`, `README.md`, `LICENSE`)
+- `build\GogoIsland.exe` — Standalone native x64 executable
+- `build\GogoIsland.zip` — Portable archive (`GogoIsland.exe`, `README.md`, `LICENSE` and logo assets)
 
 ### Build Options
 ```powershell
