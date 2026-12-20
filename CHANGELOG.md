@@ -2,6 +2,12 @@
 
 Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
+<!-- release-pr:35 -->
+## [v0.3.7] (Pre-release · Prototipe)
+
+- feat(time): paired Focus/Break presets, daily progress, wellness cues, Quiet Focus, and compact polish (#35)
+<!-- /release-pr -->
+
 <!-- release-pr:34 -->
 ## [v0.3.6] (Pre-release · Prototipe)
 
