@@ -140,7 +140,6 @@ pub(super) enum ElementId {
     ModeGridTile(u8),
     ModeGridIcon(u8),
     ModeGridLabel(u8),
-    ModeGridSubtitle(u8),
 
     // Quick Tasks (Revision 2 — Zero Glow, Apple HIG)
     TaskCompactRing,
@@ -230,7 +229,6 @@ impl ElementId {
                 | Self::MascotEye(_)
                 | Self::ModeGridIcon(_)
                 | Self::ModeGridLabel(_)
-                | Self::ModeGridSubtitle(_)
                 | Self::ModeGridTile(_)
                 | Self::HeaderModeIcon
                 | Self::HeaderModeDot(_)
@@ -281,7 +279,6 @@ impl ElementId {
                 | Self::TaskInputText
                 | Self::ClipboardPreview(_)
                 | Self::TaskAllDoneSubtitle
-                | Self::ModeGridSubtitle(_)
         )
     }
 }

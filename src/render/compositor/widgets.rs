@@ -72,7 +72,6 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
                     | ElementId::ModeGridTile(_)
                     | ElementId::ModeGridIcon(_)
                     | ElementId::ModeGridLabel(_)
-                    | ElementId::ModeGridSubtitle(_)
             ) {
                 continue;
             }
@@ -1249,37 +1248,22 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
             bw,
             RevealGroup::Primary,
         );
-        if item.kind == 0 && u.has_media {
-            let art = UiRect {
-                x: r.x + (r.w - 38. * f) * 0.5,
-                y: r.y + 11. * f,
-                w: 38. * f,
-                h: 38. * f,
-            };
-            b.cover(
-                ElementId::Cover,
-                art,
-                u.cover.clone(),
-                u.accent,
-                u.cover_seed,
-                10. * f,
-            );
-        } else {
-            let ico_sz = 28. * f;
-            let ico_rect = UiRect {
-                x: r.x + (r.w - ico_sz) * 0.5,
-                y: r.y + 16. * f,
-                w: ico_sz,
-                h: ico_sz,
-            };
-            b.glyph(
-                ElementId::ModeGridIcon(idx),
-                ico_rect,
-                widget_icon(item.kind),
-                p.primary,
-                RevealGroup::Primary,
-            );
-        }
+        let icon_size = 28. * f;
+        let gap = 8. * f;
+        let label_height = 16. * f;
+        let top = r.y + (r.h - icon_size - gap - label_height) * 0.5;
+        b.glyph(
+            ElementId::ModeGridIcon(idx),
+            UiRect {
+                x: r.x + (r.w - icon_size) * 0.5,
+                y: top,
+                w: icon_size,
+                h: icon_size,
+            },
+            widget_icon(item.kind),
+            p.primary,
+            RevealGroup::Primary,
+        );
         let label = match item.kind {
             0 => strings.tab_music,
             1 => strings.focus_mode,
@@ -1290,7 +1274,7 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
             ElementId::ModeGridLabel(idx),
             UiRect {
                 x: r.x + 6. * f,
-                y: r.y + 52. * f,
+                y: top + icon_size + gap,
                 w: (r.w - 12. * f).max(16. * f),
                 h: 16. * f,
             },
@@ -1302,61 +1286,6 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
             false,
             RevealGroup::Primary,
         );
-        let subtitle = match item.kind {
-            0 => {
-                if u.playing {
-                    if u.indonesian {
-                        "Diputar".into()
-                    } else {
-                        "Playing".into()
-                    }
-                } else if u.has_media {
-                    if u.indonesian {
-                        "Dijeda".into()
-                    } else {
-                        "Paused".into()
-                    }
-                } else {
-                    "Idle".into()
-                }
-            }
-            1 => {
-                if u.timer_running {
-                    u.timer_text.clone()
-                } else {
-                    format!("{}m", u.timer_minutes)
-                }
-            }
-            2 => {
-                let rem = u.tasks.remaining_count();
-                if rem > 0 {
-                    format!("{rem} {}", strings.tasks_left_suffix)
-                } else if u.tasks.all_done() {
-                    strings.tasks_all_done_title.into()
-                } else {
-                    "Idle".into()
-                }
-            }
-            _ => String::new(),
-        };
-        if !subtitle.is_empty() {
-            b.text(
-                ElementId::ModeGridSubtitle(idx),
-                UiRect {
-                    x: r.x + 6. * f,
-                    y: r.y + 68. * f,
-                    w: (r.w - 12. * f).max(16. * f),
-                    h: 15. * f,
-                },
-                subtitle,
-                10.5 * f,
-                400,
-                p.secondary,
-                TextAlign::Center,
-                false,
-                RevealGroup::Primary,
-            );
-        }
     }
 }
 fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
@@ -3898,7 +3827,7 @@ mod tests {
     }
 
     #[test]
-    fn three_widget_picker_uses_neutral_elevation_and_tasks_subtitle() {
+    fn picker_centers_icons_and_names_even_during_playback() {
         use crate::core::model::SurfaceSkin;
 
         let make_picker = |skin: SurfaceSkin| {
@@ -3906,27 +3835,34 @@ mod tests {
             u.mode_grid_open = true;
             u.indonesian = false;
             u.skin = skin;
-            u.grid_items = [(0, "Music", false), (1, "Focus", false), (2, "Tasks", true)]
-                .into_iter()
-                .enumerate()
-                .map(|(i, (kind, name, selected))| GridModeView {
-                    kind,
-                    name: name.into(),
-                    accent: (255, 255, 255),
-                    selected,
-                    focused: false,
-                    rect: UiRect {
-                        x: 16.0 + i as f32 * 128.0,
-                        y: 42.0,
-                        w: 118.0,
-                        h: 93.0,
-                    },
-                })
-                .collect();
+            u.grid_items = [
+                (0, "Music", false),
+                (1, "Focus", false),
+                (2, "Tasks", true),
+                (3, "Notes", false),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (kind, name, selected))| GridModeView {
+                kind,
+                name: name.into(),
+                accent: (255, 255, 255),
+                selected,
+                focused: false,
+                rect: UiRect {
+                    x: 16.0 + i as f32 * 128.0,
+                    y: 42.0,
+                    w: 118.0,
+                    h: 93.0,
+                },
+            })
+            .collect();
             u
         };
 
         let mut u = make_picker(SurfaceSkin::AppleOled);
+        u.has_media = true;
+        u.playing = true;
         let scene = build_full_scene(&u);
         assert!(scene.iter().any(|i| matches!(
             i,
@@ -3949,24 +3885,15 @@ mod tests {
                 ..
             } if (border_width - 0.9).abs() < 0.01
         ));
-        let idle_sub = scene
-            .iter()
-            .find(|i| i.id == ElementId::ModeGridSubtitle(2))
-            .unwrap();
-        assert!(matches!(&idle_sub.ink, Ink::Text { text, .. } if text == "Idle"));
-
-        u.tasks.add_task("One");
-        u.tasks.add_task("Two");
-        let rem_scene = build_full_scene(&u);
-        let rem_sub = rem_scene
-            .iter()
-            .find(|i| i.id == ElementId::ModeGridSubtitle(2))
-            .unwrap();
-        assert!(matches!(&rem_sub.ink, Ink::Text { text, .. } if text == "2 left"));
-
+        for i in 0..4 {
+            let rect = |id| scene.iter().find(|item| item.id == id).unwrap().rect;
+            let tile = rect(ElementId::ModeGridTile(i));
+            let icon = rect(ElementId::ModeGridIcon(i));
+            let label = rect(ElementId::ModeGridLabel(i));
+            assert!(((icon.y - tile.y) - (tile.y + tile.h - label.y - label.h)).abs() < 0.01);
+        }
+        assert!(!scene.iter().any(|item| item.id == ElementId::Cover));
         u.skin = SurfaceSkin::WarmPaper;
-        u.tasks.toggle_task(1);
-        u.tasks.toggle_task(2);
         let paper_done = build_full_scene(&u);
         let paper_active = paper_done
             .iter()
@@ -3981,10 +3908,5 @@ mod tests {
                 ..
             } if (border_width - 0.9).abs() < 0.01
         ));
-        let done_sub = paper_done
-            .iter()
-            .find(|i| i.id == ElementId::ModeGridSubtitle(2))
-            .unwrap();
-        assert!(matches!(&done_sub.ink, Ink::Text { text, .. } if text == "All done"));
     }
 }
