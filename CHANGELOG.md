@@ -2,6 +2,12 @@
 
 Seluruh perubahan penting pada proyek GogoIsland dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
+<!-- release-pr:36 -->
+## [v0.4.0] (Pre-release · Prototipe)
+
+- feat(ui): Laguna Settings 2.0, Click open mode, Hide when maximized, editorial changelog, and YouTube pause fix (#36)
+<!-- /release-pr -->
+
 <!-- release-pr:35 -->
 ## [v0.3.7] (Pre-release · Prototipe)
 
