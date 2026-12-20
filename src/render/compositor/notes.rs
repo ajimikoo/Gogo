@@ -28,11 +28,20 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         w: (view.body.width - 44. * f).max(1.),
         h: height * f,
     };
-    let tabs = [rel(layout.tabs[0]), rel(layout.tabs[1])];
+    // Keep the full 32 DIP hit targets around the slimmer visual control.
+    let tabs = layout.tabs.map(|tab| {
+        let r = rel(tab);
+        UiRect {
+            y: r.y + f,
+            h: r.h - 2. * f,
+            ..r
+        }
+    });
     let pill = RevealGroup::Primary;
     let label = RevealGroup::Controls;
     let selected = usize::from(state.tab == NotesTab::Clipboard);
 
+    let corner = 9. * f;
     b.pill(
         ElementId::NotesTabs,
         UiRect {
@@ -40,7 +49,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             ..tabs[0]
         },
         p.surface,
-        16. * f,
+        corner,
         None,
         pill,
     );
@@ -57,7 +66,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         ElementId::NotesTabSelected,
         r,
         p.selected,
-        r.h / 2.,
+        corner - inset,
         None,
         pill,
     );
@@ -70,7 +79,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             segments[i],
             text,
             12. * f,
-            600,
+            500,
             if selected == i {
                 p.primary
             } else {
@@ -454,7 +463,7 @@ impl Palette {
                 primary: (255, 255, 255, 255),
                 secondary: (170, 170, 181, 255),
                 surface: (30, 30, 34, 235),
-                selected: (58, 58, 63, 255),
+                selected: (70, 70, 75, 255),
                 note: (22, 22, 24, 248),
                 divider: (170, 170, 181, 38),
                 button: (245, 245, 248, 255),
@@ -498,6 +507,13 @@ mod tests {
                 let active = rect(ElementId::NotesTabSelected);
                 let near = |a: f32, b: f32| assert!((a - b).abs() < 0.001);
                 let pad = 3. * scale.factor();
+                let radius = |id| match &scene.iter().find(|item| item.id == id).unwrap().ink {
+                    Ink::Pill { radius, .. } => *radius,
+                    _ => panic!("expected a rounded segment"),
+                };
+                near(track.h, 30. * scale.factor());
+                near(radius(ElementId::NotesTabs), 9. * scale.factor());
+                near(radius(ElementId::NotesTabSelected), 6. * scale.factor());
                 near(left.x - track.x, pad);
                 near(track.x + track.w - right.x - right.w, pad);
                 near(left.x + left.w, right.x);
