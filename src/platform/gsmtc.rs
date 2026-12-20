@@ -1250,6 +1250,8 @@ fn media_equal(a: &Option<MediaTrack>, b: &Option<MediaTrack>) -> bool {
                 && x.cover_hash == y.cover_hash
                 && x.anchor_position_sec == y.anchor_position_sec
                 && x.anchor_fraction_ms == y.anchor_fraction_ms
+                // An identical timestamp sampled later during playback can be a rewind.
+                && (!x.playing || (x.duration_sec==0 && x.position_sec==0 && x.anchor_fraction_ms==0) || x.anchor_mono_ms==y.anchor_mono_ms)
         }
         _ => false,
     }
@@ -1343,7 +1345,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_equality_ignores_monotonic_anchor_only() {
+    fn snapshot_equality_distinguishes_rewinds_from_paused_refreshes() {
         let base = GsmtcSnapshot {
             media: Some(MediaTrack {
                 title: "Song".into(),
@@ -1365,6 +1367,11 @@ mod tests {
         let mut anchor_moved = base.clone();
         anchor_moved.media.as_mut().unwrap().anchor_mono_ms = 999;
         assert!(snapshots_equal(&base, &anchor_moved));
+        let mut resumed = base.clone();
+        resumed.media.as_mut().unwrap().playing = true;
+        let mut seek = resumed.clone();
+        seek.media.as_mut().unwrap().anchor_mono_ms = 5100;
+        assert!(!snapshots_equal(&resumed, &seek));
         anchor_moved.media.as_mut().unwrap().anchor_fraction_ms = 550;
         assert!(!snapshots_equal(&base, &anchor_moved));
 

@@ -1238,6 +1238,36 @@ fn modes_grid_cycle_and_escape_behavior() {
 }
 
 #[test]
+fn lyric_seek_fraction_before_first_line_with_unknown_duration() {
+    let mut sm = StateMachine::default();
+    let mut t = real_track("Spotify", "Song", "Artist");
+    t.duration_sec = 0;
+    t.anchor_mono_ms = 100;
+    let update = |track| AppEvent::RealMediaUpdated {
+        media: Some(track),
+        sessions: vec![session("Spotify", true)],
+    };
+    sm.handle_event(&update(t.clone()), 100);
+    sm.handle_event(&AppEvent::ToggleLyricsClicked, 101);
+    sm.handle_event(
+        &AppEvent::LyricsUpdated(LyricsState {
+            status: LyricsStatus::Synced,
+            track_key: sm.state().lyrics.track_key.clone(),
+            lines: parse_lrc_text("[00:01.00]One"),
+            from_online: true,
+        }),
+        110,
+    );
+    assert_eq!(sm.state().active_lyric_idx, 0);
+    t.position_sec = 0;
+    t.anchor_position_sec = 0;
+    t.anchor_fraction_ms = 550;
+    t.anchor_mono_ms = 500;
+    sm.handle_event(&update(t), 500);
+    assert_eq!(sm.state().active_lyric_idx, -1);
+}
+
+#[test]
 fn lyric_seek_updates_line_and_retries_missing_video_duration() {
     let mut sm = StateMachine::default();
     let mut track = real_track("Chrome", "NIKI - Lowkey (Official MV)", "NIKI");

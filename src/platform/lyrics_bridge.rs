@@ -82,6 +82,7 @@ fn unsupported_version(title: &str) -> bool {
         " remaster ",
         " remastered ",
         " edit ",
+        " version ",
     ]
     .iter()
     .any(|v| text.contains(v))
@@ -123,9 +124,14 @@ impl VideoSong {
         ]
         .iter()
         .any(|s| normalized.contains(s));
-        let channel = primary_artist_for_search(&track.artist);
+        let channel = track.artist.trim();
+        let channel = if channel.to_ascii_lowercase().ends_with(" - topic") {
+            channel[..channel.len() - " - topic".len()].trim()
+        } else {
+            channel
+        };
         let (artist, title) = if let Some((artist, title)) = split_artist_title(title) {
-            if !marked && words(&artist) != words(&channel) {
+            if !marked && words(&artist) != words(channel) {
                 return None;
             }
             (artist, title)
@@ -133,7 +139,7 @@ impl VideoSong {
             || track.artist.to_lowercase().ends_with(" - topic")
             || track.source_app.eq_ignore_ascii_case("youtube music")
         {
-            (channel, clean_title_for_search(title))
+            (channel.to_owned(), clean_title_for_search(title))
         } else {
             return None;
         };
@@ -156,7 +162,7 @@ impl VideoSong {
         };
         !unsupported_version(title)
             && words(&clean_title_for_search(title)) == words(&self.title)
-            && words(&primary_artist_for_search(artist)) == words(&self.artist)
+            && words(artist) == words(&self.artist)
             && map
                 .get("duration")
                 .and_then(|v| v.as_f64())
@@ -907,10 +913,7 @@ fn split_artist_title(title: &str) -> Option<(String, String)> {
             }
             let parsed_title = clean_title_for_search(right);
             if !parsed_title.is_empty() && !is_noise_suffix(&parsed_title.to_ascii_lowercase()) {
-                let parsed_artist = primary_artist_for_search(left);
-                if !parsed_artist.is_empty() {
-                    return Some((parsed_artist, parsed_title));
-                }
+                return Some((left.to_owned(), parsed_title));
             }
         }
     }
@@ -922,7 +925,9 @@ fn build_lrclib_queries(raw_title: &str, raw_artist: &str, duration_sec: u32) ->
     let mut clean_title = clean_title_for_search(raw_title);
     let split = split_artist_title(raw_title);
     if let Some((ref parsed_artist, ref parsed_title)) = split {
-        if !primary_artist.is_empty() && names_equal_ci(parsed_artist, &primary_artist) {
+        if !primary_artist.is_empty()
+            && names_equal_ci(&primary_artist_for_search(parsed_artist), &primary_artist)
+        {
             clean_title = parsed_title.clone();
         }
     }
@@ -1282,6 +1287,29 @@ mod tests {
         assert_eq!(percent_encode("A+B"), "A%2BB");
     }
 
+    #[test]
+    fn video_match_preserves_full_credit() {
+        let mut track = real_track(
+            "Simon & Garfunkel - Song (Official MV)",
+            "Simon & Garfunkel",
+        );
+        track.source_app = "YouTube".into();
+        let song = VideoSong::from_track(&track).unwrap();
+        let matches = |artist: &str| {
+            let v = serde_json::json!({"trackName":"Song","artistName":artist,"duration":200});
+            song.matches(v.as_object().unwrap(), 200)
+        };
+        assert!(matches("Simon & Garfunkel"));
+        assert!(!matches("Simon"));
+        assert!(!matches("Simon, Other"));
+    }
+    #[test]
+    fn video_match_rejects_piano_version() {
+        let song =
+            VideoSong::from_track(&real_track("NIKI - Lowkey (Official MV)", "NIKI")).unwrap();
+        let v = serde_json::json!({"trackName":"Lowkey (Piano Version)","artistName":"NIKI","duration":200});
+        assert!(!song.matches(v.as_object().unwrap(), 200));
+    }
     #[test]
     fn video_match_prefers_correct_artist_over_duration() {
         let mut state = LyricsState::default();

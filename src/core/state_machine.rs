@@ -1203,6 +1203,7 @@ impl StateMachine {
                         && stored.playing
                         && stored.duration_sec == 0
                         && stored.position_sec == 0
+                        && stored.anchor_fraction_ms == 0
                     {
                         if let Some(prev_media) = self.state.media.as_ref() {
                             if prev_media.playing && prev_media.anchor_mono_ms > 0 {
