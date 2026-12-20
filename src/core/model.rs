@@ -328,8 +328,6 @@ pub enum DeviceAction {
     Bluetooth,
     Dnd,
     Mic,
-    SavePower,
-    Dismiss,
     Brightness(i32),
 }
 #[derive(Clone, Debug, Default, PartialEq)]

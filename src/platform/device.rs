@@ -919,7 +919,6 @@ fn worker_body(shared: &Arc<Shared>) {
                 DeviceAction::Wifi => settings("network-wifi"),
                 DeviceAction::Bluetooth => settings("bluetooth"),
                 DeviceAction::Dnd => settings("notifications"),
-                DeviceAction::Dismiss => {}
                 DeviceAction::Mic => {
                     if let Some(m) = &handles.mic {
                         unsafe {
@@ -930,7 +929,6 @@ fn worker_body(shared: &Arc<Shared>) {
                     }
                 }
                 DeviceAction::Brightness(p) => brightness = Some(p),
-                DeviceAction::SavePower => settings("batterysaver"),
             }
         }
         if pending.do_rebind {

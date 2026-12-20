@@ -140,7 +140,12 @@ pub fn hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
             };
             46. + w(txt) + measure_line(&format!("{}%", h.value_pct), 19.).unwrap_or(46.)
         }
-        LowBattery | PomodoroDone => {
+        LowBattery => {
+            let title = if id { "Baterai lemah" } else { "Low battery" };
+            42. + measure_tracked(title, 15., 625, -0.02).ok()?
+                + measure_weighted(&format!("{}%", h.value_pct), 16., 600).ok()?
+        }
+        PomodoroDone => {
             return decision_hud_width(state, work_area_width);
         }
         IncomingCall => {
@@ -178,18 +183,6 @@ fn decision_copy(state: &AppState) -> Option<(String, String, String, String)> {
     let hud = state.hud.as_ref()?;
     let id = state.config.language == Language::Id;
     match hud.kind {
-        HudKind::LowBattery if id => Some((
-            "Nanti".into(),
-            "Hemat daya".into(),
-            "Baterai lemah".into(),
-            format!("{}%", hud.value_pct),
-        )),
-        HudKind::LowBattery => Some((
-            "Later".into(),
-            "Save Power".into(),
-            "Low battery".into(),
-            format!("{}%", hud.value_pct),
-        )),
         HudKind::PomodoroDone => {
             let (skip, primary, title, detail) = match (id, state.timer.mode) {
                 (true, crate::core::model::PomodoroMode::Focus) => (
@@ -249,12 +242,6 @@ fn decision_hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
         + padding * 4.
         + 7.;
     let row_width = match hud.kind {
-        HudKind::LowBattery => {
-            26. + 8.
-                + measure_tracked(&title, 15., 625, -0.02).ok()?
-                + 8.
-                + measure_weighted(&detail, 16., 600).ok()?
-        }
         HudKind::PomodoroDone => {
             37. + 10.
                 + measure_tracked(&title, 15., 625, -0.02)
@@ -280,7 +267,7 @@ fn decision_action_geometry(g: &mut OverlayGeometry, state: &AppState, work_area
         }
         return;
     }
-    if !matches!(hud.kind, HudKind::LowBattery | HudKind::PomodoroDone) {
+    if hud.kind != HudKind::PomodoroDone {
         return;
     }
     let Some((skip, _, _, _)) = decision_copy(state) else {
@@ -294,7 +281,7 @@ fn decision_action_geometry(g: &mut OverlayGeometry, state: &AppState, work_area
     let available = (g.local_body.width - 46. * f - gap).max(0.);
     let skip_width = (skip_text + padding * 2.).min(available * 0.5);
     let primary_width = available - skip_width;
-    let y = g.local_body.y + if g.low_battery { 41.5 } else { 56. } * f;
+    let y = g.local_body.y + 56. * f;
     let x = g.local_body.x + 23. * f;
     g.done_actions = [
         RectDip {
@@ -509,7 +496,7 @@ mod detail_metrics {
             ..WorkAreaDip::default()
         };
         for (kind, height, fixed_width) in [
-            (HudKind::LowBattery, 82., 264.),
+            (HudKind::LowBattery, 44., 264.),
             (HudKind::PomodoroDone, 94., 284.),
         ] {
             let state = AppState {
@@ -525,6 +512,10 @@ mod detail_metrics {
             let g = compute_geometry_for_state(&state, area, 1.);
             assert_eq!(g.metrics.height, height);
             assert!(g.metrics.width < fixed_width);
+            if kind == HudKind::LowBattery {
+                assert!(g.done_actions.iter().all(|r| r.width == 0.));
+                continue;
+            }
             assert!(g.done_actions[0].width < 68.);
             assert!((g.done_actions[1].width - 96.).abs() > 0.1);
             let actions_center = (g.done_actions[0].x + g.done_actions[1].right()) * 0.5;

@@ -2671,7 +2671,7 @@ fn pomodoro_completion_persists_and_counts_only_focus() {
 }
 
 #[test]
-fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
+fn device_huds_match_deadlines_and_low_battery_expires_once() {
     let mut sm = StateMachine::default();
     sm.handle_event(&AppEvent::SetScale(PanelScale::Standard), 0);
     let mut d = DeviceStatus {
@@ -2712,25 +2712,23 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     assert!(sm.state().hud.is_none());
     d.battery_pct = 15;
     sm.handle_event(&update(&d), 3030);
-    sm.tick(90000);
+    sm.handle_event(&update(&d), 5000);
+    sm.tick(7029);
     let expected_low_width =
         gogoisland::shell::geometry::hud_width(sm.state(), wa().width).unwrap();
-    check(&sm, HudKind::LowBattery, expected_low_width, 82., None);
+    check(
+        &sm,
+        HudKind::LowBattery,
+        expected_low_width,
+        44.,
+        Some(7030),
+    );
     let g = compute_geometry_for_state(sm.state(), wa(), 1.);
-    for (r, action) in g
-        .done_actions
-        .into_iter()
-        .zip([DeviceAction::Dismiss, DeviceAction::SavePower])
-    {
-        assert_eq!(
-            hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Music),
-            HitZone::Device(action)
-        );
-    }
-    sm.handle_event(&AppEvent::PointerHoverChanged(true), 90001);
+    assert!(g.done_actions.iter().all(|r| r.width == 0.));
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 7029);
     assert!(!sm.state().panel_open);
-    let fx = sm.handle_event(&AppEvent::DeviceAction(DeviceAction::SavePower), 90002);
-    assert_eq!(fx.device_action, Some(DeviceAction::SavePower));
+    sm.tick(7030);
+    assert!(sm.state().hud.is_none());
     d.battery_pct = 12;
     sm.handle_event(&update(&d), 90003);
     assert!(sm.state().hud.is_none());
@@ -2741,7 +2739,13 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     sm.handle_event(&update(&d), 90005);
     let expected_low_width =
         gogoisland::shell::geometry::hud_width(sm.state(), wa().width).unwrap();
-    check(&sm, HudKind::LowBattery, expected_low_width, 82., None);
+    check(
+        &sm,
+        HudKind::LowBattery,
+        expected_low_width,
+        44.,
+        Some(94005),
+    );
 }
 
 #[test]

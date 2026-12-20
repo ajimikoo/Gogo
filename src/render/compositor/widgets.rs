@@ -601,128 +601,111 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         );
         return;
     }
-    let low = hud.kind == HudKind::LowBattery;
-    if low || hud.kind == HudKind::PomodoroDone {
+    if hud.kind == HudKind::LowBattery {
         let pct = hud.value_pct;
-        let (secondary, primary) = if low {
-            if id {
-                ("Nanti", "Hemat daya")
-            } else {
-                ("Later", "Save Power")
-            }
-        } else {
-            match (id, u.break_mode) {
-                (true, false) => ("Lewati", "Istirahat 5 menit"),
-                (true, true) => ("Lewati", "Mulai fokus"),
-                (false, false) => ("Skip", "5 min break"),
-                (false, true) => ("Skip", "Start focus"),
-            }
+        let percentage = format!("{pct}%");
+        let pct_width = crate::shell::geometry::measure_line(&percentage, 16.).unwrap_or(38.);
+        b.glyph(HudIcon, rect(23., 13., 26., 18.), cell, NEGATIVE, Chrome);
+        b.text(
+            HudValue,
+            rect(57., 11., w - 84. - pct_width, 22.),
+            if id { "Baterai lemah" } else { "Low battery" },
+            15. * f,
+            625,
+            WHITE,
+            TextAlign::Left,
+            false,
+            Primary,
+        );
+        b.track_last(-0.02);
+        b.text(
+            HudStatus,
+            rect(w - 27. - pct_width, 11., pct_width + 4., 22.),
+            percentage,
+            16. * f,
+            600,
+            NEGATIVE,
+            TextAlign::Right,
+            false,
+            Primary,
+        );
+        return;
+    }
+    if hud.kind == HudKind::PomodoroDone {
+        let (secondary, primary) = match (id, u.break_mode) {
+            (true, false) => ("Lewati", "Istirahat 5 menit"),
+            (true, true) => ("Lewati", "Mulai fokus"),
+            (false, false) => ("Skip", "5 min break"),
+            (false, true) => ("Skip", "Start focus"),
         };
-        if low {
-            let percentage = format!("{pct}%");
-            let pct_width = crate::shell::geometry::measure_line(&percentage, 16.).unwrap_or(38.);
-            b.glyph(HudIcon, rect(23., 14., 26., 18.), cell, WHITE, Chrome);
-            b.text(
-                HudValue,
-                rect(57., 12., w - 84. - pct_width, 22.),
-                if id { "Baterai lemah" } else { "Low battery" },
-                15. * f,
-                625,
-                WHITE,
-                TextAlign::Left,
-                false,
-                Primary,
-            );
-            b.track_last(-0.02);
-            b.text(
-                HudStatus,
-                rect(w - 27. - pct_width, 12., pct_width + 4., 22.),
-                percentage,
-                16. * f,
-                600,
-                NEGATIVE,
-                TextAlign::Right,
-                false,
-                Primary,
-            );
-        } else {
-            let (title, detail) = match (id, u.break_mode) {
-                (true, false) => (
-                    "Sesi fokus selesai",
-                    format!(
-                        "{} menit · Sesi {} dari 4",
-                        u.timer_minutes,
-                        u.sessions_done.max(1)
-                    ),
+        let (title, detail) = match (id, u.break_mode) {
+            (true, false) => (
+                "Sesi fokus selesai",
+                format!(
+                    "{} menit · Sesi {} dari 4",
+                    u.timer_minutes,
+                    u.sessions_done.max(1)
                 ),
-                (true, true) => (
-                    "Istirahat selesai",
-                    format!(
-                        "{} menit · Sesi {} dari 4",
-                        u.timer_minutes,
-                        u.sessions_done.max(1)
-                    ),
+            ),
+            (true, true) => (
+                "Istirahat selesai",
+                format!(
+                    "{} menit · Sesi {} dari 4",
+                    u.timer_minutes,
+                    u.sessions_done.max(1)
                 ),
-                (false, false) => (
-                    "Focus complete",
-                    format!(
-                        "{} min · Session {} of 4",
-                        u.timer_minutes,
-                        u.sessions_done.max(1)
-                    ),
+            ),
+            (false, false) => (
+                "Focus complete",
+                format!(
+                    "{} min · Session {} of 4",
+                    u.timer_minutes,
+                    u.sessions_done.max(1)
                 ),
-                (false, true) => (
-                    "Break complete",
-                    format!(
-                        "{} min · Session {} of 4",
-                        u.timer_minutes,
-                        u.sessions_done.max(1)
-                    ),
+            ),
+            (false, true) => (
+                "Break complete",
+                format!(
+                    "{} min · Session {} of 4",
+                    u.timer_minutes,
+                    u.sessions_done.max(1)
                 ),
-            };
-            b.glyph(
-                HudIcon,
-                rect(23., 10.5, 37., 37.),
-                GlyphKind::Complete,
-                POSITIVE,
-                Chrome,
-            );
-            b.text(
-                HudValue,
-                rect(70., 10.5, w - 93., 20.),
-                title,
-                15. * f,
-                625,
-                WHITE,
-                TextAlign::Left,
-                false,
-                Primary,
-            );
-            b.track_last(-0.02);
-            b.text(
-                HudDetail,
-                rect(70., 31.5, w - 93., 16.),
-                detail,
-                12. * f,
-                550,
-                FG_SECONDARY,
-                TextAlign::Left,
-                false,
-                Primary,
-            );
-        }
+            ),
+        };
+        b.glyph(
+            HudIcon,
+            rect(23., 10.5, 37., 37.),
+            GlyphKind::Complete,
+            POSITIVE,
+            Chrome,
+        );
+        b.text(
+            HudValue,
+            rect(70., 10.5, w - 93., 20.),
+            title,
+            15. * f,
+            625,
+            WHITE,
+            TextAlign::Left,
+            false,
+            Primary,
+        );
+        b.track_last(-0.02);
+        b.text(
+            HudDetail,
+            rect(70., 31.5, w - 93., 16.),
+            detail,
+            12. * f,
+            550,
+            FG_SECONDARY,
+            TextAlign::Left,
+            false,
+            Primary,
+        );
         for (i, text) in [secondary, primary].into_iter().enumerate() {
             let r = u.layout.done_actions[i];
-            let hovered = if low {
-                (i == 0
-                    && u.hovered_zone == HitZone::Device(crate::core::model::DeviceAction::Dismiss))
-                    || (i == 1
-                        && u.hovered_zone
-                            == HitZone::Device(crate::core::model::DeviceAction::SavePower))
-            } else {
-                (i == 0 && u.hovered_zone == HitZone::PomodoroDismiss)
-                    || (i == 1 && u.hovered_zone == HitZone::PomodoroContinue)
-            };
+            let hovered = (i == 0 && u.hovered_zone == HitZone::PomodoroDismiss)
+                || (i == 1 && u.hovered_zone == HitZone::PomodoroContinue);
             // Mockup: #skip transparent (hover #8883), .yes = var(--ink) bg + var(--inverse) text
             let pill_fill = if i == 0 {
                 if hovered {
@@ -2472,7 +2455,7 @@ mod tests {
             (Charging, 76, 44.),
             (BluetoothConnected, 84, 54.),
             (BatteryWarning, 20, 44.),
-            (LowBattery, 12, 82.),
+            (LowBattery, 12, 44.),
             (PowerSaver, 0, 44.),
             (PomodoroDone, 0, 94.),
             (IncomingCall, 0, 66.),
@@ -2618,12 +2601,10 @@ mod tests {
             let scene = build_full_scene(&crate::app::widgets::snapshot(&s, &g, 0));
             assert!(scene.iter().any(|i| i.id == ElementId::HudIcon
                 && matches!(i.ink,Ink::Glyph(k,(_,_,_,255)) if k==icon)));
-            let status = if kind == HudKind::LowBattery {
-                ElementId::DoneLabel(1)
-            } else {
-                ElementId::HudStatus
-            };
-            assert!(scene.iter().any(|i| i.id == status));
+            assert!(scene.iter().any(|i| i.id == ElementId::HudStatus));
+            assert!(!scene
+                .iter()
+                .any(|i| matches!(i.id, ElementId::DoneAction(_) | ElementId::DoneLabel(_))));
         }
     }
     #[test]

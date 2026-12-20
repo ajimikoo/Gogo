@@ -292,7 +292,6 @@ pub struct OverlayGeometry {
     pub seek_hit: RectDip,
     pub seek_track: RectDip,
     pub incoming_call: bool,
-    pub low_battery: bool,
     pub connect: RectDip,
     pub quick: [RectDip; 4],
     pub brightness_track: RectDip,
@@ -653,14 +652,12 @@ fn geometry_with_status(
     use super::model::HudKind::*;
     let done = hud == Some(PomodoroDone);
     if state == VisualState::Hud {
-        g.low_battery = hud == Some(LowBattery);
         let (w, h) = match hud {
-            Some(LowBattery) => (264., 82.),
             Some(PomodoroDone) => (284., 94.),
             Some(IncomingCall) => (280., 66.),
             Some(ConnectedCall) => (188., 46.),
             Some(CallEnded) => (178., 42.),
-            Some(PowerSaver | BatteryWarning) => (206., 44.),
+            Some(PowerSaver | BatteryWarning | LowBattery) => (206., 44.),
             Some(MicMute) => (144., 40.),
             Some(CapsLock) => (144., 38.),
             Some(Charging) => (216., 44.),
@@ -726,7 +723,7 @@ fn geometry_with_status(
             height: 36. * f,
         });
     }
-    if (g.low_battery || done) && state == VisualState::Hud {
+    if done && state == VisualState::Hud {
         let pad = 20. * f;
         let gap = 7. * f;
         let btn_h = 28. * f;
@@ -1422,13 +1419,6 @@ fn done_controls(g: &OverlayGeometry) -> [(HitZone, RectDip); 2] {
         return [
             (HitZone::Call(false), g.done_actions[0]),
             (HitZone::Call(true), g.done_actions[1]),
-        ];
-    }
-    if g.low_battery {
-        use super::model::DeviceAction::*;
-        return [
-            (HitZone::Device(Dismiss), g.done_actions[0]),
-            (HitZone::Device(SavePower), g.done_actions[1]),
         ];
     }
     [

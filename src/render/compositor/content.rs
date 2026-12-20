@@ -627,11 +627,6 @@ fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> 
         MusicVolThumb => Z::MusicVolumeTrack,
         DoneAction(i) | DoneLabel(i) => match ui.hud.as_ref()?.kind {
             crate::core::model::HudKind::IncomingCall => Z::Call(i == 1),
-            crate::core::model::HudKind::LowBattery => Z::Device(if i == 0 {
-                crate::core::model::DeviceAction::Dismiss
-            } else {
-                crate::core::model::DeviceAction::SavePower
-            }),
             crate::core::model::HudKind::PomodoroDone => {
                 if i == 0 {
                     Z::PomodoroDismiss
@@ -2413,11 +2408,8 @@ mod tests {
         );
     }
     #[test]
-    fn low_battery_button_and_label_share_press_feedback() {
-        use crate::core::{
-            layout::HitZone,
-            model::{DeviceAction, HudKind},
-        };
+    fn low_battery_has_no_press_feedback() {
+        use crate::core::model::HudKind;
         let ui = UiState {
             hud: Some(crate::ui::view_model::HudView {
                 kind: HudKind::LowBattery,
@@ -2426,9 +2418,9 @@ mod tests {
             }),
             ..Default::default()
         };
-        for (i, action) in [(0, DeviceAction::Dismiss), (1, DeviceAction::SavePower)] {
+        for i in 0..2 {
             for id in [ElementId::DoneLabel(i), ElementId::DoneAction(i)] {
-                assert_eq!(control(id, &ui), Some(HitZone::Device(action)));
+                assert_eq!(control(id, &ui), None);
             }
         }
     }

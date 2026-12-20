@@ -137,7 +137,7 @@ fn timer_wins_over_charging_and_disconnect_does_not_leave_a_timer_for_the_glyph(
 }
 
 #[test]
-fn decision_preemption_resumes_exactly_once_and_rejects_stale_actions() {
+fn battery_expiry_resumes_pomodoro_after_call_preemption() {
     let mut sm = StateMachine::default();
     sm.handle_event(&SummonFromKeyboard, 0);
     sm.handle_event(&TimerToggle, 1);
@@ -149,29 +149,17 @@ fn decision_preemption_resumes_exactly_once_and_rejects_stale_actions() {
     assert_eq!(sm.state().hud.as_ref().unwrap().value_pct, 5);
     sm.handle_event(&IncomingCall("Raka".into()), t + 3);
     assert_eq!(kind(&sm), Some(HudKind::IncomingCall));
-    assert_eq!(
-        sm.handle_event(
-            &AppEvent::DeviceAction(gogoisland::core::model::DeviceAction::SavePower),
-            t + 4
-        )
-        .device_action,
-        None
-    );
     sm.handle_event(&PomodoroContinue, t + 5);
     assert!(sm.state().timer.finished);
     sm.handle_event(&ResolveCall(true), t + 6);
     assert_eq!(kind(&sm), Some(HudKind::ConnectedCall));
     sm.tick(t + 1656);
     assert_eq!(kind(&sm), Some(HudKind::LowBattery));
-    sm.handle_event(
-        &AppEvent::DeviceAction(gogoisland::core::model::DeviceAction::SavePower),
-        t + 1657,
-    );
-    sm.handle_event(&PowerSaverConfirmed, t + 1658);
-    assert_eq!(kind(&sm), Some(HudKind::PowerSaver));
-    sm.tick(t + 3008);
+    sm.tick(t + 5655);
+    assert_eq!(kind(&sm), Some(HudKind::LowBattery));
+    sm.tick(t + 5656);
     assert_eq!(kind(&sm), Some(HudKind::PomodoroDone));
-    sm.handle_event(&PomodoroContinue, t + 3009);
+    sm.handle_event(&PomodoroContinue, t + 5657);
     assert!(sm.state().timer.running);
     assert_eq!(sm.state().timer.mode, PomodoroMode::Break);
     assert_eq!(sm.state().timer.sessions_done, 1);

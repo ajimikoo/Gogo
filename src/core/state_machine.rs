@@ -7,9 +7,9 @@ use super::lyrics::{
     active_lyric_index, project_position_ms, project_position_sec, simulated_lyrics_for,
 };
 use super::model::{
-    count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceAction,
-    DeviceStatus, FullscreenStyle, HudKind, HudState, LyricsState, LyricsStatus, PanelMode,
-    PanelTab, RemoteCmd, VisualState,
+    count_controllable_sessions, AppConfig, AppEffects, AppEvent, AppState, DeviceStatus,
+    FullscreenStyle, HudKind, HudState, LyricsState, LyricsStatus, PanelMode, PanelTab, RemoteCmd,
+    VisualState,
 };
 use super::model::{PomodoroMode, DEFAULT_WIDGET_ORDER, WIDGET_ORDERS};
 
@@ -291,7 +291,12 @@ impl StateMachine {
         }
     }
 
-    fn sync_visual_and_effects(&mut self, prev: VisualState, effects: &mut AppEffects) {
+    fn sync_visual_and_effects(
+        &mut self,
+        prev: VisualState,
+        effects: &mut AppEffects,
+        now_ms: u64,
+    ) {
         // Independent pending decisions survive preemption, preserving the underlying view.
         let confirming = self.state.hud.as_ref().is_some_and(|h| {
             matches!(
@@ -325,7 +330,15 @@ impl StateMachine {
                 kind,
                 value_pct,
                 flag,
-                expires_ms: u64::MAX,
+                expires_ms: if kind == HudKind::LowBattery {
+                    self.state
+                        .hud
+                        .as_ref()
+                        .filter(|h| h.kind == kind)
+                        .map_or_else(|| now_ms.saturating_add(4000), |h| h.expires_ms)
+                } else {
+                    u64::MAX
+                },
             };
             effects.hud_changed |= self.state.hud.as_ref() != Some(&next);
             self.state.hud = Some(next);
@@ -420,7 +433,7 @@ impl StateMachine {
             self.state.presets_open = false;
         }
 
-        self.sync_visual_and_effects(prev, &mut fx);
+        self.sync_visual_and_effects(prev, &mut fx, now_ms);
         if self.state.visual_state == VisualState::Expanded
             && !self.state.mode_grid_open
             && previous_mode != self.state.active_mode
@@ -797,6 +810,7 @@ impl StateMachine {
                         self.state.incoming = None;
                     } else if h.kind == HudKind::LowBattery {
                         self.state.low_pending = false;
+                        self.state.pending_level = None;
                     } else if h.kind == HudKind::PomodoroDone {
                         self.state.timer.reset_to_configured(now_ms);
                     }
@@ -1274,20 +1288,7 @@ impl StateMachine {
                 }
             }
             AppEvent::DeviceAction(action) => {
-                if matches!(action, DeviceAction::SavePower | DeviceAction::Dismiss) {
-                    if !self
-                        .state
-                        .hud
-                        .as_ref()
-                        .is_some_and(|h| h.kind == HudKind::LowBattery)
-                    {
-                        return;
-                    }
-                    self.state.low_pending = false;
-                }
-                if *action != DeviceAction::Dismiss {
-                    fx.device_action = Some(*action);
-                }
+                fx.device_action = Some(*action);
             }
             AppEvent::DeviceMuteToggleClicked => {
                 if self.state.device.audio_available {
@@ -1673,10 +1674,10 @@ impl StateMachine {
         fx.clock_changed |= bat_changed;
         let low =
             |d: &DeviceStatus| d.has_battery && !d.charging && (0..=15).contains(&d.battery_pct);
-        if !device.has_battery || device.charging {
+        if !low(device) {
             self.state.low_pending = false;
             self.state.pending_level = None;
-        } else if low(device) && (!low(&prev_dev) || self.state.low_pending) {
+        } else if !low(&prev_dev) || self.state.low_pending {
             self.state.low_pending = true;
             self.state.pending_level = Some(
                 self.state
@@ -1842,6 +1843,15 @@ impl StateMachine {
             .as_ref()
             .is_some_and(|h| now_ms >= h.expires_ms)
         {
+            if self
+                .state
+                .hud
+                .as_ref()
+                .is_some_and(|h| h.kind == HudKind::LowBattery)
+            {
+                self.state.low_pending = false;
+                self.state.pending_level = None;
+            }
             self.state.hud = None;
             fx.hud_changed = true;
         }
@@ -1879,7 +1889,7 @@ impl StateMachine {
             }
         }
 
-        self.sync_visual_and_effects(prev, &mut fx);
+        self.sync_visual_and_effects(prev, &mut fx, now_ms);
         fx
     }
 
