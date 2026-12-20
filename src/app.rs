@@ -529,10 +529,6 @@ impl App {
     }
     fn position(&mut self) -> Result<(), String> {
         self.monitor = resolve_monitor(&self.sm.state().config.monitor_device);
-        self.sm.state_mut().monitor_scale = crate::core::model::PanelScale::Auto.resolve(
-            crate::platform::win_util::internal_display(&self.monitor.device_name),
-            self.monitor.dpi_scale,
-        );
         self.frame_clock
             .refresh_from_display(&self.monitor.device_name, self.monitor.dpi_scale);
         let g = self.geometry();

@@ -378,7 +378,6 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
         A::SetScale(v) => SetScale(match v {
             0 => PanelScale::Small,
             2 => PanelScale::Large,
-            3 => PanelScale::Auto,
             _ => PanelScale::Standard,
         }),
         A::SetLanguage(v) => SetLanguage(if v == 1 { Language::En } else { Language::Id }),

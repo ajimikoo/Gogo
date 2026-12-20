@@ -1391,7 +1391,7 @@ fn config_setters_and_reset_defaults_keep_language() {
     );
     assert!(fx.save_config && fx.sync_tray && fx.immediate);
     assert_eq!(sm.state().config.shape, OverlayShape::Notch);
-    assert_eq!(sm.state().config.scale, PanelScale::Auto);
+    assert_eq!(sm.state().config.scale, PanelScale::Standard);
     assert_eq!(sm.state().config.language, Language::En);
     assert!(!sm.state().config.hide_when_idle);
     assert!(!sm.state().config.lyrics_enabled);

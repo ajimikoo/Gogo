@@ -31,7 +31,7 @@ pub fn compute_geometry_for_state_with_width(
     compact_width: f32,
 ) -> OverlayGeometry {
     let width = if state.visual_state == VisualState::Hud {
-        hud_width(state, area.width).unwrap_or_default() * state.panel_scale().factor()
+        hud_width(state, area.width).unwrap_or_default() * state.config.scale.factor()
     } else {
         compact_width
     };
@@ -80,7 +80,7 @@ pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
         .or_else(|_| measure_line(text, 13.))
         .unwrap_or(296.)
         .ceil();
-    (width + 100.).clamp(174., 390.) * state.panel_scale().factor()
+    (width + 100.).clamp(174., 390.) * state.config.scale.factor()
 }
 
 pub fn status_label(kind: crate::core::model::HudKind, flag: bool, id: bool) -> &'static str {
