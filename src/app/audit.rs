@@ -232,6 +232,13 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
         capture(app, name)?;
     }
     for (name, kind, pct) in [
+        ("mic_muted", HudKind::MicMute, 0),
+        ("mic_active", HudKind::MicMute, 0),
+        ("mute", HudKind::Mute, 0),
+        ("volume", HudKind::Volume, 61),
+        ("brightness", HudKind::Brightness, 45),
+        ("caps_off", HudKind::CapsLock, 0),
+        ("break_done", HudKind::PomodoroDone, 0),
         ("caps", HudKind::CapsLock, 0),
         ("charging", HudKind::Charging, 76),
         ("bluetooth", HudKind::BluetoothConnected, 84),
@@ -250,7 +257,7 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
         s.hud = Some(HudState {
             kind,
             value_pct: pct,
-            flag: true,
+            flag: !matches!(name, "mic_active" | "caps_off"),
             expires_ms: u64::MAX,
         });
         s.visual_state = crate::core::model::VisualState::Hud;
@@ -260,12 +267,18 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
             ..Default::default()
         });
         s.timer.sessions_done = 1;
+        if name == "break_done" {
+            s.timer.mode = crate::core::model::PomodoroMode::Break;
+            s.timer.configured_sec = 300;
+        }
         s.call_source = Some("Discord".into());
         s.device.brightness_supported = true;
         s.device.brightness_pct = 45;
         s.caller = (kind == HudKind::ConnectedCall).then(|| "Ayu".into());
         s.incoming = (kind == HudKind::IncomingCall).then(|| "Ayu".into());
         capture(app, name)?;
+        app.sm.state_mut().config.language = Language::En;
+        capture(app, &format!("{name}_en"))?;
     }
     println!("snapshots saved to {}", out_dir.display());
     Ok(())

@@ -169,7 +169,7 @@ pub fn hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
 }
 
 fn call_content_width(state: &AppState, screen: f32) -> Option<f32> {
-    let name = measure_weighted(state.incoming.as_deref()?, 15., 625).ok()?;
+    let name = measure_tracked(state.incoming.as_deref()?, 15., 625, -0.02).ok()?;
     let source =
         measure_weighted(state.call_source.as_deref().unwrap_or_default(), 12., 550).ok()?;
     let gap = if screen <= 400. { 12. } else { 24. };
@@ -253,13 +253,14 @@ fn decision_hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
         + 7.;
     let row_width = match hud.kind {
         HudKind::LowBattery => {
-            26. + 8. + measure_weighted(&title, 15., 625).ok()? - 0.3 * title.chars().count() as f32
+            26. + 8.
+                + measure_tracked(&title, 15., 625, -0.02).ok()?
                 + 8.
                 + measure_weighted(&detail, 16., 600).ok()?
         }
         HudKind::PomodoroDone => {
             37. + 10.
-                + measure_weighted(&title, 15., 625)
+                + measure_tracked(&title, 15., 625, -0.02)
                     .ok()?
                     .max(measure_weighted(&detail, 12., 550).ok()?)
         }
@@ -342,25 +343,83 @@ pub(crate) fn measure_line(text: &str, size: f32) -> windows::core::Result<f32> 
     measure_weighted(text, size, 600)
 }
 pub(crate) fn measure_weighted(text: &str, size: f32, weight: i32) -> windows::core::Result<f32> {
-    thread_local! {static ADVANCES:std::cell::RefCell<std::collections::VecDeque<(String,f32,i32,f32)>>=const{std::cell::RefCell::new(std::collections::VecDeque::new())};}
+    measure_tracked(text, size, weight, 0.)
+}
+pub(crate) fn measure_tracked(
+    text: &str,
+    size: f32,
+    weight: i32,
+    tracking: f32,
+) -> windows::core::Result<f32> {
+    type AdvanceEntry = (String, f32, i32, i32, f32);
+    type AdvanceCache = std::cell::RefCell<std::collections::VecDeque<AdvanceEntry>>;
+    thread_local! {
+        static ADVANCES: AdvanceCache = const {
+            std::cell::RefCell::new(std::collections::VecDeque::new())
+        };
+    }
+    let tracking_hundredths = (tracking * 100.).round() as i32;
     ADVANCES.with_borrow_mut(|cache| {
-        if let Some((_, _, _, width)) = cache
-            .iter()
-            .find(|(label, em, wt, _)| label == text && *em == size && *wt == weight)
-        {
+        if let Some((_, _, _, _, width)) = cache.iter().find(|(label, em, wt, tr, _)| {
+            label == text && *em == size && *wt == weight && *tr == tracking_hundredths
+        }) {
             return Ok(*width);
         }
-        let width = directwrite_width(text, size, weight)?;
+        let width = directwrite_width(text, size, weight, tracking_hundredths as f32 / 100.)?;
         if text.len() <= 1024 {
             if cache.len() >= 32 {
                 cache.pop_front();
             }
-            cache.push_back((text.to_owned(), size, weight, width));
+            cache.push_back((text.to_owned(), size, weight, tracking_hundredths, width));
         }
         Ok(width)
     })
 }
-fn directwrite_width(text: &str, size: f32, weight: i32) -> windows::core::Result<f32> {
+pub(crate) fn apply_text_features(
+    factory: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+    layout: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+    text: &str,
+    tracking_em: f32,
+    font_size_px: f32,
+) -> windows::core::Result<()> {
+    use windows::Win32::Graphics::DirectWrite::*;
+    unsafe {
+        let utf16_len = text.encode_utf16().count();
+        if utf16_len == 0 {
+            return Ok(());
+        }
+        let range = DWRITE_TEXT_RANGE {
+            startPosition: 0,
+            length: utf16_len as u32,
+        };
+        if text.bytes().any(|b| b.is_ascii_digit()) {
+            // SetTypography replaces DirectWrite's default shaping features for
+            // the layout; preserve kerning so measured and painted advances match
+            // CSS tabular-nums text.
+            let typography = factory.CreateTypography()?;
+            typography.AddFontFeature(DWRITE_FONT_FEATURE {
+                nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                parameter: 1,
+            })?;
+            typography.AddFontFeature(DWRITE_FONT_FEATURE {
+                nameTag: DWRITE_FONT_FEATURE_TAG_KERNING,
+                parameter: 1,
+            })?;
+            layout.SetTypography(&typography, range)?;
+        }
+        if tracking_em != 0. {
+            let layout1: IDWriteTextLayout1 = windows::core::Interface::cast(layout)?;
+            layout1.SetCharacterSpacing(0., tracking_em * font_size_px, 0., range)?;
+        }
+    }
+    Ok(())
+}
+fn directwrite_width(
+    text: &str,
+    size: f32,
+    weight: i32,
+    tracking: f32,
+) -> windows::core::Result<f32> {
     use windows::{core::w, Win32::Graphics::DirectWrite::*};
     thread_local! {static FORMAT:windows::core::Result<(IDWriteFactory,IDWriteTextFormat)>=(||unsafe{
     let factory:IDWriteFactory=DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -384,6 +443,7 @@ fn directwrite_width(text: &str, size: f32, weight: i32) -> windows::core::Resul
                 length: utf16.len() as u32,
             },
         )?;
+        apply_text_features(factory, &layout, text, tracking, size)?;
         let mut metrics = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut metrics)?;
         Ok(metrics.width)
@@ -401,8 +461,42 @@ pub fn track_ratio(track: RectDip, local_dip_x: f32) -> f32 {
 #[cfg(test)]
 mod detail_metrics {
     use super::*;
-    use crate::core::model::{HudKind, HudState, PanelTab, VisualState};
+    use crate::core::model::{HudKind, HudState, PanelTab, Peripheral, VisualState};
 
+    #[test]
+    fn hud_text_metrics_preserve_kerning_with_tabular_digits() {
+        for (text, size, weight, tracking, expected) in [
+            ("Terhubung · 84%", 12., 550, 0., 91.625),
+            ("Terhubung · 12%", 12., 550, 0., 91.625),
+            ("Connected · 84%", 12., 550, 0., 91.422),
+            ("84%", 12., 550, 0., 23.422),
+            ("12%", 16., 600, 0., 31.219),
+            ("Baterai lemah", 15., 625, -0.02, 89.453),
+            ("Ayu", 15., 625, -0.02, 25.266),
+            ("25 menit · Sesi 1 dari 4", 12., 550, 0., 123.109),
+        ] {
+            let actual = measure_tracked(text, size, weight, tracking).unwrap();
+            assert!(
+                (actual - expected).abs() < 0.05,
+                "{text:?} @{size}/{weight} tracking={tracking}: got {actual}, expected {expected}"
+            );
+        }
+        let state = AppState {
+            hud: Some(HudState {
+                kind: HudKind::BluetoothConnected,
+                value_pct: 84,
+                flag: true,
+                expires_ms: 0,
+            }),
+            connected: Some(Peripheral {
+                name: "AirPods Pro".into(),
+                battery: Some(84),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(hud_width(&state, 1366.), Some(174.));
+    }
     #[test]
     fn detail_uses_regular_text_advances() {
         let widths = ["Discord", "Kecerahan layar 45%"]

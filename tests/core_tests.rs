@@ -2664,7 +2664,7 @@ fn device_huds_match_deadlines_and_low_battery_stays_actionable() {
     assert!(sm.state().hud.is_none());
     d.charging = true;
     sm.handle_event(&update(&d), 90004);
-    check(&sm, HudKind::Charging, 211., 44., Some(92304));
+    check(&sm, HudKind::Charging, 214., 44., Some(92304));
     d.charging = false;
     sm.handle_event(&update(&d), 90005);
     let expected_low_width =

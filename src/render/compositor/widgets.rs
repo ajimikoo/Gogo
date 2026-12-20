@@ -463,7 +463,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                 avatar,
                 initial,
                 18. * f,
-                600,
+                550,
                 WHITE,
                 TextAlign::Center,
                 false,
@@ -515,6 +515,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                     false,
                     Primary,
                 );
+                b.track_last(-0.02);
             } else {
                 b.text(
                     HudValue,
@@ -554,7 +555,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             );
             b.text(
                 HudValue,
-                rect(60., 0., w - 83., h),
+                rect(60., 0., w - 79., h),
                 text,
                 14. * f,
                 550,
@@ -571,7 +572,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             b.glyph(HudIcon, rect(23., 13., 26., 18.), cell, WHITE, Chrome);
             b.text(
                 HudDetail,
-                rect(59., 0., w - 92. - pct_w, h),
+                rect(59., 0., w - 84. - pct_w, h),
                 if hud.kind == HudKind::Charging {
                     crate::shell::geometry::status_label(hud.kind, on, id)
                 } else if id {
@@ -622,7 +623,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         );
         b.text(
             HudValue,
-            rect(59., 0., w - 82., h),
+            rect(59., 0., w - 78., h),
             label,
             14. * f,
             550,
@@ -651,22 +652,25 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             }
         };
         if low {
+            let percentage = format!("{pct}%");
+            let pct_width = crate::shell::geometry::measure_line(&percentage, 16.).unwrap_or(38.);
             b.glyph(HudIcon, rect(23., 14., 26., 18.), cell, WHITE, Chrome);
             b.text(
                 HudValue,
-                rect(57., 12., w - 115., 22.),
+                rect(57., 12., w - 84. - pct_width, 22.),
                 if id { "Baterai lemah" } else { "Low battery" },
                 15. * f,
-                600,
+                625,
                 WHITE,
                 TextAlign::Left,
                 false,
                 Primary,
             );
+            b.track_last(-0.02);
             b.text(
                 HudStatus,
-                rect(w - 69., 12., 46., 22.),
-                format!("{pct}%"),
+                rect(w - 27. - pct_width, 12., pct_width + 4., 22.),
+                percentage,
                 16. * f,
                 600,
                 NEGATIVE,
@@ -721,12 +725,13 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
                 rect(70., 10.5, w - 93., 20.),
                 title,
                 15. * f,
-                600,
+                625,
                 WHITE,
                 TextAlign::Left,
                 false,
                 Primary,
             );
+            b.track_last(-0.02);
             b.text(
                 HudDetail,
                 rect(70., 31.5, w - 93., 16.),
@@ -815,7 +820,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         );
         b.text(
             HudStatus,
-            rect(59., 0., w - 82., h),
+            rect(59., 0., w - 78., h),
             crate::shell::geometry::status_label(hud.kind, on, id),
             14. * f,
             550,
@@ -837,7 +842,7 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
         );
         b.text(
             HudValue,
-            rect(59., 9., w - 82., 19.),
+            rect(59., 9., w - 78., 19.),
             &p.name,
             14. * f,
             550,
@@ -1553,6 +1558,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 text: format_media_time(u.position_sec),
                 size: 11. * f,
                 weight: 500,
+                tracking: 0.,
                 color: FG_SECONDARY,
                 align: TextAlign::Left,
                 wrap: false,
@@ -1580,6 +1586,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 text: remain_text,
                 size: 11. * f,
                 weight: 500,
+                tracking: 0.,
                 color: FG_SECONDARY,
                 align: TextAlign::Right,
                 wrap: false,
@@ -2355,6 +2362,124 @@ mod tests {
         ));
     }
     #[test]
+    fn hud_text_fits_at_monitor_scales() {
+        use crate::core::{layout::WorkAreaDip, model::*};
+        use windows::Win32::Graphics::DirectWrite::*;
+        use HudKind::*;
+        let write: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap() };
+        let mut failures = Vec::new();
+        for kind in [
+            Volume,
+            Mute,
+            Brightness,
+            MicMute,
+            CapsLock,
+            Charging,
+            BatteryWarning,
+            LowBattery,
+            PowerSaver,
+            BluetoothConnected,
+            IncomingCall,
+            ConnectedCall,
+            CallEnded,
+            PomodoroDone,
+        ] {
+            for language in [Language::En, Language::Id] {
+                for flag in [false, true] {
+                    for scale in [PanelScale::Small, PanelScale::Standard, PanelScale::Large] {
+                        let mut s = AppState {
+                            visual_state: VisualState::Hud,
+                            hud: Some(HudState {
+                                kind,
+                                flag,
+                                value_pct: match kind {
+                                    LowBattery => 12,
+                                    BatteryWarning => 20,
+                                    _ => 100,
+                                },
+                                expires_ms: u64::MAX,
+                            }),
+                            incoming: Some("Ayu".into()),
+                            caller: Some("Ayu".into()),
+                            call_source: Some("Discord".into()),
+                            connected: Some(Peripheral {
+                                name: "AirPods Pro".into(),
+                                battery: Some(84),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        };
+                        s.config.language = language;
+                        s.config.scale = scale;
+                        if flag {
+                            s.timer.mode = PomodoroMode::Break;
+                            s.timer.configured_sec = 300;
+                        }
+                        for dpi in [1., 1.1, 1.25, 1.35, 1.5, 1.75, 2.] {
+                            let g = crate::shell::geometry::compute_geometry_for_state(
+                                &s,
+                                WorkAreaDip::default(),
+                                dpi,
+                            );
+                            let items = build_full_scene(&crate::app::widgets::snapshot(&s, &g, 0));
+                            for item in items {
+                                if item.rect.x < -0.01
+                                    || item.rect.y < -0.01
+                                    || item.rect.x + item.rect.w > g.metrics.width + 0.01
+                                    || item.rect.y + item.rect.h > g.metrics.height + 0.01
+                                {
+                                    failures.push(format!("{kind:?} {scale:?} {language:?} @{dpi}: {:?} outside body {}x{}", item.id, g.metrics.width, g.metrics.height));
+                                }
+                                let Ink::Text {
+                                    text,
+                                    size,
+                                    weight,
+                                    tracking,
+                                    ..
+                                } = item.ink
+                                else {
+                                    continue;
+                                };
+                                let width = (item.rect.w * dpi).ceil();
+                                unsafe {
+                                    let fmt = write
+                                        .CreateTextFormat(
+                                            windows::core::w!("Segoe UI Variable"),
+                                            None,
+                                            DWRITE_FONT_WEIGHT(weight as i32),
+                                            DWRITE_FONT_STYLE_NORMAL,
+                                            DWRITE_FONT_STRETCH_NORMAL,
+                                            (size * dpi * 10.).round() / 10.,
+                                            windows::core::w!("en-us"),
+                                        )
+                                        .unwrap();
+                                    let wide = text.encode_utf16().collect::<Vec<_>>();
+                                    let layout =
+                                        write.CreateTextLayout(&wide, &fmt, 4096., 128.).unwrap();
+                                    crate::shell::geometry::apply_text_features(
+                                        &write,
+                                        &layout,
+                                        &text,
+                                        tracking,
+                                        (size * dpi * 10.).round() / 10.,
+                                    )
+                                    .unwrap();
+                                    let mut m = DWRITE_TEXT_METRICS::default();
+                                    layout.GetMetrics(&mut m).unwrap();
+                                    if m.width > width {
+                                        failures.push(format!("{kind:?} {scale:?} {text} @{dpi}: {} > {width} (rect {} DIP)",m.width,item.rect.w));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+    #[test]
     fn laguna_hud_reference_sizes_and_anchors() {
         use crate::core::{layout::*, model::*};
         use HudKind::*;
@@ -2438,6 +2563,50 @@ mod tests {
                 (23, 26)
             ]
         );
+    }
+    #[test]
+    fn laguna_hud_state_variants_match_mockup_sizes() {
+        use crate::core::{layout::*, model::*};
+        use HudKind::*;
+        let cases = [
+            (MicMute, true, PomodoroMode::Focus, 198, 40),
+            (MicMute, false, PomodoroMode::Focus, 173, 40),
+            (CapsLock, true, PomodoroMode::Focus, 178, 38),
+            (CapsLock, false, PomodoroMode::Focus, 203, 38),
+            (PomodoroDone, false, PomodoroMode::Focus, 240, 94),
+            (PomodoroDone, false, PomodoroMode::Break, 212, 94),
+        ];
+        for (kind, flag, mode, expected_w, expected_h) in cases {
+            let mut timer = TimerState {
+                sessions_done: 1,
+                ..Default::default()
+            };
+            if mode == PomodoroMode::Break {
+                timer.mode = PomodoroMode::Break;
+                timer.configured_sec = 300;
+            }
+            let s = AppState {
+                visual_state: VisualState::Hud,
+                hud: Some(HudState {
+                    kind,
+                    flag,
+                    value_pct: 0,
+                    expires_ms: 0,
+                }),
+                timer,
+                ..Default::default()
+            };
+            let g =
+                crate::shell::geometry::compute_geometry_for_state(&s, WorkAreaDip::default(), 1.);
+            assert_eq!(
+                (
+                    g.metrics.width.round() as i32,
+                    g.metrics.height.round() as i32
+                ),
+                (expected_w, expected_h),
+                "{kind:?} flag={flag} mode={mode:?}"
+            );
+        }
     }
     #[test]
     fn contextual_huds_have_distinct_solid_symbols_and_status() {

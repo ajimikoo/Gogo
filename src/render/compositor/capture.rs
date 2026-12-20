@@ -480,12 +480,24 @@ fn paint_offscreen_island(
                 text,
                 size,
                 weight,
+                tracking,
                 color,
                 align,
                 wrap,
             } => {
                 let fmt = text_cache.get_or_create(&device.write, *size, *weight, *align, *wrap)?;
-                paint_text_dc(&device.write, dc, ox, oy, w, h, text, &fmt, *color)?;
+                paint_text_dc(
+                    &device.write,
+                    dc,
+                    ox,
+                    oy,
+                    w,
+                    h,
+                    text,
+                    &fmt,
+                    *tracking,
+                    *color,
+                )?;
             }
             Ink::Glyph(kind, color) => {
                 paint_glyph_dc(dc, &device.d2d_factory, ox, oy, w, h, *kind, *color, dpi)?;

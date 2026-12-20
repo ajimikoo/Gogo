@@ -274,6 +274,7 @@ pub(super) enum Ink {
         text: String,
         size: f32,
         weight: u16,
+        tracking: f32,
         color: Rgba,
         align: TextAlign,
         wrap: bool,
@@ -348,6 +349,7 @@ impl Ink {
                 text,
                 size,
                 weight,
+                tracking,
                 color,
                 align,
                 wrap,
@@ -359,6 +361,7 @@ impl Ink {
                 color.hash(&mut h);
                 align.hash(&mut h);
                 wrap.hash(&mut h);
+                tracking.to_bits().hash(&mut h);
             }
             Self::Glyph(kind, color) => {
                 4u8.hash(&mut h);
@@ -490,6 +493,7 @@ impl SceneBuilder {
                 text: s,
                 size,
                 weight,
+                tracking: 0.,
                 color,
                 align,
                 wrap,
@@ -497,6 +501,18 @@ impl SceneBuilder {
             1.0,
             reveal,
         );
+    }
+
+    pub(super) fn track_last(&mut self, tracking: f32) {
+        if let Some(SceneItem {
+            ink: Ink::Text {
+                tracking: value, ..
+            },
+            ..
+        }) = self.items.last_mut()
+        {
+            *value = tracking;
+        }
     }
 
     pub(super) fn glyph(
@@ -655,6 +671,7 @@ pub(super) fn paint_text_dc(
     h: f32,
     text: &str,
     fmt: &IDWriteTextFormat,
+    tracking: f32,
     color: Rgba,
 ) -> Result<()> {
     // SAFETY: valid D2D DeviceContext inside BeginDraw/EndDraw transaction.
@@ -662,19 +679,15 @@ pub(super) fn paint_text_dc(
         dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         let brush = dc.CreateSolidColorBrush(&d2d_color(color), None)?;
         let wide: Vec<u16> = text.encode_utf16().collect();
-        if text.bytes().any(|v| v.is_ascii_digit()) {
+        let digits = text.bytes().any(|v| v.is_ascii_digit());
+        if digits || tracking != 0. {
             let layout = write.CreateTextLayout(&wide, fmt, w, h)?;
-            let typography = write.CreateTypography()?;
-            typography.AddFontFeature(DWRITE_FONT_FEATURE {
-                nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-                parameter: 1,
-            })?;
-            layout.SetTypography(
-                &typography,
-                DWRITE_TEXT_RANGE {
-                    startPosition: 0,
-                    length: wide.len() as u32,
-                },
+            crate::shell::geometry::apply_text_features(
+                write,
+                &layout,
+                text,
+                tracking,
+                fmt.GetFontSize(),
             )?;
             dc.DrawTextLayout(
                 Vector2 { x: ox, y: oy },

@@ -1054,7 +1054,11 @@ impl ContentScene {
                 .get(&item.id)
                 .is_none_or(|l| !l.visible || l.opacity_track.sample(now) == 0.);
             let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
-            let px_dim = (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32);
+            let px_dim = if matches!(item.ink, Ink::Text { .. }) {
+                (w_px.ceil().max(1.0) as i32, h_px.ceil().max(1.0) as i32)
+            } else {
+                (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32)
+            };
             // Snap settled text & glyph sprites to integer physical pixels so fractional DPI
             // (125%, 150%) renders 1:1 without bilinear resampling blur.
             let snap_px = !item.id.animates_size()
@@ -1950,6 +1954,7 @@ impl ContentScene {
                 text,
                 size,
                 weight,
+                tracking,
                 color,
                 align,
                 wrap,
@@ -1965,16 +1970,22 @@ impl ContentScene {
                     if !self.reduced_motion {
                         let mut metrics =
                             windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
-                        unsafe {
-                            write
-                                .CreateTextLayout(
-                                    &text.encode_utf16().collect::<Vec<_>>(),
-                                    &fmt,
-                                    65536.,
-                                    h,
-                                )?
-                                .GetMetrics(&mut metrics)?;
-                        }
+                        let layout = unsafe {
+                            write.CreateTextLayout(
+                                &text.encode_utf16().collect::<Vec<_>>(),
+                                &fmt,
+                                65536.,
+                                h,
+                            )
+                        }?;
+                        crate::shell::geometry::apply_text_features(
+                            write,
+                            &layout,
+                            text,
+                            *tracking,
+                            unsafe { fmt.GetFontSize() },
+                        )?;
+                        unsafe { layout.GetMetrics(&mut metrics)? };
                         if metrics.width + pad_left > w {
                             let fade = (12. * dpi).min(w * 0.2);
                             let width = (metrics.width.ceil() + pad_left + fade).min(8192.);
@@ -2001,6 +2012,7 @@ impl ContentScene {
                                     h,
                                     text,
                                     &fmt,
+                                    *tracking,
                                     *color,
                                 )
                             })?;
@@ -2090,6 +2102,7 @@ impl ContentScene {
                                 h,
                                 &format!("{:02}", (first + i) % count),
                                 &fmt,
+                                *tracking,
                                 *color,
                             )?;
                         }
@@ -2164,7 +2177,7 @@ impl ContentScene {
                                 dc.SetDpi(96.0, 96.0);
                                 dc.Clear(None);
                             }
-                            paint_text_dc(write, dc, ox, oy, w, h, text, &fmt, *color)
+                            paint_text_dc(write, dc, ox, oy, w, h, text, &fmt, *tracking, *color)
                         })?;
                         if let Some(key) = header_key {
                             self.last_header = Some((key, brush.clone()));
@@ -2199,6 +2212,7 @@ impl ContentScene {
                             h,
                             text,
                             &fmt,
+                            *tracking,
                             *color,
                         )
                     },
