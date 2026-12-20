@@ -391,6 +391,20 @@ impl Renderer {
                                     "Perangkat"
                                 }
                             }
+                            PanelTab::Notes => {
+                                if en {
+                                    "Notes"
+                                } else {
+                                    "Catatan"
+                                }
+                            }
+                            PanelTab::Tasks => {
+                                if en {
+                                    "Tasks"
+                                } else {
+                                    "Tugas"
+                                }
+                            }
                         },
                         13.,
                         false,

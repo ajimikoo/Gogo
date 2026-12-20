@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-pub const MODE_COUNT: usize = 8;
+pub const MODE_COUNT: usize = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OverlayShape {
@@ -59,6 +59,8 @@ pub enum PanelTab {
     Music,
     Time,
     Device,
+    Tasks,
+    Notes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +73,7 @@ pub enum PanelMode {
     Weather,
     Device,
     System,
+    Notes,
 }
 
 impl PanelMode {
@@ -83,10 +86,11 @@ impl PanelMode {
         PanelMode::Weather,
         PanelMode::Device,
         PanelMode::System,
+        PanelMode::Notes,
     ];
 
     pub fn implemented(self) -> bool {
-        matches!(self, PanelMode::Music | PanelMode::Focus)
+        DEFAULT_PICKER_ORDER.contains(&self)
     }
 
     pub fn accent(self) -> Rgb {
@@ -126,7 +130,7 @@ impl PanelMode {
                 g: 132,
                 b: 255,
             },
-            PanelMode::System => Rgb {
+            PanelMode::Notes | PanelMode::System => Rgb {
                 r: 0xBA,
                 g: 0x9D,
                 b: 0xFF,
@@ -138,6 +142,8 @@ impl PanelMode {
         match self {
             PanelMode::Device => PanelTab::Device,
             PanelMode::Focus => PanelTab::Time,
+            PanelMode::Today => PanelTab::Tasks,
+            PanelMode::Notes => PanelTab::Notes,
             _ => PanelTab::Music,
         }
     }
@@ -147,6 +153,8 @@ impl PanelMode {
             PanelTab::Music => PanelMode::Music,
             PanelTab::Time => PanelMode::Focus,
             PanelTab::Device => PanelMode::Device,
+            PanelTab::Tasks => PanelMode::Today,
+            PanelTab::Notes => PanelMode::Notes,
         }
     }
 
@@ -510,12 +518,19 @@ pub const WIDGET_ORDERS: [[PanelTab; 3]; 6] = {
         [Device, Time, Music],
     ]
 };
+pub const DEFAULT_PICKER_ORDER: [PanelMode; 4] = [
+    PanelMode::Music,
+    PanelMode::Focus,
+    PanelMode::Today,
+    PanelMode::Notes,
+];
 pub const DEFAULT_WIDGET_ORDER: [PanelTab; 3] = WIDGET_ORDERS[0];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub surface_skin: SurfaceSkin,
     pub widget_order: [PanelTab; 3],
+    pub picker_order: Option<[PanelMode; 4]>,
     pub shape: OverlayShape,
     pub scale: PanelScale,
     pub hide_when_idle: bool,
@@ -545,11 +560,28 @@ pub struct AppConfig {
     pub last_seen_changelog_version: String,
 }
 
+impl AppConfig {
+    pub fn picker_modes(&self) -> [PanelMode; 4] {
+        self.picker_order
+            .filter(|order| DEFAULT_PICKER_ORDER.iter().all(|mode| order.contains(mode)))
+            .unwrap_or_else(|| {
+                let legacy = visible_order(self.widget_order);
+                [
+                    PanelMode::from_tab(legacy[0]),
+                    PanelMode::from_tab(legacy[1]),
+                    PanelMode::Today,
+                    PanelMode::Notes,
+                ]
+            })
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             surface_skin: SurfaceSkin::default(),
             widget_order: DEFAULT_WIDGET_ORDER,
+            picker_order: None,
             shape: OverlayShape::Notch,
             scale: PanelScale::default(),
             hide_when_idle: false,
@@ -790,12 +822,14 @@ pub struct AppState {
     pub timer: TimerState,
     pub stopwatch: StopwatchState,
     pub time_subtab_stopwatch: bool,
+    pub tasks: crate::core::tasks::TaskListState,
+    pub notes: crate::core::notes::NotesState,
 }
 
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            grid_modes: vec![PanelMode::Music, PanelMode::Focus],
+            grid_modes: DEFAULT_PICKER_ORDER.to_vec(),
             config: AppConfig::default(),
             visual_state: VisualState::Idle,
             active_tab: PanelTab::Music,
@@ -843,11 +877,19 @@ impl Default for AppState {
             timer: TimerState::default(),
             stopwatch: StopwatchState::default(),
             time_subtab_stopwatch: false,
+            tasks: crate::core::tasks::TaskListState::default(),
+            notes: Default::default(),
         }
     }
 }
 
 impl AppState {
+    pub fn notes_visible(&self) -> bool {
+        self.visual_state == VisualState::Expanded
+            && self.active_tab == PanelTab::Notes
+            && !self.mode_grid_open
+    }
+
     pub fn effective_reduced_motion(&self) -> bool {
         self.config.reduced_motion || self.system_reduced_motion
     }
@@ -976,6 +1018,17 @@ pub enum AppEvent {
     StopwatchToggle,
     StopwatchReset,
     TimeSelectStopwatch(bool),
+    // Quick Tasks / Mini Checklist
+    TaskAdd(String),
+    TaskToggle(u64),
+    TaskDelete(u64),
+    TaskClearCompleted,
+    TaskDraftChar(char),
+    TaskDraftBackspace,
+    TaskDraftSubmit,
+    TaskDraftSet(String),
+    TaskInputFocus(bool),
+    TaskScrollDelta(i32),
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1024,6 +1077,10 @@ pub struct AppEffects {
     pub remote_session_id: String,
     /// Set once when the countdown timer transitions to finished.
     pub timer_finished: bool,
+    /// Set when persisted task list items changed.
+    pub tasks_dirty: bool,
+    /// Set when the current surface content requires a repaint.
+    pub needs_redraw: bool,
 }
 
 /// Device is retained only as a legacy serialized order entry.

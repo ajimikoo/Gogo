@@ -34,6 +34,8 @@ pub fn snapshot_with_target(
                 kind: mode as i32,
                 name: if mode == PanelMode::Focus {
                     "Pomodoro"
+                } else if mode == PanelMode::Today {
+                    strings.tasks_title
                 } else {
                     strings.mode_names[m_idx]
                 }
@@ -63,7 +65,11 @@ pub fn snapshot_with_target(
         multi_session: s.has_multi_sessions(),
         mode_grid_open: s.mode_grid_open,
         pages_visible: s.pages_until.is_some_and(|end| now < end),
-        active_mode_name: strings.mode_names[mode_idx].into(),
+        active_mode_name: if s.active_mode == PanelMode::Today {
+            strings.tasks_title.into()
+        } else {
+            strings.mode_names[mode_idx].into()
+        },
         skin: if s.high_contrast {
             SurfaceSkin::AppleOled
         } else {
@@ -90,6 +96,14 @@ pub fn snapshot_with_target(
         },
         shape: c.shape as i32,
         active_tab: s.active_tab as i32,
+        tasks: s.tasks.clone(),
+        notes: s.notes_visible().then(|| crate::ui::view_model::NotesView {
+            state: s.notes.clone(),
+            rects: target.notes,
+            body: target_body,
+            now_ms: now,
+            keyboard_focus: HitZone::Outside,
+        }),
         canvas_w: target.surface_dip.width,
         canvas_h: target.surface_dip.height,
         body_x: body.x,

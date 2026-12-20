@@ -64,7 +64,7 @@ impl<const N: usize> WidgetRegistry<N> {
     }
 }
 
-pub const PRODUCTION_WIDGETS: WidgetRegistry<2> = WidgetRegistry::new([
+pub const PRODUCTION_WIDGETS: WidgetRegistry<4> = WidgetRegistry::new([
     WidgetDescriptor::new(
         "music",
         PanelMode::Music,
@@ -81,6 +81,8 @@ pub const PRODUCTION_WIDGETS: WidgetRegistry<2> = WidgetRegistry::new([
         true,
         true,
     ),
+    WidgetDescriptor::new("tasks", PanelMode::Today, "Tasks", &[], true, true),
+    WidgetDescriptor::new("notes", PanelMode::Notes, "Notes", &[], false, true),
 ]);
 pub const DEVICE_SOURCE: WidgetDescriptor = WidgetDescriptor::new(
     "device",
@@ -91,9 +93,11 @@ pub const DEVICE_SOURCE: WidgetDescriptor = WidgetDescriptor::new(
     false,
 );
 #[cfg(test)]
-const TEST_WIDGETS: WidgetRegistry<4> = WidgetRegistry::new([
+const TEST_WIDGETS: WidgetRegistry<6> = WidgetRegistry::new([
     PRODUCTION_WIDGETS.entries[0],
     PRODUCTION_WIDGETS.entries[1],
+    PRODUCTION_WIDGETS.entries[2],
+    PRODUCTION_WIDGETS.entries[3],
     DEVICE_SOURCE,
     WidgetDescriptor::new("test.dummy", PanelMode::Weather, "Dummy", &[], true, true),
 ]);
@@ -104,7 +108,7 @@ mod tests {
 
     #[test]
     fn test_only_widget_registers_without_changing_production_widgets() {
-        assert_eq!(PRODUCTION_WIDGETS.entries().len(), 2);
+        assert_eq!(PRODUCTION_WIDGETS.entries().len(), 4);
         assert!(!PRODUCTION_WIDGETS.contains_mode(PanelMode::Weather));
         assert!(TEST_WIDGETS.contains_mode(PanelMode::Weather));
         assert_eq!(
@@ -116,7 +120,7 @@ mod tests {
         );
         assert_eq!(
             PRODUCTION_WIDGETS.modes().collect::<Vec<_>>(),
-            [PanelMode::Music, PanelMode::Focus]
+            crate::core::model::DEFAULT_PICKER_ORDER
         );
     }
 }

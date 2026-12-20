@@ -11,6 +11,7 @@ GogoIsland is a **single-implementation Rust Native Windows desktop application*
 - **Graphics**: Direct3D 11 + Direct2D + DirectWrite (`windows-rs`)
 - **Settings UI**: Pure Win32 dark-mode native dialog (`src/ui/settings_window.rs`)
 - **Visual Identity**: **Laguna** — Apple macOS / iOS inspired Dynamic Island
+- **UI/UX reference**: Always start with Apple's Human Interface Guidelines and native Apple controls when designing or revising UI. Use macOS for desktop controls and interactions, and iOS for Dynamic Island layouts and motion. Adapt spacing, typography, feedback, and accessibility to native Windows input and display scaling.
 
 ### Prohibited Dependencies & Patterns
 Do **not** introduce:

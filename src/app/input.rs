@@ -4,6 +4,9 @@ use HitZone::*;
 
 impl App {
     fn activate(&mut self, z: HitZone) {
+        if self.activate_notes(z) {
+            return;
+        }
         let Some(event) = zone_activation_event(z, self.sm.state()) else {
             return;
         };
@@ -125,7 +128,7 @@ impl App {
         }
         let s = self.sm.state();
         let clickable = self.motion.controls_clickable(&g, t, s.panel_open);
-        let zone = hit_test_local_dip_with(
+        let mut zone = hit_test_local_dip_with(
             &g,
             local_x,
             local_y,
@@ -138,6 +141,15 @@ impl App {
             s.grid_modes.len() as i32,
             s.media.is_some(),
         );
+        let prev_zone = s.hovered_zone;
+        if let ClipboardDelete(i) = zone {
+            if (id == WM_LBUTTONDOWN
+                && !matches!(prev_zone, ClipboardRow(j) | ClipboardDelete(j) if j == i))
+                || (id == WM_LBUTTONUP && self.pressed == ClipboardRow(i))
+            {
+                zone = ClipboardRow(i);
+            }
+        }
         let click_compact_target = s.config.open_mode == IslandOpenMode::Click
             && !s.panel_open
             && inside
@@ -146,8 +158,12 @@ impl App {
                 s.visual_state,
                 VisualState::Idle | VisualState::CompactMusic | VisualState::SmartPeek
             );
-        self.hand = zone.is_control() || click_compact_target;
-        let hovered_changed = id == WM_MOUSEMOVE && zone != s.hovered_zone;
+        let task_interactive = matches!(
+            zone,
+            TaskSubmit | TaskClearDone | TaskRow(_) | HitZone::TaskDelete(_) | TaskInput
+        );
+        self.hand = zone.is_control() || task_interactive || click_compact_target;
+        let hovered_changed = id == WM_MOUSEMOVE && zone != prev_zone;
         if hovered_changed {
             self.dispatch(PointerZoneChanged(zone));
         }
@@ -156,24 +172,51 @@ impl App {
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open => return,
             WM_MOUSEWHEEL => {
                 let delta = (w.0 >> 16) as i16 as i32;
-                if zone == DeviceBrightness {
-                    self.dispatch(DeviceAction(crate::core::model::DeviceAction::Brightness(
-                        (s.device.brightness_pct + 2 * delta.signum()).clamp(0, 100),
-                    )));
-                } else if matches!(zone, DeviceMute | DeviceVolumeBar | MusicVolumeTrack) {
-                    self.dispatch(DeviceVolumeDelta(
-                        2 * delta.signum() * (delta.abs() / 120).max(1),
-                    ));
-                } else if !matches!(zone, Outside | SeekBar)
-                    && delta.abs() >= 12
-                    && t - self.last_wheel >= 240
+                if self.note_wheel(zone, delta, &g) {
+                    return;
+                }
+                let s = self.sm.state();
+                if s.visual_state == VisualState::Expanded
+                    && !s.mode_grid_open
+                    && s.active_tab == PanelTab::Tasks
+                    && s.tasks.total_count() > crate::core::tasks::VISIBLE_TASK_ROWS
+                    && matches!(zone, TaskRow(_) | HitZone::TaskDelete(_))
                 {
-                    self.last_wheel = t;
-                    self.dispatch(if s.mode_grid_open {
-                        GridNavigate(-delta.signum())
-                    } else {
-                        CycleModeStep(-delta.signum())
-                    });
+                    if delta != 0 {
+                        if (delta > 0 && self.task_wheel_accum < 0)
+                            || (delta < 0 && self.task_wheel_accum > 0)
+                        {
+                            self.task_wheel_accum = 0;
+                        }
+                        self.task_wheel_accum += delta;
+                        while self.task_wheel_accum.abs() >= 120 {
+                            let step = if self.task_wheel_accum > 0 { -1 } else { 1 };
+                            let sign = self.task_wheel_accum.signum();
+                            self.task_wheel_accum -= 120 * sign;
+                            self.dispatch(AppEvent::TaskScrollDelta(step));
+                        }
+                    }
+                } else {
+                    self.task_wheel_accum = 0;
+                    if zone == DeviceBrightness {
+                        self.dispatch(DeviceAction(crate::core::model::DeviceAction::Brightness(
+                            (s.device.brightness_pct + 2 * delta.signum()).clamp(0, 100),
+                        )));
+                    } else if matches!(zone, DeviceMute | DeviceVolumeBar | MusicVolumeTrack) {
+                        self.dispatch(DeviceVolumeDelta(
+                            2 * delta.signum() * (delta.abs() / 120).max(1),
+                        ));
+                    } else if !matches!(zone, Outside | SeekBar)
+                        && delta.abs() >= 12
+                        && t - self.last_wheel >= 240
+                    {
+                        self.last_wheel = t;
+                        self.dispatch(if s.mode_grid_open {
+                            GridNavigate(-delta.signum())
+                        } else {
+                            CycleModeStep(-delta.signum())
+                        });
+                    }
                 }
                 return;
             }
@@ -193,37 +236,77 @@ impl App {
                 }
                 return;
             }
-            WM_LBUTTONDOWN if zone.is_control() => {
-                if zone.is_grid_cell_zone() {
-                    let from = zone.grid_cell_index() as usize;
-                    self.picker_drag = Some(PickerDrag {
-                        from,
-                        to: from,
-                        start: t,
-                        last: t,
-                        x: local_x,
-                        y: local_y,
-                        tilt: 0.,
-                        dragging: false,
-                    });
+            WM_LBUTTONDOWN => {
+                if zone == NoteEditor {
+                    self.focus = Outside;
+                    let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    self.note_click(&g, local_x, local_y, extend);
+                    if self.sm.state().notes.editing {
+                        self.pressed = NoteEditor;
+                        unsafe {
+                            SetCapture(self.hwnd);
+                        }
+                    }
+                    return;
                 }
-                self.pressed = zone;
-                self.compact_press = false;
-                self.focus = Outside;
-                unsafe {
-                    SetCapture(self.hwnd);
+                if self.sm.state().notes.editing && zone != NoteTopAction {
+                    self.stop_note_editor();
+                    self.redraw_notes();
+                }
+                let was_task_focused = self.sm.state().tasks.input_focused;
+                if zone == TaskInput {
+                    self.dispatch(AppEvent::TaskInputFocus(true));
+                    unsafe {
+                        let _ = SetForegroundWindow(self.hwnd);
+                        let _ = SetFocus(Some(self.hwnd));
+                    }
+                } else if was_task_focused && zone != TaskSubmit {
+                    self.pending_high_surrogate = None;
+                    self.dispatch(AppEvent::TaskInputFocus(false));
+                }
+                let effective_zone = match zone {
+                    HitZone::TaskDelete(i) if !matches!(prev_zone, TaskRow(j) | HitZone::TaskDelete(j) if j == i) =>
+                    {
+                        self.blind_task_tap = true;
+                        TaskRow(i)
+                    }
+                    other => {
+                        self.blind_task_tap = false;
+                        other
+                    }
+                };
+                if effective_zone.is_control() {
+                    if effective_zone.is_grid_cell_zone() {
+                        let from = effective_zone.grid_cell_index() as usize;
+                        self.picker_drag = Some(PickerDrag {
+                            from,
+                            to: from,
+                            start: t,
+                            last: t,
+                            x: local_x,
+                            y: local_y,
+                            tilt: 0.,
+                            dragging: false,
+                        });
+                    }
+                    self.pressed = effective_zone;
+                    self.compact_press = false;
+                    self.focus = Outside;
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                } else if click_compact_target {
+                    self.compact_press = true;
+                    self.pressed = Outside;
+                    self.focus = Outside;
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                    return;
+                } else {
+                    return;
                 }
             }
-            WM_LBUTTONDOWN if click_compact_target => {
-                self.compact_press = true;
-                self.pressed = Outside;
-                self.focus = Outside;
-                unsafe {
-                    SetCapture(self.hwnd);
-                }
-                return;
-            }
-            WM_LBUTTONDOWN => return,
             WM_LBUTTONUP if self.compact_press => {
                 self.compact_press = false;
                 unsafe {
@@ -243,12 +326,14 @@ impl App {
             }
             _ => {}
         }
-        if let Some(mut drag) = self.picker_drag.take().filter(|_| s.mode_grid_open) {
+        let mode_grid_open = self.sm.state().mode_grid_open;
+        if let Some(mut drag) = self.picker_drag.take().filter(|_| mode_grid_open) {
             if id == WM_MOUSEMOVE {
                 let dx = local_x - drag.x;
                 drag.dragging |= t - drag.start >= 135 || dx.hypot(local_y - drag.y) > 6.;
                 if drag.dragging {
-                    drag.to = (0..2)
+                    let count = (g.visible_grid_count.max(0) as usize).min(g.grid_cells.len());
+                    drag.to = (0..count)
                         .min_by(|&a, &b| {
                             (local_x - g.grid_cells[a].center_x())
                                 .abs()
@@ -282,6 +367,11 @@ impl App {
             }
         }
         let pressed = self.pressed;
+        let blind_task_tap = if id == WM_LBUTTONUP {
+            std::mem::take(&mut self.blind_task_tap)
+        } else {
+            self.blind_task_tap
+        };
         if id == WM_LBUTTONUP {
             self.pressed = Outside;
             unsafe {
@@ -291,6 +381,9 @@ impl App {
             }
         }
         match pressed {
+            NoteEditor if id == WM_MOUSEMOVE && self.sm.state().notes.editing => {
+                self.note_click(&g, local_x, local_y, true);
+            }
             SeekBar | DeviceBrightness | DeviceVolumeBar | MusicVolumeTrack => {
                 if let Some(ev) = slider_event(&g, pressed, local_x) {
                     if id == WM_LBUTTONUP || pressed != SeekBar {
@@ -301,6 +394,13 @@ impl App {
                         self.draw();
                     }
                 }
+            }
+            TaskRow(i)
+                if id == WM_LBUTTONUP
+                    && blind_task_tap
+                    && matches!(zone, HitZone::TaskDelete(j) if j == i) =>
+            {
+                self.activate(TaskRow(i))
             }
             z if id == WM_LBUTTONUP && z == zone => self.activate(z),
             _ => {}
@@ -315,7 +415,32 @@ impl App {
 
     fn key(&mut self, key: VIRTUAL_KEY) {
         let g = self.geometry();
+        if self.note_key(key, &g) {
+            return;
+        }
         let s = self.sm.state();
+        if s.tasks.input_focused && s.active_tab == PanelTab::Tasks {
+            match key {
+                VK_ESCAPE => {
+                    self.pending_high_surrogate = None;
+                    self.dispatch(EscapePressed);
+                }
+                VK_V if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => {
+                    if let Some(text) = read_clipboard_unicode_text(self.hwnd) {
+                        let existing_empty_or_space =
+                            s.tasks.draft.is_empty() || s.tasks.draft.ends_with(' ');
+                        let cleaned = normalize_pasted_task_text(&text, existing_empty_or_space);
+                        if !cleaned.is_empty() {
+                            let mut next = self.sm.state().tasks.draft.clone();
+                            next.push_str(&cleaned);
+                            self.dispatch(AppEvent::TaskDraftSet(next));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         match key {
             VK_ESCAPE => self.dispatch(EscapePressed),
             VK_HOME | VK_END if self.focus == SeekBar => {
@@ -324,12 +449,14 @@ impl App {
             VK_TAB => {
                 let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 self.focus = step_focus(&g, s, self.focus, reverse);
+                self.sm.state_mut().grid_keyboard_focus = false;
                 self.ui_content_dirty = true;
                 self.draw();
             }
             VK_SPACE | VK_RETURN if self.focus.is_control() => self.activate(self.focus),
             VK_SPACE | VK_RETURN if s.mode_grid_open => self.dispatch(GridConfirmFocused),
             VK_LEFT | VK_RIGHT if s.mode_grid_open => {
+                self.focus = Outside;
                 self.dispatch(GridNavigate(if key == VK_LEFT { -1 } else { 1 }))
             }
             VK_SPACE | VK_RETURN if s.timer.finished => self.dispatch(AppEvent::PomodoroContinue),
@@ -356,6 +483,8 @@ impl App {
             }
             VK_1 => self.dispatch(SelectTab(PanelTab::Music)),
             VK_2 => self.dispatch(SelectTab(PanelTab::Time)),
+            VK_3 => self.dispatch(SelectTab(PanelTab::Tasks)),
+            VK_4 => self.dispatch(SelectTab(PanelTab::Notes)),
             VK_M => self.dispatch(CycleModeStep(1)),
             _ => {}
         }
@@ -418,6 +547,10 @@ impl App {
                 }
                 TaskKey::Shell(ShellTaskId::CompositorSettle) => {
                     self.overlay.compositor_settle_region();
+                }
+                TaskKey::Shell(ShellTaskId::SaveNote) => {
+                    self.flush_note();
+                    self.redraw_notes();
                 }
                 TaskKey::Shell(ShellTaskId::PomodoroChime) => {
                     let s = self.sm.state();
@@ -483,18 +616,85 @@ impl App {
                 let active = self.pressed.is_control();
                 self.pressed = Outside;
                 self.compact_press = false;
+                self.blind_task_tap = false;
                 if self.picker_drag.take().is_some() || active {
                     self.draw();
                 }
             }
             WM_SETCURSOR => unsafe {
-                SetCursor(LoadCursorW(None, if self.hand { IDC_HAND } else { IDC_ARROW }).ok());
+                let cursor = if GetCapture() == self.hwnd && self.pressed == NoteEditor
+                    || self.sm.state().notes_visible() && self.sm.state().hovered_zone == NoteEditor
+                {
+                    IDC_IBEAM
+                } else if self.hand {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                };
+                SetCursor(LoadCursorW(None, cursor).ok());
                 return Some(1);
             },
             WM_TIMER => self.timer(w.0),
             WM_KEYDOWN => self.key(VIRTUAL_KEY(w.0 as u16)),
-            WM_ACTIVATE if w.0 as u16 == 0 && self.sm.state().panel_pinned => {
-                self.dispatch(ClickedOutside)
+            WM_CLIPBOARDUPDATE => self.clipboard_updated(),
+            WM_UNICHAR if w.0 == 0xffff && self.sm.state().notes.editing => return Some(1),
+            WM_UNICHAR => {
+                if !self.note_char(id, w.0) {
+                    return None;
+                }
+            }
+            WM_CHAR => {
+                if self.note_char(id, w.0) {
+                    return Some(0);
+                }
+                let s = self.sm.state();
+                if s.tasks.input_focused && s.active_tab == PanelTab::Tasks {
+                    if let Ok(code_u16) = u16::try_from(w.0) {
+                        if (0xD800..=0xDBFF).contains(&code_u16) {
+                            self.pending_high_surrogate = Some(code_u16);
+                            return Some(0);
+                        }
+                        if (0xDC00..=0xDFFF).contains(&code_u16) {
+                            if let Some(hi) = self.pending_high_surrogate.take() {
+                                if let Some(Ok(ch)) = char::decode_utf16([hi, code_u16]).next() {
+                                    self.dispatch(AppEvent::TaskDraftChar(ch));
+                                }
+                            }
+                            return Some(0);
+                        }
+                    }
+                    self.pending_high_surrogate = None;
+                    match w.0 {
+                        0x08 => self.dispatch(AppEvent::TaskDraftBackspace),
+                        0x0D => self.dispatch(AppEvent::TaskDraftSubmit),
+                        0x1B => {}
+                        code => {
+                            if let Ok(code_u32) = u32::try_from(code) {
+                                if let Some(ch) = char::from_u32(code_u32) {
+                                    if !ch.is_control() {
+                                        self.dispatch(AppEvent::TaskDraftChar(ch));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return Some(0);
+                }
+                self.pending_high_surrogate = None;
+                return None;
+            }
+            WM_KILLFOCUS if self.sm.state().notes.editing => self.note_focus_lost(),
+            WM_ACTIVATE if w.0 as u16 == 0 => {
+                if self.sm.state().notes.editing {
+                    self.note_focus_lost();
+                }
+                self.pending_high_surrogate = None;
+                if self.sm.state().tasks.input_focused {
+                    self.dispatch(AppEvent::TaskInputFocus(false));
+                }
+                if self.sm.state().panel_pinned {
+                    self.dispatch(ClickedOutside);
+                }
             }
             WM_HOTKEY if w.0 == 1 => self.dispatch(SummonFromKeyboard),
             WM_HOTKEY if w.0 == 2 => self.dispatch(ToggleFullscreenPeek),
@@ -797,6 +997,80 @@ fn clock() -> AppEvent {
     ClockUpdated { hour, minute, text }
 }
 
+fn normalize_pasted_task_text(text: &str, existing_empty_or_space: bool) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut pending_nl_space = false;
+    let mut can_emit_space = !existing_empty_or_space;
+    for ch in text.chars() {
+        if matches!(ch, '\r' | '\n') {
+            if can_emit_space {
+                pending_nl_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        if pending_nl_space {
+            if ch == ' ' {
+                continue;
+            }
+            if can_emit_space && !cleaned.ends_with(' ') {
+                cleaned.push(' ');
+            }
+            pending_nl_space = false;
+        }
+        if ch == ' ' && !can_emit_space {
+            continue;
+        }
+        cleaned.push(ch);
+        can_emit_space = ch != ' ';
+    }
+    cleaned
+}
+
+fn read_clipboard_unicode_text(hwnd: HWND) -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd_new_owner: *mut core::ffi::c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(u_format: u32) -> *mut core::ffi::c_void;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalLock(h_mem: *mut core::ffi::c_void) -> *const u16;
+        fn GlobalUnlock(h_mem: *mut core::ffi::c_void) -> i32;
+        fn GlobalSize(h_mem: *mut core::ffi::c_void) -> usize;
+    }
+    unsafe {
+        if OpenClipboard(hwnd.0) == 0 {
+            return None;
+        }
+        let result = (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                return None;
+            }
+            let max_u16 = GlobalSize(handle) / core::mem::size_of::<u16>();
+            if max_u16 == 0 {
+                return None;
+            }
+            let ptr = GlobalLock(handle);
+            if ptr.is_null() {
+                return None;
+            }
+            let slice = std::slice::from_raw_parts(ptr, max_u16);
+            let len = slice.iter().position(|&c| c == 0).unwrap_or(max_u16);
+            let text = String::from_utf16_lossy(&slice[..len]);
+            let _ = GlobalUnlock(handle);
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
 pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     let send = |id, x: f32, y: f32, dpi_scale: f32| {
         let px = (x * dpi_scale).round() as isize;
@@ -1020,8 +1294,15 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     )?;
 
     check(
-        |s| s.grid_modes.len() == 2 && !s.grid_modes.contains(&PanelMode::Device),
-        "two widgets",
+        |s| {
+            s.grid_modes.len() == 4
+                && s.grid_modes.contains(&PanelMode::Music)
+                && s.grid_modes.contains(&PanelMode::Focus)
+                && s.grid_modes.contains(&PanelMode::Today)
+                && s.grid_modes.contains(&PanelMode::Notes)
+                && !s.grid_modes.contains(&PanelMode::Device)
+        },
+        "four widgets",
     )?;
     // Verify right-click directly on the island surface is ignored (no island context menu).
     let g = geom();
@@ -1062,6 +1343,39 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
             )?;
         }
     }
+    let g = geom();
+    click_rect(g.header_mode_hit, g.dpi_scale);
+    let g = geom();
+    click_rect(g.grid_cells[3], g.dpi_scale);
+    check(
+        |s| s.notes_visible() && !s.notes.editing && !s.notes.history.enabled,
+        "notes picker click leaves editor and history inactive",
+    )?;
+    // This headless probe exercises the native message and paint path without
+    // taking desktop focus or modifying the system clipboard.
+    APP.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .sm
+            .state_mut()
+            .notes
+            .editing = true;
+    });
+    for unit in "First\r??".encode_utf16() {
+        unsafe { SendMessageW(hwnd, WM_CHAR, Some(WPARAM(unit as usize)), None) };
+    }
+    check(|s| &*s.notes.text == "First\n??", "notes Unicode and Enter")?;
+    let g = geom();
+    click_rect(g.notes.action, g.dpi_scale);
+    check(
+        |s| !s.notes.editing && &*s.notes.text == "First\n??",
+        "notes Done retains draft",
+    )?;
+    let g = geom();
+    click_rect(g.notes.footer, g.dpi_scale);
+    check(|s| s.notes.text.is_empty(), "notes Clear")?;
+
     println!("overlay clicks passed");
     Ok(())
 }

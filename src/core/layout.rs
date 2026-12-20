@@ -34,6 +34,14 @@ pub const EXPANDED_RADIUS_DIP: f32 = 28.0;
 pub const PAUSED_WIDTH_DIP: f32 = 174.;
 pub const TIMER_WIDTH_DIP: f32 = 434.;
 pub const TIMER_HEIGHT_DIP: f32 = 190.;
+pub const NOTES_WIDTH_DIP: f32 = 412.;
+pub const NOTES_HEIGHT_DIP: f32 = 252.;
+pub const TASKS_WIDTH_DIP: f32 = 412.0;
+pub const TASKS_EMPTY_HEIGHT_DIP: f32 = 152.0;
+pub const TASKS_ALL_DONE_HEIGHT_DIP: f32 = 104.0;
+pub const TASKS_ROW_HEIGHT_DIP: f32 = 37.0;
+pub const TASKS_ACTIVE_HEIGHT_DIP: f32 = 272.0;
+pub const TASKS_BASE_HEIGHT_DIP: f32 = 124.0;
 pub const WIDE_LYRICS_WIDTH_DIP: f32 = 624.;
 pub const IDLE_WIDTH_DIP: f32 = 116.;
 pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 190.;
@@ -190,6 +198,22 @@ pub enum HitZone {
     BreakMode,
     PomodoroDismiss,
     PomodoroContinue,
+    TaskInput,
+    TaskSubmit,
+    TaskClearDone,
+    TaskRow(u8),
+    TaskDelete(u8),
+    NotesTab,
+    ClipboardTab,
+    NoteEditor,
+    NoteTopAction,
+    NoteClear,
+    ClipboardEnable,
+    ClipboardList,
+    ClipboardClear,
+    ClipboardDisable,
+    ClipboardRow(u8),
+    ClipboardDelete(u8),
     GridCell0,
     GridCell1,
     GridCell2,
@@ -202,7 +226,10 @@ pub enum HitZone {
 
 impl HitZone {
     pub fn is_control(self) -> bool {
-        !matches!(self, HitZone::Outside | HitZone::Body)
+        !matches!(
+            self,
+            HitZone::Outside | HitZone::Body | HitZone::ClipboardList
+        )
     }
 
     pub fn is_grid_cell_zone(self) -> bool {
@@ -245,6 +272,85 @@ pub fn grid_zone_for_index(idx: i32) -> HitZone {
         6 => HitZone::GridCell6,
         7 => HitZone::GridCell7,
         _ => HitZone::Outside,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NotesRects {
+    pub tabs: [RectDip; 2],
+    pub action: RectDip,
+    pub card: RectDip,
+    pub text: RectDip,
+    pub status: RectDip,
+    pub footer: RectDip,
+    pub enable: RectDip,
+    pub rows: [RectDip; super::notes::VISIBLE_CLIPBOARD_ROWS],
+    pub deletes: [RectDip; super::notes::VISIBLE_CLIPBOARD_ROWS],
+    pub clipboard: bool,
+    pub history_enabled: bool,
+    pub has_action: bool,
+    pub has_note_text: bool,
+}
+
+impl NotesRects {
+    fn controls(self) -> impl Iterator<Item = (HitZone, RectDip)> {
+        use HitZone::*;
+
+        let tabs = [(NotesTab, self.tabs[0]), (ClipboardTab, self.tabs[1])];
+        let actions = if !self.clipboard {
+            [
+                (NoteTopAction, self.action),
+                (NoteEditor, self.card),
+                (NoteClear, self.footer),
+            ]
+        } else if self.history_enabled {
+            [
+                (ClipboardClear, self.action),
+                (Outside, self.card),
+                (ClipboardDisable, self.footer),
+            ]
+        } else {
+            [
+                (Outside, self.action),
+                (ClipboardEnable, self.enable),
+                (Outside, self.footer),
+            ]
+        };
+        let rows = self
+            .rows
+            .into_iter()
+            .zip(self.deletes)
+            .enumerate()
+            .flat_map(|(i, (row, delete))| {
+                [
+                    (ClipboardRow(i as u8), row),
+                    (ClipboardDelete(i as u8), delete),
+                ]
+            });
+        tabs.into_iter()
+            .chain(actions.into_iter().filter(move |(z, _)| {
+                !matches!(z, Outside)
+                    && (self.has_action || !matches!(z, NoteTopAction | ClipboardClear))
+                    && (self.has_note_text || *z != NoteClear)
+            }))
+            .chain(rows)
+            .filter(|(_, r)| r.width > 0.)
+    }
+
+    fn hit_test(self, x: f32, y: f32) -> HitZone {
+        use HitZone::*;
+        let zone = self
+            .controls()
+            .filter(|(_, r)| r.contains(x, y))
+            .last()
+            .map(|(z, _)| z);
+        zone.unwrap_or_else(|| {
+            if self.clipboard && self.history_enabled && self.card.contains(x, y) {
+                ClipboardList
+            } else {
+                Body
+            }
+        })
     }
 }
 
@@ -326,7 +432,24 @@ pub struct OverlayGeometry {
     pub time_y: f32,
     pub wide_music_left_col: RectDip,
     pub wide_music_right_col: RectDip,
+    pub task_input: RectDip,
+    pub task_submit: RectDip,
+    pub task_clear_done: RectDip,
+    pub task_rows: [RectDip; 4],
+    pub task_deletes: [RectDip; 4],
     pub grid_cells: [RectDip; 8],
+    pub notes: NotesRects,
+}
+
+pub fn tasks_panel_height_dip(total_count: usize, all_done: bool) -> f32 {
+    if total_count == 0 {
+        TASKS_EMPTY_HEIGHT_DIP
+    } else if all_done {
+        TASKS_ALL_DONE_HEIGHT_DIP
+    } else {
+        let rows = total_count.min(super::tasks::VISIBLE_TASK_ROWS) as f32;
+        (TASKS_BASE_HEIGHT_DIP + rows * TASKS_ROW_HEIGHT_DIP).min(TASKS_ACTIVE_HEIGHT_DIP)
+    }
 }
 
 pub fn expanded_metrics_dip(
@@ -395,6 +518,9 @@ pub fn base_metrics_dip(
         if mode_grid_open && visible_grid_count <= 4 {
             metrics.height = GRID_SHORT_HEIGHT_DIP * f;
         }
+        if mode_grid_open && visible_grid_count == 3 {
+            metrics.width = EXPANDED_WIDTH_DIP * f;
+        }
         if !mode_grid_open {
             match active_tab {
                 PanelTab::Music => {}
@@ -406,6 +532,15 @@ pub fn base_metrics_dip(
                 PanelTab::Device => {
                     metrics.width = 456. * f;
                     metrics.height = 198. * f
+                }
+                PanelTab::Notes => {
+                    metrics.width = NOTES_WIDTH_DIP * f;
+                    metrics.height = NOTES_HEIGHT_DIP * f;
+                    metrics.corner_radius = 28. * f;
+                }
+                PanelTab::Tasks => {
+                    metrics.width = TASKS_WIDTH_DIP * f;
+                    metrics.height = TASKS_EMPTY_HEIGHT_DIP * f;
                 }
             }
         }
@@ -581,6 +716,9 @@ pub fn compute_geometry_ext(
         false,
         None,
         true,
+        0,
+        0,
+        false,
     )
 }
 #[allow(clippy::too_many_arguments)]
@@ -602,6 +740,9 @@ fn geometry_with_status(
     missing_lyrics: bool,
     hud: Option<super::model::HudKind>,
     bt_empty: bool,
+    tasks_total: usize,
+    tasks_completed: usize,
+    tasks_all_done: bool,
 ) -> OverlayGeometry {
     let mut g = OverlayGeometry {
         shape,
@@ -637,6 +778,10 @@ fn geometry_with_status(
         compact_width_override_dip,
     );
     let f = scale.factor();
+    if state == VisualState::Expanded && !mode_grid_open && active_tab == PanelTab::Tasks {
+        m.width = TASKS_WIDTH_DIP * f;
+        m.height = tasks_panel_height_dip(tasks_total, tasks_all_done) * f;
+    }
     let lyrics_open = lyrics_open
         && active_tab == PanelTab::Music
         && has_media
@@ -812,14 +957,14 @@ fn geometry_with_status(
         g.tab_time = g.header_pin_hit;
         g.tab_device = g.header_settings_hit;
 
-        // Activity Picker cards: 2 large rounded tiles (118x93, gap 10, top 42)
+        // Activity picker cards share the same hit and display geometry.
         let count = visible_grid_count.clamp(0, 8);
         let rows = if count > 4 { 2 } else { 1 };
-        let gap = if count == 2 { 10. } else { 8. } * f;
+        let gap = if count <= 3 { 10. } else { 8. } * f;
         let cols_first = count.clamp(1, 4);
-        let cell_w = (if count == 2 { 118. } else { 88. } * f)
+        let cell_w = (if count <= 3 { 118. } else { 88. } * f)
             .min((body_w - head_pad * 2.0 + gap) / cols_first as f32 - gap);
-        let cell_h = (if count == 2 { 93. } else { 72. } * f)
+        let cell_h = (if count <= 3 { 93. } else { 86. } * f)
             .min((body_h - 48.0 * f - gap * (rows - 1) as f32) / rows as f32);
         let grid_y0 = ly + 42. * f;
         for i in 0..count {
@@ -1005,6 +1150,27 @@ fn geometry_with_status(
             control(mid + 19.5 + 5., 136.5, 76., 32.),
         ];
         g.timer_reset = control(mid + 19.5 + 5., 136.5, 36., 32.);
+
+        // Quick Tasks / Mini Checklist layout (Rev 2: pad_x = 20, header y=10..32)
+        let content_w = (width - 40.).max(80.);
+        if tasks_total == 0 {
+            g.task_input = control(20., 44., content_w, 34.);
+            g.task_submit = control(20. + content_w - 31., 47., 28., 28.);
+        } else if tasks_all_done {
+            g.task_clear_done = control(width - 20. - 78., 46., 78., 30.);
+        } else {
+            if tasks_completed > 0 {
+                g.task_clear_done = control(width - 20. - 104., 42., 104., 22.);
+            }
+            g.task_input = control(20., 70., content_w, 34.);
+            g.task_submit = control(20. + content_w - 31., 73., 28., 28.);
+            let visible_rows = tasks_total.min(super::tasks::VISIBLE_TASK_ROWS);
+            for i in 0..visible_rows {
+                let row_y = 110. + i as f32 * TASKS_ROW_HEIGHT_DIP;
+                g.task_rows[i] = control(20., row_y, content_w, TASKS_ROW_HEIGHT_DIP);
+                g.task_deletes[i] = control(20. + content_w - 28., row_y + 4.5, 28., 28.);
+            }
+        }
     }
     g
 }
@@ -1057,6 +1223,9 @@ pub fn compute_geometry_for_state_with_width(
         !state.has_synced_lyrics(),
         state.hud.as_ref().map(|h| h.kind),
         state.device.peripherals.is_empty(),
+        state.tasks.total_count(),
+        state.tasks.completed_count(),
+        state.tasks.all_done(),
     );
     let timer_running = state.timer.running;
     let timer_elapsed = state.timer.remaining_ms < state.timer.configured_sec as u64 * 1000;
@@ -1068,6 +1237,55 @@ pub fn compute_geometry_for_state_with_width(
         g.pomodoro_modes[1] = RectDip::default();
     } else {
         g.timer_reset = RectDip::default();
+    }
+    if state.notes_visible() {
+        use super::notes::NotesTab;
+
+        let f = g.ui_scale;
+        let body = g.local_body;
+        let width = body.width / f;
+        let rect = |x, y, w, h| RectDip {
+            x: body.x + x * f,
+            y: body.y + y * f,
+            width: w * f,
+            height: h * f,
+        };
+        let content = (width - 40.).max(1.);
+        let tab = (content * 0.55).min(204.) / 2.;
+        let action_w = (content * 0.42).min(104.);
+        let enable_w = content.min(130.);
+        let clipboard = state.notes.tab == NotesTab::Clipboard;
+        let history_enabled = state.notes.history.enabled;
+        let visible_rows = state.notes.history.visible().count();
+        let mut notes = NotesRects {
+            tabs: [rect(20., 44., tab, 32.), rect(20. + tab, 44., tab, 32.)],
+            action: rect(width - 20. - action_w, 44., action_w, 32.),
+            card: rect(20., 88., content, if clipboard { 128. } else { 116. }),
+            text: rect(35., 100., (content - 33.).max(1.), 92.),
+            status: rect(24., 212., (content - action_w - 8.).max(1.), 28.),
+            footer: rect(width - 20. - action_w, 212., action_w, 28.),
+            enable: rect((width - enable_w) * 0.5, 187., enable_w, 34.),
+            clipboard,
+            history_enabled,
+            has_action: if clipboard {
+                visible_rows > 0
+            } else {
+                state.notes.editing || !state.notes.text.is_empty()
+            },
+            has_note_text: !state.notes.text.is_empty(),
+            ..Default::default()
+        };
+        if clipboard && history_enabled {
+            for i in 0..visible_rows {
+                let y = 88. + i as f32 * 42.;
+                notes.rows[i] = rect(20., y, content, 40.);
+                notes.deletes[i] = rect(width - 79., y + 4., 28., 32.);
+            }
+        }
+        g.notes = notes;
+    }
+    if state.tasks.draft.is_empty() {
+        g.task_submit = RectDip::default();
     }
     g
 }
@@ -1133,7 +1351,16 @@ pub fn point_in_surface_contour(g: &OverlayGeometry, px: f32, py: f32) -> bool {
     let r = (g.metrics.corner_radius * 1.35)
         .min(b.width / 2.)
         .min(b.height - e);
-    r <= 0. || x <= -r || y <= b.height - r * (1. - corner_y(-x / r))
+    if r <= 0. {
+        return true;
+    }
+    let y_from_bottom = b.height - y;
+    let inset = if y_from_bottom < r {
+        r * corner_y(1. - y_from_bottom / r)
+    } else {
+        0.
+    };
+    -x >= inset
 }
 
 pub const CORNER: [[(f32, f32); 3]; 2] = [
@@ -1263,11 +1490,6 @@ pub fn hit_test_local_dip_with(
             return HitZone::Body;
         }
 
-        if (py - g.local_body.bottom() + 12. * g.ui_scale).abs() <= 10. * g.ui_scale
-            && (px - g.local_body.center_x()).abs() <= 28. * g.ui_scale
-        {
-            return HitZone::Footer(usize::from(px >= g.local_body.center_x()));
-        }
         match active_tab {
             PanelTab::Music if has_media => {
                 if g.lyric_rect.height > 0. && g.lyric_rect.contains(px, py) {
@@ -1324,7 +1546,32 @@ pub fn hit_test_local_dip_with(
                     }
                 }
             }
+            PanelTab::Notes => return g.notes.hit_test(px, py),
+            PanelTab::Tasks => {
+                if g.task_submit.contains(px, py) {
+                    return HitZone::TaskSubmit;
+                }
+                if g.task_input.contains(px, py) {
+                    return HitZone::TaskInput;
+                }
+                if g.task_clear_done.contains(px, py) {
+                    return HitZone::TaskClearDone;
+                }
+                for i in 0..super::tasks::VISIBLE_TASK_ROWS {
+                    if g.task_deletes[i].contains(px, py) {
+                        return HitZone::TaskDelete(i as u8);
+                    }
+                    if g.task_rows[i].contains(px, py) {
+                        return HitZone::TaskRow(i as u8);
+                    }
+                }
+            }
             _ => {}
+        }
+        if (py - g.local_body.bottom() + 12. * g.ui_scale).abs() <= 10. * g.ui_scale
+            && (px - g.local_body.center_x()).abs() <= 28. * g.ui_scale
+        {
+            return HitZone::Footer(usize::from(px >= g.local_body.center_x()));
         }
     }
     HitZone::Body
@@ -1379,6 +1626,30 @@ pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZo
                 .into_iter()
                 .filter(|(_, r)| r.width > 0.),
         ),
+        PanelTab::Notes => out.extend(
+            g.notes
+                .controls()
+                .filter(|(zone, _)| *zone != HitZone::NoteEditor),
+        ),
+        PanelTab::Tasks => {
+            if g.task_clear_done.width > 0. {
+                out.push((HitZone::TaskClearDone, g.task_clear_done));
+            }
+            if g.task_input.width > 0. {
+                out.push((HitZone::TaskInput, g.task_input));
+            }
+            if !state.tasks.draft.is_empty() && g.task_submit.width > 0. {
+                out.push((HitZone::TaskSubmit, g.task_submit));
+            }
+            for i in 0..super::tasks::VISIBLE_TASK_ROWS {
+                if g.task_rows[i].width > 0. {
+                    out.push((HitZone::TaskRow(i as u8), g.task_rows[i]));
+                }
+                if g.task_deletes[i].width > 0. {
+                    out.push((HitZone::TaskDelete(i as u8), g.task_deletes[i]));
+                }
+            }
+        }
         _ => {}
     }
 
@@ -1531,5 +1802,95 @@ mod tests {
             ),
             HitZone::Body
         );
+    }
+
+    #[test]
+    fn notch_bottom_corner_contour_includes_bottom_task_checkbox_and_excludes_outer_corner() {
+        let mut state = AppState {
+            panel_open: true,
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Tasks,
+            active_mode: super::super::model::PanelMode::Today,
+            ..Default::default()
+        };
+        state.config.shape = OverlayShape::Notch;
+        state.config.scale = PanelScale::Standard;
+        for i in 1..=4 {
+            assert!(state.tasks.add_task(&format!("Task {i}")));
+        }
+
+        let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
+        assert!((g.local_body.width - 412.0).abs() < 1e-3);
+        assert!((g.local_body.height - 272.0).abs() < 1e-3);
+
+        assert!(point_in_surface_contour(
+            &g,
+            g.local_body.x + 28.5,
+            g.local_body.bottom() - 24.5
+        ));
+        assert!(!point_in_surface_contour(
+            &g,
+            g.local_body.x + 1.0,
+            g.local_body.bottom() - 1.0
+        ));
+    }
+
+    #[test]
+    fn empty_draft_hides_task_submit_from_hit_test_and_focus_order() {
+        let mut state = AppState {
+            panel_open: true,
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Tasks,
+            active_mode: super::super::model::PanelMode::Today,
+            ..Default::default()
+        };
+        let wa = WorkAreaDip::default();
+
+        let empty_g = compute_geometry_for_state(&state, wa, 1.0);
+        assert_eq!(empty_g.task_submit.width, 0.0);
+        assert_eq!(
+            hit_test_local_dip(
+                &empty_g,
+                empty_g.task_input.right() - 10.0,
+                empty_g.task_input.center_y(),
+                PanelTab::Tasks
+            ),
+            HitZone::TaskInput
+        );
+        assert!(!interactive_controls(&empty_g, &state)
+            .iter()
+            .any(|(z, _)| *z == HitZone::TaskSubmit));
+
+        // Even with raw geometry that includes task_submit, interactive_controls gates on draft.
+        let raw_g = compute_geometry(
+            OverlayShape::Notch,
+            VisualState::Expanded,
+            PanelScale::Standard,
+            wa,
+            1.0,
+            false,
+            PanelTab::Tasks,
+            false,
+        );
+        assert!(raw_g.task_submit.width > 0.0);
+        assert!(!interactive_controls(&raw_g, &state)
+            .iter()
+            .any(|(z, _)| *z == HitZone::TaskSubmit));
+
+        state.tasks.draft = "Buy milk".into();
+        let filled_g = compute_geometry_for_state(&state, wa, 1.0);
+        assert!(filled_g.task_submit.width > 0.0);
+        assert_eq!(
+            hit_test_local_dip(
+                &filled_g,
+                filled_g.task_submit.center_x(),
+                filled_g.task_submit.center_y(),
+                PanelTab::Tasks
+            ),
+            HitZone::TaskSubmit
+        );
+        assert!(interactive_controls(&filled_g, &state)
+            .iter()
+            .any(|(z, _)| *z == HitZone::TaskSubmit));
     }
 }

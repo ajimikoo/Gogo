@@ -5,13 +5,15 @@
 
 pub use crate::core::layout::{
     compute_geometry, compute_geometry_ext, hit_test_local_dip, hit_test_local_dip_with,
-    interactive_controls, point_in_rounded_rect, point_in_surface_contour, HitZone,
-    OverlayGeometry, PanelLayoutVariant, RectDip, RectPx, StateMetricsDip, WorkAreaDip,
+    interactive_controls, point_in_rounded_rect, point_in_surface_contour, tasks_panel_height_dip,
+    HitZone, OverlayGeometry, PanelLayoutVariant, RectDip, RectPx, StateMetricsDip, WorkAreaDip,
     CAPSULE_TOP_GAP_DIP, COMPACT_HEIGHT_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP,
     COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_MUSIC_WIDTH_DIP, COVER_COMPACT_DIP, COVER_EXPANDED_DIP,
     EXPANDED_RADIUS_DIP, EXPANDED_WIDTH_DIP, GENERAL_PANEL_HEIGHT_DIP, HUD_HEIGHT_DIP,
     HUD_WIDTH_DIP, IDLE_WIDTH_DIP, MIN_BUTTON_TARGET_DIP, MUSIC_LYRICS_HEIGHT_DIP,
     MUSIC_PANEL_HEIGHT_DIP, NOTCH_EXPANDED_SHOULDER_DIP, NOTCH_SHOULDER_DIP, SHADOW_PADDING_DIP,
+    TASKS_ACTIVE_HEIGHT_DIP, TASKS_ALL_DONE_HEIGHT_DIP, TASKS_BASE_HEIGHT_DIP,
+    TASKS_EMPTY_HEIGHT_DIP, TASKS_ROW_HEIGHT_DIP, TASKS_WIDTH_DIP,
 };
 
 use crate::core::model::{AppState, VisualState};

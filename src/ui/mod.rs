@@ -1,5 +1,6 @@
 //! UI view model, snapshot encoding, and native Win32 settings window.
 
+pub(crate) mod note_layout;
 pub mod settings_window;
 pub mod snapshot;
 pub mod view_model;

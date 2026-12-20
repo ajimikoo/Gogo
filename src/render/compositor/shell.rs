@@ -134,9 +134,7 @@ pub(super) struct RetainedShell {
     backdrop_notch_body: SpriteVisual,
     pub(super) notch_layer: LayerVisual,
     pub(super) notch_body: SpriteVisual,
-    left_rim: SpriteVisual,
-    right_rim: SpriteVisual,
-    notch_rim_brush: CompositionColorBrush,
+    notch_body_compact: SpriteVisual,
     pub(super) smart_peek_hit: SpriteVisual,
     pub(super) backdrop_body_visual: SpriteVisual,
     pub(super) body_visual: ShapeVisual,
@@ -169,7 +167,7 @@ impl RetainedShell {
             ("Notch", 1.0),
             ("NotchAlpha", 1.0),
             ("BackdropActive", 0.0),
-            ("RimT", 0.0),
+            ("CornerDim", 76.0),
             ("CapsuleOpacity", 1.0),
             ("CanvasW", 480.0),
             ("CanvasH", 272.0),
@@ -214,23 +212,16 @@ impl RetainedShell {
         let left_shoulder = c.CreateSpriteVisual()?;
         let right_shoulder = c.CreateSpriteVisual()?;
         let notch_body = c.CreateSpriteVisual()?;
-        let notch_rim_brush = c.CreateColorBrushWithColor(Color {
-            A: 0,
-            R: 255,
-            G: 255,
-            B: 255,
-        })?;
-        let left_rim = c.CreateSpriteVisual()?;
-        left_rim.SetBrush(&notch_rim_brush)?;
-        let right_rim = c.CreateSpriteVisual()?;
-        right_rim.SetBrush(&notch_rim_brush)?;
+        let notch_body_compact = c.CreateSpriteVisual()?;
         let notch_layer = c.CreateLayerVisual()?;
         let notch_children = notch_layer.Children()?;
+        // Render shoulders *above* the notch body so their inward overlap tab seamlessly
+        // carries the full-width concave rim into the straight vertical walls with zero
+        // gap, zero pinch, and zero double-blending inside the flattened LayerVisual.
+        notch_children.InsertAtTop(&notch_body)?;
+        notch_children.InsertAtTop(&notch_body_compact)?;
         notch_children.InsertAtTop(&left_shoulder)?;
         notch_children.InsertAtTop(&right_shoulder)?;
-        notch_children.InsertAtTop(&notch_body)?;
-        notch_children.InsertAtTop(&left_rim)?;
-        notch_children.InsertAtTop(&right_rim)?;
         let smart_peek_hit = c.CreateSpriteVisual()?;
         // Visually invisible (1/255 alpha), 100% hit-testable by DWM on WS_EX_NOREDIRECTIONBITMAP.
         let smart_peek_hit_brush = c.CreateColorBrushWithColor(Color {
@@ -255,9 +246,7 @@ impl RetainedShell {
             backdrop_notch_body,
             notch_layer,
             notch_body,
-            left_rim,
-            right_rim,
-            notch_rim_brush,
+            notch_body_compact,
             smart_peek_hit,
             backdrop_body_visual,
             body_visual,
@@ -311,34 +300,47 @@ impl RetainedShell {
             .StartAnimation(&HSTRING::from("Opacity"), &bind("m.Notch * m.NotchAlpha")?)?;
         self.notch_body
             .StartAnimation(&HSTRING::from("Offset"), &bind("Vector3(m.X,0.0,0.0)")?)?;
+        self.notch_body_compact
+            .StartAnimation(&HSTRING::from("Offset"), &bind("Vector3(m.X,0.0,0.0)")?)?;
         self.backdrop_notch_body
             .StartAnimation(&HSTRING::from("Offset"), &bind("Vector3(m.X,0.0,0.0)")?)?;
         // Inverse size keeps the outer bounds unchanged as the corner tiles scale.
         let extent = "Max(1.0,Min(1.35*m.R,Min(0.5*m.W,m.H-m.S)))";
-        let body_size_expr = format!("Vector2(m.W,m.H)*(64.0/{extent})");
-        let body_scale_expr = format!("Vector3({extent}/64.0,{extent}/64.0,1.0)");
+        let body_size_expr = format!("Vector2(m.W,m.H)*(m.CornerDim/{extent})");
+        let body_scale_expr = format!("Vector3({extent}/m.CornerDim,{extent}/m.CornerDim,1.0)");
         self.notch_body
             .StartAnimation(&HSTRING::from("Size"), &bind(&body_size_expr)?)?;
         self.notch_body
             .StartAnimation(&HSTRING::from("Scale"), &bind(&body_scale_expr)?)?;
+        self.notch_body_compact
+            .StartAnimation(&HSTRING::from("Size"), &bind(&body_size_expr)?)?;
+        self.notch_body_compact
+            .StartAnimation(&HSTRING::from("Scale"), &bind(&body_scale_expr)?)?;
+        // DPI- and scale-invariant crossfade keeps the NineGrid rim at ~1 DIP across
+        // compact (extent/S = 22/14 = 1.57) and expanded (extent/S = 37.8/14 = 2.70).
+        let compact_op_expr = format!("Clamp((2.5 - ({extent} / Max(1.0, m.S))) / 0.75, 0.0, 1.0)");
+        self.notch_body_compact
+            .StartAnimation(&HSTRING::from("Opacity"), &bind(&compact_op_expr)?)?;
         self.backdrop_notch_body
             .StartAnimation(&HSTRING::from("Size"), &bind(&body_size_expr)?)?;
         self.backdrop_notch_body
             .StartAnimation(&HSTRING::from("Scale"), &bind(&body_scale_expr)?)?;
-        // Concave shoulders: anchored flush against top-left and top-right of Notch body
-        // with 0.5px opaque overlap inside `notch_layer` to guarantee zero hairline seams
-        // and zero translucent double-blending at any DPI.
+        // Drawn shoulders sit above `notch_body` with exact curve endpoints at `m.X` and
+        // `m.X + m.W`, plus a 0.25 * m.S inward tab so the opaque fill and inner concave
+        // rim seamlessly meet `notch_body`'s vertical walls with zero gap or pinch.
         self.left_shoulder.StartAnimation(
             &HSTRING::from("Offset"),
-            &bind("Vector3(m.X - m.S + 0.5, 0.0, 0.0)")?,
+            &bind("Vector3(m.X - m.S, 0.0, 0.0)")?,
         )?;
         self.left_shoulder
-            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
+            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S * 1.25, m.S)")?)?;
         self.left_shoulder
             .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
+        // Backdrop masks live in a plain ContainerVisual (not flattened), so keep them
+        // strictly non-overlapping against `backdrop_notch_body` to avoid double blur.
         self.backdrop_left_shoulder.StartAnimation(
             &HSTRING::from("Offset"),
-            &bind("Vector3(m.X - m.S + 0.5, 0.0, 0.0)")?,
+            &bind("Vector3(m.X - m.S, 0.0, 0.0)")?,
         )?;
         self.backdrop_left_shoulder
             .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
@@ -347,46 +349,20 @@ impl RetainedShell {
 
         self.right_shoulder.StartAnimation(
             &HSTRING::from("Offset"),
-            &bind("Vector3(m.X + m.W - 0.5, 0.0, 0.0)")?,
+            &bind("Vector3(m.X + m.W - m.S * 0.25, 0.0, 0.0)")?,
         )?;
         self.right_shoulder
-            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
+            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S * 1.25, m.S)")?)?;
         self.right_shoulder
             .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
         self.backdrop_right_shoulder.StartAnimation(
             &HSTRING::from("Offset"),
-            &bind("Vector3(m.X + m.W - 0.5, 0.0, 0.0)")?,
+            &bind("Vector3(m.X + m.W, 0.0, 0.0)")?,
         )?;
         self.backdrop_right_shoulder
             .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
         self.backdrop_right_shoulder
             .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
-
-        // Straight vertical rim segments between concave shoulder tangent (y = m.S)
-        // and bottom corner start (y = m.H - extent), avoiding any seam along y = 0..m.S.
-        let side_h = format!("Max(0.0, m.H - {extent} - m.S)");
-        self.left_rim
-            .StartAnimation(&HSTRING::from("Offset"), &bind("Vector3(m.X, m.S, 0.0)")?)?;
-        self.left_rim.StartAnimation(
-            &HSTRING::from("Size"),
-            &bind(&format!("Vector2(m.RimT, {side_h})"))?,
-        )?;
-        self.left_rim.StartAnimation(
-            &HSTRING::from("Opacity"),
-            &bind(&format!("(m.RimT > 0.01 && {side_h} > 0.5) ? 1.0 : 0.0"))?,
-        )?;
-        self.right_rim.StartAnimation(
-            &HSTRING::from("Offset"),
-            &bind("Vector3(m.X + m.W - m.RimT, m.S, 0.0)")?,
-        )?;
-        self.right_rim.StartAnimation(
-            &HSTRING::from("Size"),
-            &bind(&format!("Vector2(m.RimT, {side_h})"))?,
-        )?;
-        self.right_rim.StartAnimation(
-            &HSTRING::from("Opacity"),
-            &bind(&format!("(m.RimT > 0.01 && {side_h} > 0.5) ? 1.0 : 0.0"))?,
-        )?;
 
         // Content clip follows the animated shell bounds continuously on the GPU.
         self.content_clip
@@ -457,130 +433,109 @@ impl RetainedShell {
             rb,
             compensated_notch_rim_alpha(ra, notch_layer_alpha),
         );
-        let side_rim_t =
-            (rim_thickness * dpi * 0.90).max(if rim_thickness > 0.0 { 1.0 } else { 0.0 });
-        self.props
-            .InsertScalar(&HSTRING::from("RimT"), side_rim_t)?;
-        self.notch_rim_brush.SetColor(Color {
-            A: side_rim_alpha(rim_rgba_comp.3),
-            R: rr,
-            G: rg,
-            B: rb,
-        })?;
         // Invalidate cached key-line stroke so `set_key_line` re-applies for the new skin.
         self.current_stroke = None;
-        let dim = (32.0 * dpi).round().clamp(32.0, 128.0);
-        let surface = graphics.CreateDrawingSurface(
-            Size {
-                Width: 132.,
-                Height: 68.,
-            },
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            DirectXAlphaMode::Premultiplied,
+
+        let corner = notch_corner_dim(dpi);
+        let dim = notch_shoulder_dim(dpi);
+        self.props
+            .InsertScalar(&HSTRING::from("CornerDim"), corner)?;
+
+        let expanded_stroke = if ra > 0 && rim_thickness > 0.0 {
+            notch_rim_surface_stroke_width(corner, expanded_corner_extent_dip(), rim_thickness)
+        } else {
+            0.0
+        };
+        let compact_stroke = if ra > 0 && rim_thickness > 0.0 {
+            notch_rim_surface_stroke_width(corner, compact_corner_extent_dip(), rim_thickness)
+        } else {
+            0.0
+        };
+
+        let surface = build_notch_body_surface(
+            graphics,
+            d2d_factory,
+            corner,
+            notch_opaque,
+            rim_rgba_comp,
+            expanded_stroke,
+            counters,
         )?;
-        CounterBank::inc(&counters.surface_creations);
-        CounterBank::inc(&counters.shell_raster_ops);
-        with_surface_dc(&surface, counters, |dc, ox, oy| unsafe {
-            dc.SetDpi(96., 96.);
-            dc.Clear(None);
-            let path = d2d_factory.CreatePathGeometry()?;
-            let sink = path.Open()?;
-            let pt = |x: f32, y: f32| Vector2 {
-                x: ox + x,
-                y: oy + y,
-            };
-            sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLine(pt(0., 4.));
-            for side in [false, true] {
-                if side {
-                    sink.AddLine(pt(68., 68.));
-                }
-                let map = |(x, y): (f32, f32)| {
-                    if side {
-                        pt(68. + 64. * x, 68. - 64. * y)
-                    } else {
-                        pt(64. * y, 4. + 64. * x)
-                    }
-                };
-                for [a, b, c] in crate::core::layout::CORNER {
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: map(a),
-                        point2: map(b),
-                        point3: map(c),
-                    });
-                }
-            }
-            sink.AddLine(pt(132., 0.));
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-            let brush = dc.CreateSolidColorBrush(&super::d2d::d2d_color(notch_opaque), None)?;
-            dc.FillGeometry(&path, &brush, None);
-            if ra > 0 && rim_thickness > 0.0 {
-                // Open bottom + rounded-corner rim strictly in y >= 4.0 so nothing leaks
-                // into the stretched vertical band (y = 0..4); straight sides come from
-                // `left_rim`/`right_rim` below the concave shoulders.
-                let rim_path = d2d_factory.CreatePathGeometry()?;
-                let rim_sink = rim_path.Open()?;
-                rim_sink.BeginFigure(pt(0., 4.), D2D1_FIGURE_BEGIN_HOLLOW);
-                for side in [false, true] {
-                    if side {
-                        rim_sink.AddLine(pt(68., 68.));
-                    }
-                    let map = |(x, y): (f32, f32)| {
-                        if side {
-                            pt(68. + 64. * x, 68. - 64. * y)
-                        } else {
-                            pt(64. * y, 4. + 64. * x)
-                        }
-                    };
-                    for [a, b, c] in crate::core::layout::CORNER {
-                        rim_sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                            point1: map(a),
-                            point2: map(b),
-                            point3: map(c),
-                        });
-                    }
-                }
-                rim_sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                rim_sink.Close()?;
-                stroke_inner_rim(
-                    dc,
-                    &path,
-                    &rim_path,
-                    D2D_RECT_F {
-                        left: ox,
-                        top: oy,
-                        right: ox + 132.,
-                        bottom: oy + 68.,
-                    },
-                    rim_rgba_comp,
-                    4.2 * rim_thickness,
-                )?;
-            }
-            Ok(())
-        })?;
+        let compact_surface = build_notch_body_surface(
+            graphics,
+            d2d_factory,
+            corner,
+            notch_opaque,
+            rim_rgba_comp,
+            compact_stroke,
+            counters,
+        )?;
+
         let grid = c.CreateNineGridBrush()?;
         let source = c.CreateSurfaceBrushWithSurface(&surface)?;
         source.SetStretch(CompositionStretch::Fill)?;
+        source.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
         grid.SetSource(&source)?;
-        grid.SetInsetsWithValues(64., 0., 64., 64.)?;
+        grid.SetInsetsWithValues(corner, 0., corner, corner)?;
         self.notch_body.SetBrush(&grid)?;
+
+        let compact_grid = c.CreateNineGridBrush()?;
+        let compact_source = c.CreateSurfaceBrushWithSurface(&compact_surface)?;
+        compact_source.SetStretch(CompositionStretch::Fill)?;
+        compact_source.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
+        compact_grid.SetSource(&compact_source)?;
+        compact_grid.SetInsetsWithValues(corner, 0., corner, corner)?;
+        self.notch_body_compact.SetBrush(&compact_grid)?;
+
+        let shoulder_rim =
+            (ra > 0 && rim_thickness > 0.0).then_some((rim_rgba_comp, rim_thickness));
         let left = build_shoulder_surface(
             graphics,
             d2d_factory,
-            dim,
-            true,
-            skin,
-            notch_layer_alpha,
+            ShoulderSpec {
+                dim,
+                is_left: true,
+                with_tab: true,
+                fill: notch_opaque,
+                rim: shoulder_rim,
+            },
             counters,
         )?;
         let right = build_shoulder_surface(
             graphics,
             d2d_factory,
-            dim,
-            false,
-            skin,
-            notch_layer_alpha,
+            ShoulderSpec {
+                dim,
+                is_left: false,
+                with_tab: true,
+                fill: notch_opaque,
+                rim: shoulder_rim,
+            },
+            counters,
+        )?;
+        // Non-overlapping pure-fill shoulder masks for `HostBackdropBrush` blur.
+        let left_mask_surface = build_shoulder_surface(
+            graphics,
+            d2d_factory,
+            ShoulderSpec {
+                dim,
+                is_left: true,
+                with_tab: false,
+                fill: notch_opaque,
+                rim: None,
+            },
+            counters,
+        )?;
+        let right_mask_surface = build_shoulder_surface(
+            graphics,
+            d2d_factory,
+            ShoulderSpec {
+                dim,
+                is_left: false,
+                with_tab: false,
+                fill: notch_opaque,
+                rim: None,
+            },
             counters,
         )?;
 
@@ -594,8 +549,15 @@ impl RetainedShell {
         rb.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
         self.right_shoulder.SetBrush(&rb)?;
 
+        let lb_mask = c.CreateSurfaceBrushWithSurface(&left_mask_surface)?;
+        lb_mask.SetStretch(CompositionStretch::Fill)?;
+        lb_mask.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
+        let rb_mask = c.CreateSurfaceBrushWithSurface(&right_mask_surface)?;
+        rb_mask.SetStretch(CompositionStretch::Fill)?;
+        rb_mask.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
+
         self.shoulder_surfaces = Some((left, right));
-        self.notch_masks = Some((grid.cast()?, lb.cast()?, rb.cast()?));
+        self.notch_masks = Some((grid.cast()?, lb_mask.cast()?, rb_mask.cast()?));
         if self.smart_peek_visual {
             self.clear_backdrop()?;
         } else {
@@ -940,18 +902,178 @@ impl RetainedShell {
     }
 }
 
+const NOTCH_BODY_STRIP_PX: f32 = 8.0;
+
+fn expanded_corner_extent_dip() -> f32 {
+    1.35 * crate::core::layout::EXPANDED_RADIUS_DIP
+}
+
+fn compact_corner_extent_dip() -> f32 {
+    crate::core::layout::COMPACT_HEIGHT_DIP - crate::core::layout::NOTCH_SHOULDER_DIP
+}
+
+/// 2x supersampled NineGrid corner size so rounded corners stay crisp and are
+/// never upscaled from 100% through 200%+ monitor DPI.
+fn notch_corner_dim(dpi: f32) -> f32 {
+    (expanded_corner_extent_dip() * dpi * 2.0)
+        .round()
+        .clamp(64.0, 256.0)
+}
+
+/// 2x supersampled concave shoulder size rounded to a multiple of 4 so the
+/// inward `0.25 * dim` overlap tab is an exact integer pixel width at every DPI.
+fn notch_shoulder_dim(dpi: f32) -> f32 {
+    (((crate::core::layout::NOTCH_SHOULDER_DIP * dpi * 2.0) / 4.0)
+        .round()
+        .max(7.0)
+        * 4.0)
+        .clamp(28.0, 128.0)
+}
+
+/// Full `DrawGeometry` stroke width (half clipped to the silhouette mask) so
+/// the visible inner hairline matches `rim_thickness * dpi` at `target_extent_dip`.
+fn notch_rim_surface_stroke_width(
+    corner_dim: f32,
+    target_extent_dip: f32,
+    rim_thickness: f32,
+) -> f32 {
+    2.0 * rim_thickness * (corner_dim / target_extent_dip.max(1.0))
+}
+
+fn build_notch_body_surface(
+    graphics: &CompositionGraphicsDevice,
+    factory: &ID2D1Factory1,
+    corner: f32,
+    notch_opaque: super::d2d::Rgba,
+    rim_rgba_comp: super::d2d::Rgba,
+    rim_stroke_width: f32,
+    counters: &CounterBank,
+) -> Result<CompositionDrawingSurface> {
+    let strip = NOTCH_BODY_STRIP_PX;
+    let w = 2.0 * corner + strip;
+    let h = corner + strip;
+    let surface = graphics.CreateDrawingSurface(
+        Size {
+            Width: w,
+            Height: h,
+        },
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        DirectXAlphaMode::Premultiplied,
+    )?;
+    CounterBank::inc(&counters.surface_creations);
+    CounterBank::inc(&counters.shell_raster_ops);
+    with_surface_dc(&surface, counters, |dc, ox, oy| unsafe {
+        dc.SetDpi(96., 96.);
+        dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        dc.Clear(None);
+        let path = factory.CreatePathGeometry()?;
+        let sink = path.Open()?;
+        let pt = |x: f32, y: f32| Vector2 {
+            x: ox + x,
+            y: oy + y,
+        };
+        sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLine(pt(0., strip));
+        for side in [false, true] {
+            if side {
+                sink.AddLine(pt(corner + strip, h));
+            }
+            let map = |(x, y): (f32, f32)| {
+                if side {
+                    pt(corner + strip + corner * x, h - corner * y)
+                } else {
+                    pt(corner * y, strip + corner * x)
+                }
+            };
+            for [a, b, c] in crate::core::layout::CORNER {
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: map(a),
+                    point2: map(b),
+                    point3: map(c),
+                });
+            }
+        }
+        sink.AddLine(pt(w, 0.));
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        let brush = dc.CreateSolidColorBrush(&super::d2d::d2d_color(notch_opaque), None)?;
+        dc.FillGeometry(&path, &brush, None);
+        if rim_rgba_comp.3 > 0 && rim_stroke_width > 0.0 {
+            // Stroke left vertical wall, both bottom rounded corners, bottom edge,
+            // and right vertical wall in one continuous G1 path so there is zero
+            // alpha mismatch, zero thickness step, and zero corner-junction spike.
+            let rim_path = factory.CreatePathGeometry()?;
+            let rim_sink = rim_path.Open()?;
+            rim_sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_HOLLOW);
+            rim_sink.AddLine(pt(0., strip));
+            for side in [false, true] {
+                if side {
+                    rim_sink.AddLine(pt(corner + strip, h));
+                }
+                let map = |(x, y): (f32, f32)| {
+                    if side {
+                        pt(corner + strip + corner * x, h - corner * y)
+                    } else {
+                        pt(corner * y, strip + corner * x)
+                    }
+                };
+                for [a, b, c] in crate::core::layout::CORNER {
+                    rim_sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: map(a),
+                        point2: map(b),
+                        point3: map(c),
+                    });
+                }
+            }
+            rim_sink.AddLine(pt(w, 0.));
+            rim_sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            rim_sink.Close()?;
+            stroke_inner_rim(
+                factory,
+                dc,
+                &path,
+                &rim_path,
+                D2D_RECT_F {
+                    left: ox,
+                    top: oy,
+                    right: ox + w,
+                    bottom: oy + h,
+                },
+                rim_rgba_comp,
+                rim_stroke_width,
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(surface)
+}
+
+struct ShoulderSpec {
+    dim: f32,
+    is_left: bool,
+    with_tab: bool,
+    fill: super::d2d::Rgba,
+    rim: Option<(super::d2d::Rgba, f32)>,
+}
+
 fn build_shoulder_surface(
     graphics: &CompositionGraphicsDevice,
     factory: &ID2D1Factory1,
-    dim: f32,
-    is_left: bool,
-    skin: SurfaceSkin,
-    notch_layer_alpha: f32,
+    spec: ShoulderSpec,
     counters: &CounterBank,
 ) -> Result<CompositionDrawingSurface> {
+    let ShoulderSpec {
+        dim,
+        is_left,
+        with_tab,
+        fill,
+        rim,
+    } = spec;
+    let tab = if with_tab { dim * 0.25 } else { 0.0 };
+    let width = dim + tab;
     let surface = graphics.CreateDrawingSurface(
         Size {
-            Width: dim,
+            Width: width,
             Height: dim,
         },
         DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -964,15 +1086,20 @@ fn build_shoulder_surface(
         dc.SetDpi(96.0, 96.0);
         dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         dc.Clear(None);
-        let (notch_opaque, _) = notch_opaque_color(skin);
-        let color = super::d2d::d2d_color(notch_opaque);
+        let color = super::d2d::d2d_color(fill);
         let brush = dc.CreateSolidColorBrush(&color, None)?;
         let path = factory.CreatePathGeometry()?;
         let sink = path.Open()?;
         let pt = |x: f32, y: f32| Vector2 {
-            x: ox + dim * if is_left { x } else { 1. - x },
+            x: ox
+                + if is_left {
+                    dim * x
+                } else {
+                    tab + dim * (1. - x)
+                },
             y: oy + dim * y,
         };
+        let inner_edge_x = if is_left { ox + width } else { ox };
         sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_FILLED);
         let [a, b, c] = crate::core::layout::SHOULDER_CURVE;
         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
@@ -980,18 +1107,20 @@ fn build_shoulder_surface(
             point2: pt(b.0, b.1),
             point3: pt(c.0, c.1),
         });
-        sink.AddLine(pt(1., 0.));
+        if tab > 0.0 {
+            sink.AddLine(Vector2 {
+                x: inner_edge_x,
+                y: oy + dim,
+            });
+        }
+        sink.AddLine(Vector2 {
+            x: inner_edge_x,
+            y: oy,
+        });
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         sink.Close()?;
         dc.FillGeometry(&path, &brush, None);
-        let (rim_rgba, rim_thickness) = notch_rim_style(skin);
-        if rim_rgba.3 > 0 && rim_thickness > 0.0 {
-            let rim_rgba_comp = (
-                rim_rgba.0,
-                rim_rgba.1,
-                rim_rgba.2,
-                compensated_notch_rim_alpha(rim_rgba.3, notch_layer_alpha),
-            );
+        if let Some((rim_rgba_comp, rim_thickness)) = rim {
             let rim_path = factory.CreatePathGeometry()?;
             let rim_sink = rim_path.Open()?;
             rim_sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_HOLLOW);
@@ -1003,13 +1132,14 @@ fn build_shoulder_surface(
             rim_sink.EndFigure(D2D1_FIGURE_END_OPEN);
             rim_sink.Close()?;
             stroke_inner_rim(
+                factory,
                 dc,
                 &path,
                 &rim_path,
                 D2D_RECT_F {
                     left: ox,
                     top: oy,
-                    right: ox + dim,
+                    right: ox + width,
                     bottom: oy + dim,
                 },
                 rim_rgba_comp,
@@ -1024,6 +1154,7 @@ fn build_shoulder_surface(
 /// Strokes `rim_path` strictly inside `mask` so the specular rim never bleeds
 /// outside the filled silhouette or triggers Win32 `SetWindowRgn` clipping.
 unsafe fn stroke_inner_rim(
+    factory: &ID2D1Factory1,
     dc: &ID2D1DeviceContext,
     mask: &ID2D1PathGeometry,
     rim_path: &ID2D1PathGeometry,
@@ -1032,6 +1163,20 @@ unsafe fn stroke_inner_rim(
     stroke_width: f32,
 ) -> Result<()> {
     let rim_brush = dc.CreateSolidColorBrush(&super::d2d::d2d_color(rgba), None)?;
+    let stroke_style = factory.CreateStrokeStyle(
+        &D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: D2D1_CAP_STYLE_FLAT,
+            endCap: D2D1_CAP_STYLE_FLAT,
+            dashCap: D2D1_CAP_STYLE_FLAT,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 1.0,
+            dashStyle: D2D1_DASH_STYLE_SOLID,
+            dashOffset: 0.0,
+            transformType: D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
+        },
+        None,
+    )?;
+    let stroke_style_base: ID2D1StrokeStyle = stroke_style.cast()?;
     let mask_geom: ID2D1Geometry = mask.cast()?;
     let mut layer_params = D2D1_LAYER_PARAMETERS1 {
         contentBounds: bounds,
@@ -1043,12 +1188,7 @@ unsafe fn stroke_inner_rim(
         layerOptions: D2D1_LAYER_OPTIONS1_NONE,
     };
     dc.PushLayer(&layer_params, None::<&ID2D1Layer>);
-    dc.DrawGeometry(
-        rim_path,
-        &rim_brush,
-        stroke_width,
-        None::<&ID2D1StrokeStyle>,
-    );
+    dc.DrawGeometry(rim_path, &rim_brush, stroke_width, &stroke_style_base);
     dc.PopLayer();
     std::mem::ManuallyDrop::drop(&mut layer_params.geometricMask);
     Ok(())
@@ -1061,13 +1201,6 @@ fn compensated_notch_rim_alpha(alpha: u8, layer_alpha: f32) -> u8 {
         return alpha;
     }
     ((alpha as f32) / layer_alpha).round().clamp(0.0, 255.0) as u8
-}
-
-/// Compensates un-antialiased solid `SpriteVisual` side walls (`left_rim` / `right_rim`)
-/// against D2D edge antialiasing and bilinear filtering on the concave shoulders and
-/// NineGrid bottom/corner rim.
-fn side_rim_alpha(alpha: u8) -> u8 {
-    ((alpha as f32) * 0.72).round() as u8
 }
 
 /// Apple HIG specular rim style for Notch mode (drawn once per DPI/skin inside
@@ -1184,17 +1317,42 @@ mod tests {
     }
 
     #[test]
-    fn notch_rim_corner_width_matches_side_rim_in_expanded_mode() {
-        let ((_, _, _, alpha), thickness) = notch_rim_style(SurfaceSkin::AppleOled);
-        let inner_surface_units = 2.1 * thickness;
-        let expanded_extent = 1.35 * 28.0_f32;
-        let compact_extent = (1.35 * 18.0_f32).min(36.0 - 14.0);
-        let expanded_dip = inner_surface_units * (expanded_extent / 64.0);
-        let compact_dip = inner_surface_units * (compact_extent / 64.0);
-        assert!((expanded_dip - thickness).abs() < 0.3);
-        assert!(compact_dip > 0.5 && compact_dip < thickness);
-        assert_eq!(side_rim_alpha(alpha), ((alpha as f32) * 0.72).round() as u8);
-        assert!(side_rim_alpha(alpha) < alpha);
+    fn notch_rim_widths_match_uniformly_across_dpis_and_states() {
+        let (_, thickness) = notch_rim_style(SurfaceSkin::AppleOled);
+        for dpi in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            let corner = notch_corner_dim(dpi);
+            let shoulder_dim = notch_shoulder_dim(dpi);
+            let expanded_px = expanded_corner_extent_dip() * dpi;
+            let compact_px = compact_corner_extent_dip() * dpi;
+            // Corner surface is >= ~2x supersampled and never upscaled.
+            assert!(
+                corner >= expanded_px * 1.95,
+                "dpi={dpi}: corner={corner} < 1.95 * {expanded_px}"
+            );
+            // Shoulder dim is a multiple of 4 so tab = 0.25 * dim is an exact integer.
+            assert_eq!(shoulder_dim % 4.0, 0.0);
+            assert!(shoulder_dim >= crate::core::layout::NOTCH_SHOULDER_DIP * dpi * 1.9);
+
+            // Inner visible rim width (half of DrawGeometry stroke_width) matches
+            // `thickness * dpi` on screen for both expanded and compact Notch states.
+            let exp_surface_stroke =
+                notch_rim_surface_stroke_width(corner, expanded_corner_extent_dip(), thickness);
+            let exp_screen_px = (exp_surface_stroke * 0.5) * (expanded_px / corner);
+            assert!(
+                (exp_screen_px - thickness * dpi).abs() < 0.01,
+                "dpi={dpi}: expanded rim {exp_screen_px} != {}",
+                thickness * dpi
+            );
+
+            let cmp_surface_stroke =
+                notch_rim_surface_stroke_width(corner, compact_corner_extent_dip(), thickness);
+            let cmp_screen_px = (cmp_surface_stroke * 0.5) * (compact_px / corner);
+            assert!(
+                (cmp_screen_px - thickness * dpi).abs() < 0.01,
+                "dpi={dpi}: compact rim {cmp_screen_px} != {}",
+                thickness * dpi
+            );
+        }
     }
 
     #[test]
