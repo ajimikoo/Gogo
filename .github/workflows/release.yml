@@ -139,9 +139,9 @@ jobs:
           $changes = @()
           $inRelease = $false
           foreach ($line in Get-Content -LiteralPath CHANGELOG.md -Encoding utf8) {
-            if ($line -match '^##\s+\[([^\]]+)\]') {
+            if ($line -match '^##\s+\[?v?([0-9]+\.[0-9]+\.[0-9]+)\]?') {
               if ($inRelease) { break }
-              $inRelease = $Matches[1] -eq $tag
+              $inRelease = $Matches[1] -eq $ver
             } elseif ($inRelease -and $line -match '^[-*]\s+') {
               $changes += $line
             }

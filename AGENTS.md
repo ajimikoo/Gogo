@@ -57,4 +57,4 @@ cargo test --locked --lib -- --ignored --test-threads=1
 
 - `VERSION`, `Cargo.toml` (`package.version`), and `Cargo.lock` must stay strictly synchronized.
 - Never manually bump versions or create tags/releases unless explicitly instructed by the project owner.
-- Versions are bumped at release time via `.github/workflows/prepare-version.yml` (`workflow_dispatch` on `main`) or `tools/release.ps1` (major releases `>= 1.0.0` remain manual).
+- Versions are bumped via **Release Please** (`.github/workflows/release-please.yml`, maintaining a living Release PR synced with `VERSION`, `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md`) or `tools/release.ps1` for local/manual preparation (major releases `>= 1.0.0` remain manual). Publishing tags & GitHub Releases stays owned solely by `.github/workflows/release.yml` when `VERSION` updates on `main`.
