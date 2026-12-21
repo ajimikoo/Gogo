@@ -3,6 +3,7 @@
 pub mod clipboard;
 pub mod notes_store;
 
+pub(crate) mod control_center;
 pub mod device;
 pub mod gsmtc;
 pub mod lyrics_bridge;

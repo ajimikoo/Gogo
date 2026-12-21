@@ -27,6 +27,7 @@ pub const SHADOW_PADDING_DIP: f32 = 28.0;
 pub const EXPANDED_WIDTH_DIP: f32 = 412.0;
 pub const GENERAL_PANEL_HEIGHT_DIP: f32 = 190.0;
 pub const MUSIC_PANEL_HEIGHT_DIP: f32 = 208.;
+pub const MUSIC_EMPTY_HEIGHT_DIP: f32 = 128.;
 pub const MUSIC_LYRICS_HEIGHT_DIP: f32 = 214.;
 pub const GRID_PANEL_HEIGHT_DIP: f32 = 154.0;
 pub const GRID_SHORT_HEIGHT_DIP: f32 = 154.0;
@@ -37,12 +38,19 @@ pub const TIMER_HEIGHT_DIP: f32 = 190.;
 pub const NOTES_WIDTH_DIP: f32 = 412.;
 pub const NOTES_HEIGHT_DIP: f32 = 252.;
 pub const TASKS_WIDTH_DIP: f32 = 412.0;
-pub const TASKS_EMPTY_HEIGHT_DIP: f32 = 152.0;
-pub const TASKS_ALL_DONE_HEIGHT_DIP: f32 = 104.0;
+pub const TASKS_EMPTY_HEIGHT_DIP: f32 = 184.0;
+pub const TASKS_ALL_DONE_HEIGHT_DIP: f32 = 160.0;
 pub const TASKS_ROW_HEIGHT_DIP: f32 = 37.0;
-pub const TASKS_ACTIVE_HEIGHT_DIP: f32 = 272.0;
-pub const TASKS_BASE_HEIGHT_DIP: f32 = 124.0;
+pub const TASKS_ACTIVE_HEIGHT_DIP: f32 = 271.0;
+pub const TASKS_BASE_HEIGHT_DIP: f32 = 123.0;
+pub const AGENDA_VISIBLE_ROWS: usize = 3;
+const NOTE_MIN_HEIGHT_DIP: f32 = 194.;
+const NOTE_CHROME_HEIGHT_DIP: f32 = 145.;
+const NOTE_HORIZONTAL_INSET_DIP: f32 = 36.;
+pub const CLIPBOARD_ROW_HEIGHT_DIP: f32 = 42.;
 pub const TODAY_TASK_COMPOSER_HEIGHT_DIP: f32 = 242.0;
+pub const CONTROL_CENTER_WIDTH_DIP: f32 = 434.;
+pub const CONTROL_CENTER_HEIGHT_DIP: f32 = 294.;
 pub const TODAY_TASK_PICKER_HEIGHT_DIP: f32 = 432.0;
 pub const TODAY_EVENT_COMPOSER_HEIGHT_DIP: f32 = 370.0;
 pub const TODAY_EVENT_PICKER_HEIGHT_DIP: f32 = 462.0;
@@ -322,24 +330,21 @@ impl NotesRects {
         use HitZone::*;
 
         let tabs = [(NotesTab, self.tabs[0]), (ClipboardTab, self.tabs[1])];
-        let actions = if !self.clipboard {
-            [
-                (NoteTopAction, self.action),
-                (NoteEditor, self.card),
+        let (actions, footer) = if !self.clipboard {
+            (
+                [(NoteTopAction, self.action), (NoteEditor, self.card)],
                 (NoteClear, self.footer),
-            ]
+            )
         } else if self.history_enabled {
-            [
-                (ClipboardClear, self.action),
-                (Outside, self.card),
+            (
+                [(ClipboardClear, self.action), (Outside, self.card)],
                 (ClipboardDisable, self.footer),
-            ]
+            )
         } else {
-            [
-                (Outside, self.action),
-                (ClipboardEnable, self.enable),
+            (
+                [(ClipboardEnable, self.enable), (Outside, self.action)],
                 (Outside, self.footer),
-            ]
+            )
         };
         let rows = self
             .rows
@@ -353,13 +358,15 @@ impl NotesRects {
                 ]
             });
         tabs.into_iter()
-            .chain(actions.into_iter().filter(move |(z, _)| {
-                !matches!(z, Outside)
+            .chain(actions)
+            .chain(rows)
+            .chain([footer])
+            .filter(move |(z, r)| {
+                r.width > 0.
+                    && *z != Outside
                     && (self.has_action || !matches!(z, NoteTopAction | ClipboardClear))
                     && (self.has_note_text || *z != NoteClear)
-            }))
-            .chain(rows)
-            .filter(|(_, r)| r.width > 0.)
+            })
     }
 
     fn hit_test(self, x: f32, y: f32) -> HitZone {
@@ -476,6 +483,8 @@ pub struct TodayRects {
     pub refresh: RectDip,
     pub join: RectDip,
     pub calendar: RectDip,
+    pub list: RectDip,
+    pub status: RectDip,
     pub edit_events: [RectDip; 3],
     pub edit_tasks: [RectDip; 4],
     pub composer_open: bool,
@@ -505,6 +514,8 @@ impl Default for TodayRects {
             refresh: RectDip::default(),
             join: RectDip::default(),
             calendar: RectDip::default(),
+            list: RectDip::default(),
+            status: RectDip::default(),
             edit_events: [RectDip::default(); 3],
             edit_tasks: [RectDip::default(); 4],
             composer_open: false,
@@ -531,11 +542,11 @@ impl TodayRects {
         [
             (HitZone::TodayAgenda, self.tabs[0]),
             (HitZone::TodayTasks, self.tabs[1]),
-            (HitZone::TodayAdd, self.add),
-            (HitZone::TodayEmptyAdd, self.empty_add),
             (HitZone::TodayRefresh, self.refresh),
-            (HitZone::TodayJoin, self.join),
+            (HitZone::TodayAdd, self.add),
             (HitZone::TodayCalendar, self.calendar),
+            (HitZone::TodayEmptyAdd, self.empty_add),
+            (HitZone::TodayJoin, self.join),
             (HitZone::TodayComposerDelete, self.composer_delete),
             (HitZone::TodayComposerCancel, self.composer_cancel),
             (HitZone::TodayComposerSave, self.composer_save),
@@ -588,14 +599,51 @@ impl TodayRects {
     }
 }
 
-pub fn tasks_panel_height_dip(total_count: usize, all_done: bool) -> f32 {
+pub fn tasks_panel_height_dip(total_count: usize, _all_done: bool) -> f32 {
     if total_count == 0 {
         TASKS_EMPTY_HEIGHT_DIP
-    } else if all_done {
-        TASKS_ALL_DONE_HEIGHT_DIP
     } else {
         let rows = total_count.min(super::tasks::VISIBLE_TASK_ROWS) as f32;
         (TASKS_BASE_HEIGHT_DIP + rows * TASKS_ROW_HEIGHT_DIP).min(TASKS_ACTIVE_HEIGHT_DIP)
+    }
+}
+
+pub fn today_panel_height_dip(state: &AppState) -> f32 {
+    if state.today_composer.is_task() {
+        if state.today_composer.is_picker_open() {
+            TODAY_TASK_PICKER_HEIGHT_DIP
+        } else {
+            TODAY_TASK_COMPOSER_HEIGHT_DIP
+        }
+    } else if state.today_composer.is_event() {
+        if state.today_composer.is_picker_open() {
+            TODAY_EVENT_PICKER_HEIGHT_DIP
+        } else {
+            TODAY_EVENT_COMPOSER_HEIGHT_DIP
+        }
+    } else if state.today_tab == super::today::TodayTab::Tasks {
+        tasks_panel_height_dip(state.tasks.total_count(), state.tasks.all_done())
+    } else if state.agenda.is_empty() {
+        192.
+    } else {
+        218. + (state.agenda.len().min(AGENDA_VISIBLE_ROWS) - 1) as f32 * TASKS_ROW_HEIGHT_DIP
+    }
+}
+
+pub fn notes_panel_height_dip(state: &super::notes::NotesState, text_height: f32) -> f32 {
+    if state.tab == super::notes::NotesTab::Note {
+        (NOTE_CHROME_HEIGHT_DIP + text_height).clamp(NOTE_MIN_HEIGHT_DIP, NOTES_HEIGHT_DIP)
+    } else if !state.history.enabled {
+        214.
+    } else {
+        match state.history.visible().count() {
+            0 => 156.,
+            rows => {
+                NOTES_HEIGHT_DIP
+                    - (super::notes::VISIBLE_CLIPBOARD_ROWS - rows) as f32
+                        * CLIPBOARD_ROW_HEIGHT_DIP
+            }
+        }
     }
 }
 
@@ -671,6 +719,7 @@ pub fn base_metrics_dip(
         }
         if !mode_grid_open {
             match active_tab {
+                PanelTab::Music if !has_media => metrics.height = MUSIC_EMPTY_HEIGHT_DIP * f,
                 PanelTab::Music => {}
                 PanelTab::Time => {
                     metrics.width = TIMER_WIDTH_DIP * f;
@@ -685,6 +734,11 @@ pub fn base_metrics_dip(
                     metrics.width = NOTES_WIDTH_DIP * f;
                     metrics.height = NOTES_HEIGHT_DIP * f;
                     metrics.corner_radius = 28. * f;
+                }
+                PanelTab::ControlCenter => {
+                    metrics.width = CONTROL_CENTER_WIDTH_DIP * f;
+                    metrics.height = CONTROL_CENTER_HEIGHT_DIP * f;
+                    metrics.corner_radius = 30. * f;
                 }
                 PanelTab::Tasks => {
                     metrics.width = TASKS_WIDTH_DIP * f;
@@ -864,10 +918,7 @@ pub fn compute_geometry_ext(
         false,
         None,
         true,
-        0,
-        0,
-        false,
-        0,
+        |_| None,
     )
 }
 #[allow(clippy::too_many_arguments)]
@@ -889,10 +940,7 @@ fn geometry_with_status(
     missing_lyrics: bool,
     hud: Option<super::model::HudKind>,
     bt_empty: bool,
-    _tasks_total: usize,
-    _tasks_completed: usize,
-    _tasks_all_done: bool,
-    today_composer_mode: u8,
+    expanded_height: impl FnOnce(f32) -> Option<f32>,
 ) -> OverlayGeometry {
     let mut g = OverlayGeometry {
         shape,
@@ -928,16 +976,6 @@ fn geometry_with_status(
         compact_width_override_dip,
     );
     let f = scale.factor();
-    if state == VisualState::Expanded && !mode_grid_open && active_tab == PanelTab::Tasks {
-        m.width = TASKS_WIDTH_DIP * f;
-        m.height = match today_composer_mode {
-            1 => TODAY_TASK_COMPOSER_HEIGHT_DIP,
-            2 => TODAY_EVENT_COMPOSER_HEIGHT_DIP,
-            3 => TODAY_TASK_PICKER_HEIGHT_DIP,
-            4 => TODAY_EVENT_PICKER_HEIGHT_DIP,
-            _ => 292.,
-        } * f;
-    }
     let lyrics_open = lyrics_open
         && active_tab == PanelTab::Music
         && has_media
@@ -973,11 +1011,15 @@ fn geometry_with_status(
         m.height = h * f;
         m.corner_radius = (h / 2.).min(27.) * f;
     }
-    g.metrics = m;
-
     let max_body_w =
         ((work_area.width - SCREEN_MARGIN_DIP * 2.0).min(700.) - m.shoulder * 2.0).max(96.0);
     let body_w = m.width.min(max_body_w);
+    if state == VisualState::Expanded && !mode_grid_open {
+        if let Some(height) = expanded_height(body_w / f) {
+            m.height = height * f;
+        }
+    }
+    g.metrics = m;
     let body_h = m
         .height
         .min((work_area.height - SCREEN_MARGIN_DIP - m.top_gap).max(22.0));
@@ -1137,9 +1179,21 @@ fn geometry_with_status(
 
         // Activity-First scales 80 DIP artwork to 66 DIP below 400 DIP width.
         let narrow = work_area.width <= 400.;
-        let music_top = ly + if narrow { 54. } else { 47. } * f;
+        let music_empty = active_tab == PanelTab::Music && !has_media && !mode_grid_open;
+        let music_top = ly
+            + if music_empty {
+                43.
+            } else if narrow {
+                54.
+            } else {
+                47.
+            } * f;
         let cover_scale = if narrow { 0.825 } else { 1. };
-        g.cover_size = COVER_EXPANDED_DIP * cover_scale * f;
+        g.cover_size = if music_empty {
+            60.
+        } else {
+            COVER_EXPANDED_DIP * cover_scale
+        } * f;
         g.cover_radius = 18. * cover_scale * f;
         g.cover_y = music_top;
 
@@ -1158,10 +1212,20 @@ fn geometry_with_status(
         g.music_wave_y = g.cover_y;
         g.wave_x = g.music_wave_x;
         g.wave_y = g.music_wave_y;
-        g.title_x = g.cover_x + if work_area.width <= 400. { 84. } else { 97. } * f;
-        g.title_y = music_top;
-        g.title_h = 22.0 * f;
+        g.title_x = g.cover_x
+            + if music_empty {
+                78.
+            } else if narrow {
+                84.
+            } else {
+                97.
+            } * f;
+        g.title_y = music_top + if music_empty { 6. * f } else { 0. };
+        g.title_h = if music_empty { 24. } else { 22. } * f;
         g.title_w = (right_edge - g.title_x).max(60. * f);
+        if music_empty {
+            return g;
+        }
         g.wide_music_left_col = RectDip {
             x: g.cover_x,
             y: music_top,
@@ -1233,7 +1297,7 @@ fn geometry_with_status(
         let pp_w = (48.0 * f).max(MIN_BUTTON_TARGET_DIP);
         let pp_h = (46.0 * f).max(MIN_BUTTON_TARGET_DIP);
         let side = (38.0 * f).max(MIN_BUTTON_TARGET_DIP);
-        let btn_cy = ly + if !has_media { 148. } else { 168. } * f;
+        let btn_cy = ly + 168. * f;
         let tr_gap = 12. * f;
 
         g.lyric_hit = RectDip {
@@ -1329,6 +1393,22 @@ pub fn compute_geometry_for_state_with_width(
     dpi_scale: f32,
     compact_width_override_dip: f32,
 ) -> OverlayGeometry {
+    compute_geometry_with_note_measurement(
+        state,
+        work_area,
+        dpi_scale,
+        compact_width_override_dip,
+        |_| super::notes::note_unwrapped_height(&state.notes.text),
+    )
+}
+
+pub(crate) fn compute_geometry_with_note_measurement(
+    state: &AppState,
+    work_area: WorkAreaDip,
+    dpi_scale: f32,
+    compact_width_override_dip: f32,
+    measure_note: impl FnOnce(f32) -> f32,
+) -> OverlayGeometry {
     let f = state.config.scale.factor();
     let compact_width_override_dip = match state.visual_state {
         VisualState::CompactMusic if state.compact_today().is_some() => {
@@ -1361,23 +1441,18 @@ pub fn compute_geometry_for_state_with_width(
         !state.has_synced_lyrics(),
         state.hud.as_ref().map(|h| h.kind),
         state.device.peripherals.is_empty(),
-        state.tasks.total_count(),
-        state.tasks.completed_count(),
-        state.tasks.all_done(),
-        if state.today_composer.is_task() {
-            if state.today_composer.is_picker_open() {
-                3
-            } else {
-                1
+        |width| match state.active_tab {
+            PanelTab::Tasks => Some(today_panel_height_dip(state)),
+            PanelTab::ControlCenter => Some(state.control_center_height_dip),
+            PanelTab::Notes => {
+                let text_height = if state.notes.tab == super::notes::NotesTab::Note {
+                    measure_note((width - 2. * NOTE_HORIZONTAL_INSET_DIP).max(1.))
+                } else {
+                    0.
+                };
+                Some(notes_panel_height_dip(&state.notes, text_height))
             }
-        } else if state.today_composer.is_event() {
-            if state.today_composer.is_picker_open() {
-                4
-            } else {
-                2
-            }
-        } else {
-            0
+            _ => None,
         },
     );
     let timer_running = state.timer.running;
@@ -1409,14 +1484,39 @@ pub fn compute_geometry_for_state_with_width(
         let clipboard = state.notes.tab == NotesTab::Clipboard;
         let history_enabled = state.notes.history.enabled;
         let visible_rows = state.notes.history.visible().count();
+        let height = body.height / f;
+        let footer_y = height - 39.;
         let mut notes = NotesRects {
             tabs: [rect(20., 40., 68., 32.), rect(88., 40., 84., 32.)],
             action: rect(width - 22. - action_w, 44., action_w, 32.),
-            card: rect(22., 88., content, if clipboard { 128. } else { 116. }),
-            text: rect(37., 100., (content - 33.).max(1.), 92.),
-            status: rect(26., 212., (content - action_w - 8.).max(1.), 28.),
-            footer: rect(width - 22. - action_w, 212., action_w, 28.),
-            enable: rect((width - enable_w) * 0.5, 187., enable_w, 34.),
+            card: rect(
+                22.,
+                88.,
+                content,
+                if clipboard {
+                    (CLIPBOARD_ROW_HEIGHT_DIP * visible_rows as f32).max(26.)
+                } else {
+                    (height - 130.).max(1.)
+                },
+            ),
+            text: rect(
+                NOTE_HORIZONTAL_INSET_DIP,
+                100.,
+                (width - 2. * NOTE_HORIZONTAL_INSET_DIP).max(1.),
+                (height - NOTE_CHROME_HEIGHT_DIP).max(1.),
+            ),
+            status: rect(22., footer_y, (content - action_w - 8.).max(1.), 28.),
+            footer: rect(width - 22. - action_w, footer_y, action_w, 28.),
+            enable: rect(
+                (width - enable_w) * 0.5,
+                if state.notes.clipboard_error {
+                    150.
+                } else {
+                    161.
+                },
+                enable_w,
+                34.,
+            ),
             clipboard,
             history_enabled,
             has_action: if clipboard {
@@ -1429,7 +1529,7 @@ pub fn compute_geometry_for_state_with_width(
         };
         if clipboard && history_enabled {
             for i in 0..visible_rows {
-                let y = 88. + i as f32 * 42.;
+                let y = 88. + i as f32 * CLIPBOARD_ROW_HEIGHT_DIP;
                 notes.rows[i] = rect(22., y, content, 40.);
                 notes.deletes[i] = rect(width - 81., y + 4., 28., 32.);
             }
@@ -1443,10 +1543,15 @@ pub fn compute_geometry_for_state_with_width(
         use super::today::TodayTab;
         let f = g.ui_scale;
         let body = g.local_body;
+        let fx = if state.today_composer.is_open() {
+            f
+        } else {
+            body.width / TASKS_WIDTH_DIP
+        };
         let rect = |x, y, w, h| RectDip {
-            x: body.x + x * f,
+            x: body.x + x * fx,
             y: body.y + y * f,
-            width: w * f,
+            width: w * fx,
             height: h * f,
         };
         g.today.body = body;
@@ -1535,45 +1640,66 @@ pub fn compute_geometry_for_state_with_width(
             g.today.tabs = [rect(20., 40., 66., 32.), rect(86., 40., 60., 32.)];
             g.today.add = rect(356., 44., 34., 30.);
             if state.today_tab == TodayTab::Agenda {
-                if !state.calendar_syncing {
+                let events = state.visible_agenda();
+                if !state.calendar_syncing && !events.is_empty() {
                     g.today.refresh = rect(316., 44., 34., 30.);
                 }
-                if let Some(event) = state.agenda.first() {
+                if let Some(event) = events.first() {
+                    g.today.list = rect(
+                        22.,
+                        88.,
+                        378.,
+                        84. + (events.len() - 1) as f32 * TASKS_ROW_HEIGHT_DIP,
+                    );
+                    g.today.status = rect(
+                        25.,
+                        176. + (events.len() - 1) as f32 * TASKS_ROW_HEIGHT_DIP,
+                        362.,
+                        28.,
+                    );
                     if event.can_join(state.agenda_now) {
-                        g.today.join = rect(291., 133., 87., 29.);
+                        g.today.join = rect(291., 120., 87., 30.);
                     }
-                    for (i, event) in state.agenda.iter().take(3).enumerate() {
+                    for (i, event) in events.iter().enumerate() {
                         if event.editable {
                             g.today.edit_events[i] = if i == 0 {
                                 rect(
                                     22.,
                                     88.,
-                                    if g.today.join.width > 0. { 263. } else { 368. },
+                                    if g.today.join.width > 0. { 269. } else { 368. },
                                     84.,
                                 )
                             } else {
-                                rect(22., 174. + (i - 1) as f32 * 37., 368., 37.)
+                                rect(
+                                    22.,
+                                    172. + (i - 1) as f32 * TASKS_ROW_HEIGHT_DIP,
+                                    368.,
+                                    TASKS_ROW_HEIGHT_DIP,
+                                )
                             };
                         }
                     }
                 } else {
-                    g.today.calendar = rect(66., 211., 136., 32.);
-                    g.today.empty_add = rect(210., 211., 136., 32.);
+                    g.today.calendar = rect(58., 140., 140., 34.);
+                    g.today.empty_add = rect(214., 140., 140., 34.);
                 }
             } else if state.tasks.items.is_empty() {
-                g.today.empty_add = rect(143., 203., 126., 32.);
+                g.today.empty_add = rect(136., 126., 140., 34.);
             } else {
-                for i in 0..state
+                let rows = state
                     .tasks
                     .total_count()
-                    .min(super::tasks::VISIBLE_TASK_ROWS)
-                {
-                    let y = 85. + i as f32 * 37.;
-                    g.task_rows[i] = rect(22., y, 32., 37.);
-                    g.today.edit_tasks[i] = rect(54., y, 336., 37.);
+                    .min(super::tasks::VISIBLE_TASK_ROWS);
+                g.today.list = rect(22., 84., 378., rows as f32 * TASKS_ROW_HEIGHT_DIP);
+                let footer_y = 84. + rows as f32 * TASKS_ROW_HEIGHT_DIP;
+                g.today.status = rect(25., footer_y, 195., 28.);
+                for i in 0..rows {
+                    let y = 84. + i as f32 * TASKS_ROW_HEIGHT_DIP;
+                    g.task_rows[i] = rect(22., y, 32., TASKS_ROW_HEIGHT_DIP);
+                    g.today.edit_tasks[i] = rect(54., y, 336., TASKS_ROW_HEIGHT_DIP);
                 }
                 if state.tasks.completed_count() > 0 {
-                    g.task_clear_done = rect(225., 248., 165., 30.);
+                    g.task_clear_done = rect(220., footer_y, 170., 28.);
                 }
             }
         }
@@ -1941,16 +2067,13 @@ pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZo
                 .into_iter()
                 .filter(|(_, r)| r.width > 0.),
         ),
-        PanelTab::Notes => out.extend(
-            g.notes
-                .controls()
-                .filter(|(zone, _)| *zone != HitZone::NoteEditor),
-        ),
+        PanelTab::Notes => out.extend(g.notes.controls()),
         PanelTab::Tasks => {
-            out.extend(g.today.controls());
-            if g.task_clear_done.width > 0. {
-                out.push((HitZone::TaskClearDone, g.task_clear_done));
-            }
+            out.extend(
+                g.today
+                    .controls()
+                    .filter(|(zone, _)| !matches!(zone, HitZone::TodayEdit(3..))),
+            );
             if g.task_input.width > 0. {
                 out.push((HitZone::TaskInput, g.task_input));
             }
@@ -1961,9 +2084,15 @@ pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZo
                 if g.task_rows[i].width > 0. {
                     out.push((HitZone::TaskRow(i as u8), g.task_rows[i]));
                 }
+                if g.today.edit_tasks[i].width > 0. {
+                    out.push((HitZone::TodayEdit(i as u8 + 3), g.today.edit_tasks[i]));
+                }
                 if g.task_deletes[i].width > 0. {
                     out.push((HitZone::TaskDelete(i as u8), g.task_deletes[i]));
                 }
+            }
+            if g.task_clear_done.width > 0. {
+                out.push((HitZone::TaskClearDone, g.task_clear_done));
             }
         }
         _ => {}
@@ -2071,11 +2200,13 @@ mod tests {
             PanelTab::Music,
             false,
         );
-        assert!((no_media.metrics.height - MUSIC_PANEL_HEIGHT_DIP).abs() < 1e-3);
-        assert_eq!(no_media.cover_size, music.cover_size);
-        assert!(no_media.play_hit.bottom() <= no_media.local_body.bottom() - 10.0);
-        assert!(no_media.music_vol_hit.bottom() <= no_media.local_body.bottom() - 10.0);
-        assert!(no_media.lyric_hit.bottom() <= no_media.local_body.bottom() - 10.0);
+        assert_eq!(no_media.metrics.height, MUSIC_EMPTY_HEIGHT_DIP);
+        assert_eq!(no_media.cover_size, 60.);
+        assert_eq!(no_media.cover_y - no_media.local_body.y, 43.);
+        assert_eq!(no_media.play_hit, RectDip::default());
+        assert_eq!(no_media.music_vol_hit, RectDip::default());
+        assert_eq!(no_media.lyric_hit, RectDip::default());
+        assert_eq!(no_media.seek_hit, RectDip::default());
     }
 
     #[test]
@@ -2127,6 +2258,7 @@ mod tests {
             visual_state: VisualState::Expanded,
             active_tab: PanelTab::Tasks,
             active_mode: super::super::model::PanelMode::Today,
+            today_tab: super::super::today::TodayTab::Tasks,
             ..Default::default()
         };
         state.config.shape = OverlayShape::Notch;
@@ -2137,12 +2269,13 @@ mod tests {
 
         let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
         assert!((g.local_body.width - 412.0).abs() < 1e-3);
-        assert!((g.local_body.height - 292.0).abs() < 1e-3);
+        assert!((g.local_body.height - TASKS_ACTIVE_HEIGHT_DIP).abs() < 1e-3);
 
+        let bottom_row = g.task_rows[3];
         assert!(point_in_surface_contour(
             &g,
-            g.local_body.x + 28.5,
-            g.local_body.bottom() - 24.5
+            bottom_row.center_x(),
+            bottom_row.center_y()
         ));
         assert!(!point_in_surface_contour(
             &g,
@@ -2203,6 +2336,145 @@ mod tests {
         assert!((g.today.tabs[0].height - 32. * g.ui_scale).abs() < 0.001);
         assert!((g.today.tabs[1].height - 32. * g.ui_scale).abs() < 0.001);
         assert!((g.today.tabs[0].right() - g.today.tabs[1].x).abs() < 0.001);
+    }
+
+    #[test]
+    fn today_lists_follow_visible_rows_and_keep_the_top_edge_fixed() {
+        use super::super::today::{Occurrence, TodayTab};
+
+        for shape in [OverlayShape::Notch, OverlayShape::Capsule] {
+            for scale in PanelScale::ALL {
+                let mut state = AppState {
+                    panel_open: true,
+                    visual_state: VisualState::Expanded,
+                    active_tab: PanelTab::Tasks,
+                    today_tab: TodayTab::Tasks,
+                    ..Default::default()
+                };
+                state.config.shape = shape;
+                state.config.scale = scale;
+                let area = WorkAreaDip::default();
+                let dpi = 1.75;
+                let anchor = compute_geometry_for_state(&state, area, dpi).local_body.y;
+                let assert_geometry = |state: &AppState, height: f32| {
+                    let g = compute_geometry_for_state(state, area, dpi);
+                    assert_eq!(g.local_body.y, anchor);
+                    assert!((g.local_body.height - height * scale.factor()).abs() < 0.01);
+                    for (zone, rect) in interactive_controls(&g, state) {
+                        assert!(rect.bottom() <= g.local_body.bottom());
+                        assert_eq!(
+                            hit_test_local_dip(
+                                &g,
+                                rect.center_x(),
+                                rect.center_y(),
+                                PanelTab::Tasks
+                            ),
+                            zone
+                        );
+                    }
+                    g
+                };
+
+                for (count, height) in [184., 160., 197., 234., 271., 271.].into_iter().enumerate()
+                {
+                    if count > 0 {
+                        assert!(state.tasks.add_task(&format!("Task {count}")));
+                    }
+                    assert_geometry(&state, height);
+                }
+                assert!(state.tasks.scroll_by(1));
+                let mut visible_ids = state
+                    .tasks
+                    .visible_ordered()
+                    .map(|task| task.id)
+                    .collect::<Vec<_>>();
+                for id in visible_ids.drain(..) {
+                    state.tasks.toggle_task(id);
+                }
+                assert_geometry(&state, 271.);
+                state.today_tab = TodayTab::Agenda;
+                for (count, height) in [192., 218., 255., 292., 292.].into_iter().enumerate() {
+                    if count > 0 {
+                        state.agenda.push(Occurrence {
+                            uid: count.to_string(),
+                            title: format!("Event {count}"),
+                            location: String::new(),
+                            link: None,
+                            start: count as i64 * 3600,
+                            end: count as i64 * 3600 + 1800,
+                            all_day: false,
+                            editable: count % 2 == 0,
+                        });
+                    }
+                    assert_geometry(&state, height);
+                }
+                state.agenda_scroll = usize::MAX;
+                assert_eq!(state.visible_agenda()[0].uid, "2");
+                let g = assert_geometry(&state, 292.);
+                assert!(g.today.edit_events[0].width > 0.);
+                assert_eq!(g.today.edit_events[1].width, 0.);
+                assert!(g.today.edit_events[2].width > 0.);
+                state.agenda.truncate(1);
+                assert_eq!(state.visible_agenda()[0].uid, "1");
+                assert_geometry(&state, 218.);
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_geometry_tracks_consent_empty_and_visible_history() {
+        use super::super::notes::NotesTab;
+
+        let mut state = AppState {
+            panel_open: true,
+            visual_state: VisualState::Expanded,
+            active_tab: PanelTab::Notes,
+            ..Default::default()
+        };
+        state.config.scale = PanelScale::Standard;
+        state.notes.tab = NotesTab::Clipboard;
+        let geometry =
+            |state: &AppState| compute_geometry_for_state(state, WorkAreaDip::default(), 2.);
+        let consent = geometry(&state);
+        assert_eq!(consent.local_body.height, 214.);
+        assert_eq!(
+            consent.notes.hit_test(
+                consent.notes.enable.center_x(),
+                consent.notes.enable.center_y()
+            ),
+            HitZone::ClipboardEnable
+        );
+        state.notes.history.enabled = true;
+        for (rows, height) in [156., 168., 210., 252., 252.].into_iter().enumerate() {
+            if rows > 0 {
+                assert!(state
+                    .notes
+                    .history
+                    .record(format!("Entry {rows}"), rows as u64));
+            }
+            let g = geometry(&state);
+            assert_eq!(g.local_body.y, consent.local_body.y);
+            assert_eq!(g.local_body.height, height);
+            assert_eq!(
+                g.notes.rows.iter().filter(|r| r.height > 0.).count(),
+                rows.min(3)
+            );
+            for (i, row) in g.notes.rows.iter().filter(|r| r.height > 0.).enumerate() {
+                assert_eq!(
+                    g.notes.hit_test(row.center_x(), row.center_y()),
+                    HitZone::ClipboardRow(i as u8)
+                );
+                let delete = g.notes.deletes[i];
+                assert_eq!(
+                    g.notes.hit_test(delete.center_x(), delete.center_y()),
+                    HitZone::ClipboardDelete(i as u8)
+                );
+                assert!(row.bottom() <= g.notes.footer.y);
+            }
+        }
+        state.notes.history.scroll_by(1);
+        state.notes.history.clear();
+        assert_eq!(geometry(&state).local_body.height, 156.);
     }
 
     #[test]

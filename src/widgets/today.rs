@@ -45,12 +45,12 @@ impl IslandWidget for TodayWidget {
         })
     }
 
-    fn layout_spec(&self, _state: &AppState) -> WidgetLayoutSpec {
+    fn layout_spec(&self, state: &AppState) -> WidgetLayoutSpec {
         WidgetLayoutSpec {
             compact_width: 190.0,
             compact_height: 36.0,
             expanded_width: 412.0,
-            expanded_height: 292.0,
+            expanded_height: crate::core::layout::today_panel_height_dip(state),
         }
     }
 

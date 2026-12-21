@@ -25,7 +25,7 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KNO
 
 use crate::core::model::{
     AppConfig, FullscreenStyle, IslandOpenMode, Language, OverlayShape, PanelMode, PanelScale,
-    PanelTab, SurfaceSkin, DEFAULT_HOVER_OPEN_DELAY_MS, DEFAULT_PICKER_ORDER, DEFAULT_WIDGET_ORDER,
+    PanelTab, SurfaceSkin, DEFAULT_HOVER_OPEN_DELAY_MS, DEFAULT_WIDGET_ORDER,
 };
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -50,7 +50,7 @@ struct ConfigDto<'a> {
     surface_skin: SurfaceSkin,
     widget_order: [PanelTab; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
-    picker_order: Option<[PanelMode; 4]>,
+    picker_order: Option<Vec<PanelMode>>,
     version: u32,
     shape: &'a str,
     scale: &'a str,
@@ -104,7 +104,7 @@ impl<'a> ConfigDto<'a> {
             version: SETTINGS_SCHEMA_VERSION,
             surface_skin: cfg.surface_skin,
             widget_order: cfg.widget_order,
-            picker_order: cfg.picker_order,
+            picker_order: cfg.picker_order.clone(),
             shape,
             scale,
             hide_when_idle: cfg.hide_when_idle,
@@ -135,7 +135,7 @@ impl<'a> ConfigDto<'a> {
             clipboard_enabled: cfg.clipboard_enabled,
             disabled_widgets: AppConfig::sanitize_disabled_widgets(
                 &cfg.disabled_widgets,
-                cfg.picker_modes(),
+                &cfg.picker_modes(),
             ),
         }
     }
@@ -265,8 +265,14 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
     }
     if let Some(order) = obj
         .get("picker_order")
-        .and_then(|v| serde_json::from_value::<[PanelMode; 4]>(v.clone()).ok())
-        .filter(|order| DEFAULT_PICKER_ORDER.iter().all(|mode| order.contains(mode)))
+        .and_then(|v| v.as_array())
+        .map(|order| {
+            order
+                .iter()
+                .filter_map(|mode| serde_json::from_value(mode.clone()).ok())
+                .collect::<Vec<_>>()
+        })
+        .filter(|order| order.iter().any(|mode: &PanelMode| mode.implemented()))
     {
         cfg.picker_order = Some(order);
     }
@@ -394,10 +400,10 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
             .iter()
             .filter_map(|v| serde_json::from_value::<PanelMode>(v.clone()).ok())
             .collect();
-        cfg.disabled_widgets = AppConfig::sanitize_disabled_widgets(&parsed, cfg.picker_modes());
+        cfg.disabled_widgets = AppConfig::sanitize_disabled_widgets(&parsed, &cfg.picker_modes());
     } else {
         cfg.disabled_widgets =
-            AppConfig::sanitize_disabled_widgets(&cfg.disabled_widgets, cfg.picker_modes());
+            AppConfig::sanitize_disabled_widgets(&cfg.disabled_widgets, &cfg.picker_modes());
     }
 
     LoadedSettings {
@@ -650,6 +656,48 @@ mod tests {
     }
 
     #[test]
+    fn migrates_legacy_picker_and_preserves_explicit_notes_and_control_center_order() {
+        use PanelMode::*;
+        let dir = temp_test_dir("control_center_order");
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"picker_order":["Today","Notes","Music","Focus"]}"#,
+        )
+        .unwrap();
+        let fallback = AppConfig::default();
+        let legacy = load_config_from_path(&path, &fallback);
+        assert_eq!(
+            legacy.picker_modes(),
+            [Today, Notes, Music, Focus, ControlCenter]
+        );
+        assert_eq!(
+            legacy.enabled_picker_modes(),
+            [Today, Music, Focus, ControlCenter]
+        );
+
+        fs::write(
+            &path,
+            r#"{"widget_order":["time","device","music"],"disabled_widgets":[]}"#,
+        )
+        .unwrap();
+        let mut saved = load_config_from_path(&path, &fallback);
+        assert_eq!(
+            saved.enabled_picker_modes(),
+            [Focus, Music, Today, Notes, ControlCenter]
+        );
+        saved.picker_order = Some(vec![Today, ControlCenter, Notes, Music, Focus]);
+        assert!(save_config_to_path(&path, &saved));
+        let restored = load_config_from_path(&path, &fallback);
+        assert_eq!(
+            restored.enabled_picker_modes(),
+            [Today, ControlCenter, Notes, Music, Focus]
+        );
+        assert!(restored.disabled_widgets.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn scale_migrates_auto_to_standard() {
         use PanelScale::*;
         assert_eq!(AppConfig::default().scale, Small);
@@ -711,7 +759,7 @@ mod tests {
         AppConfig {
             surface_skin: SurfaceSkin::WarmPaper,
             widget_order: [PanelTab::Device, PanelTab::Music, PanelTab::Time],
-            picker_order: Some([
+            picker_order: Some(vec![
                 PanelMode::Notes,
                 PanelMode::Music,
                 PanelMode::Today,
@@ -856,7 +904,7 @@ mod tests {
         .unwrap();
         let legacy = load_config_from_path(&legacy_path, &AppConfig::default());
         assert!(!legacy.clipboard_enabled);
-        assert!(legacy.disabled_widgets.is_empty());
+        assert_eq!(legacy.disabled_widgets, vec![PanelMode::Notes]);
         assert_eq!(legacy.open_mode, IslandOpenMode::Hover);
         assert!(!legacy.auto_hide_maximized);
         assert!(!legacy.auto_hide_fullscreen);

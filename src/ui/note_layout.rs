@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::Arc};
+use std::{cell::RefCell, ops::Range, sync::Arc};
 
 use windows::{
     core::{w, Result},
@@ -6,10 +6,27 @@ use windows::{
 };
 
 const FONT_SIZE: f32 = 14.;
-pub(crate) const LINE_HEIGHT: f32 = 23.;
+pub(crate) use crate::core::notes::NOTE_LINE_HEIGHT_DIP as LINE_HEIGHT;
 
 thread_local! {
     static WRITE: Option<IDWriteFactory> = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok() };
+    static MEASURED_NOTE: RefCell<Option<(Arc<str>, f32, f32)>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn measured_height(text: &Arc<str>, width: f32) -> f32 {
+    MEASURED_NOTE.with_borrow_mut(|cached| {
+        if let Some((previous, previous_width, height)) = cached {
+            if Arc::ptr_eq(previous, text) && *previous_width == width {
+                return *height;
+            }
+        }
+        let height = NoteLayout::open(text, width).map_or_else(
+            || crate::core::notes::note_unwrapped_height(text),
+            |layout| layout.height(),
+        );
+        *cached = Some((text.clone(), width, height));
+        height
+    })
 }
 
 #[derive(Clone, PartialEq)]
@@ -54,11 +71,15 @@ impl<'a> NoteLayout<'a> {
     }
 
     pub fn max_scroll(&self, viewport: f32) -> f32 {
+        (self.height() - viewport).max(0.)
+    }
+
+    pub fn height(&self) -> f32 {
         let mut metrics = DWRITE_TEXT_METRICS::default();
         if unsafe { self.native.GetMetrics(&mut metrics) }.is_err() {
-            return 0.;
+            return crate::core::notes::note_unwrapped_height(self.text);
         }
-        (metrics.height - viewport).max(0.)
+        metrics.height
     }
 
     fn byte_position(&self, wide: u32) -> usize {
@@ -165,5 +186,45 @@ mod tests {
         assert!(layout.max_scroll(LINE_HEIGHT) >= LINE_HEIGHT * 2.);
         let (x, y) = layout.caret_point('🍵'.len_utf8());
         assert_eq!(layout.hit(x, y + LINE_HEIGHT / 2.), '🍵'.len_utf8());
+    }
+
+    #[test]
+    fn notes_geometry_grows_with_wrapped_text_and_caps_the_viewport() {
+        use crate::core::model::{AppState, PanelScale, PanelTab, VisualState};
+        use crate::shell::geometry::{compute_geometry_for_state, WorkAreaDip};
+
+        let mut state = AppState {
+            active_tab: PanelTab::Notes,
+            visual_state: VisualState::Expanded,
+            panel_open: true,
+            ..Default::default()
+        };
+        state.config.scale = PanelScale::Standard;
+        state.notes.editing = true;
+        state.notes.text = "Catatan singkat".into();
+        let area = WorkAreaDip::default();
+        let one = compute_geometry_for_state(&state, area, 1.);
+        assert_eq!(one.local_body.height, 194.);
+
+        state.notes.text = "First line\nBaris kedua\nThird line".into();
+        state.notes.editing = false;
+        let three = compute_geometry_for_state(&state, area, 2.);
+        assert_eq!(three.local_body.height, 214.);
+        assert_eq!(three.local_body.y, one.local_body.y);
+        assert_eq!(three.notes.text.height, LINE_HEIGHT * 3.);
+
+        state.notes.text = "Catatan panjang untuk melihat perubahan tinggi. "
+            .repeat(20)
+            .into();
+        let wrapped = compute_geometry_for_state(&state, area, 2.);
+        assert_eq!(wrapped.local_body.height, 252.);
+        assert!(
+            NoteLayout::open(&state.notes.text, wrapped.notes.text.width)
+                .unwrap()
+                .max_scroll(wrapped.notes.text.height)
+                > 0.
+        );
+        assert!(wrapped.notes.text.bottom() <= wrapped.notes.card.bottom());
+        assert!(wrapped.notes.card.bottom() <= wrapped.notes.footer.y);
     }
 }

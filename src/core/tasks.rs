@@ -84,7 +84,7 @@ impl TaskListState {
         }
     }
 
-    fn max_scroll_offset(&self) -> usize {
+    pub(crate) fn max_scroll_offset(&self) -> usize {
         self.items.len().saturating_sub(VISIBLE_TASK_ROWS)
     }
 

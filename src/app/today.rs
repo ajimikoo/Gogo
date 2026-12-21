@@ -73,7 +73,19 @@ impl Host {
             .chain(&self.store.imported)
             .cloned()
             .collect();
-        state.agenda = today::upcoming_marked(&self.store.manual, &other, state.agenda_now);
+        let agenda = today::upcoming_marked(&self.store.manual, &other, state.agenda_now);
+        if state.agenda_scroll > 0 {
+            if let Some(current) = state.visible_agenda().first() {
+                if let Some(index) = agenda
+                    .iter()
+                    .position(|event| event.uid == current.uid && event.start == current.start)
+                {
+                    state.agenda_scroll = index;
+                }
+            }
+        }
+        state.agenda = agenda;
+        state.agenda_scroll = state.agenda_scroll.min(state.agenda_max_scroll());
         state.calendar_syncing = self.syncing || self.importing;
         state.calendar_status = self.status;
         state.calendar_synced_at = self.store.synced_at;
@@ -93,6 +105,39 @@ impl Host {
 }
 
 impl App {
+    pub(super) fn scroll_today(&mut self, delta: i32) {
+        let state = self.sm.state();
+        if state.today_tab == TodayTab::Tasks {
+            let tasks = &state.tasks;
+            let next = tasks
+                .scroll_offset
+                .saturating_add_signed(delta as isize)
+                .min(tasks.max_scroll_offset());
+            if next != tasks.scroll_offset {
+                self.invalidate_row_targets(|zone| {
+                    matches!(zone, HitZone::TaskRow(_) | HitZone::TodayEdit(3..))
+                });
+                self.dispatch(TaskScrollDelta(delta));
+            }
+        } else {
+            let offset = state
+                .agenda_scroll
+                .saturating_add_signed(delta as isize)
+                .min(state.agenda_max_scroll());
+            if offset != state.agenda_scroll {
+                self.sm.state_mut().agenda_scroll = offset;
+                self.invalidate_agenda_targets();
+                self.redraw_today();
+            }
+        }
+    }
+
+    fn invalidate_agenda_targets(&mut self) {
+        self.invalidate_row_targets(|zone| {
+            matches!(zone, HitZone::TodayJoin | HitZone::TodayEdit(0..=2))
+        });
+    }
+
     pub(super) fn redraw_today(&mut self) {
         if self.sm.state().active_tab == PanelTab::Tasks && !self.sm.state().mode_grid_open {
             self.ui_content_dirty = true;
@@ -490,6 +535,7 @@ impl App {
                 return true;
             }
             HitZone::TodayAgenda | HitZone::TodayTasks => {
+                self.task_wheel_accum = 0;
                 let mut next = self.today.store.clone();
                 next.tab = if zone == HitZone::TodayAgenda {
                     TodayTab::Agenda
@@ -523,7 +569,7 @@ impl App {
             }
             HitZone::TodayJoin => {
                 if let Some(event) = state
-                    .agenda
+                    .visible_agenda()
                     .first()
                     .filter(|event| event.can_join(today::wall_now()))
                 {
@@ -555,7 +601,7 @@ impl App {
             }
             HitZone::TodayEdit(index @ 0..=2) => {
                 let Some(event) = state
-                    .agenda
+                    .visible_agenda()
                     .get(index as usize)
                     .filter(|event| event.editable)
                 else {
@@ -804,24 +850,19 @@ impl App {
     }
 
     pub(super) fn refresh_today(&mut self) {
+        let state = self.sm.state();
+        let previous = (state.visual_state == VisualState::Expanded
+            && state.active_tab == PanelTab::Tasks
+            && state.today_tab == TodayTab::Agenda
+            && !state.mode_grid_open
+            && !state.today_composer.is_open())
+        .then(|| state.visible_agenda().to_vec());
         self.today.project(self.sm.state_mut());
-        let after = self.geometry();
-        let t = now();
-        let current = self.motion.sample(t);
-        if (current.width - after.metrics.width).abs() > 0.5
-            || (current.height - after.metrics.height).abs() > 0.5
+        if previous
+            .as_deref()
+            .is_some_and(|events| events != self.sm.state().visible_agenda())
         {
-            let s = self.sm.state();
-            self.motion.retarget(
-                &after.metrics,
-                after.shape,
-                after.visible,
-                false,
-                false,
-                s.config.slow_motion,
-                s.effective_reduced_motion(),
-                t,
-            );
+            self.invalidate_agenda_targets();
         }
         self.ui_content_dirty = true;
         self.dispatch(TickTimers);

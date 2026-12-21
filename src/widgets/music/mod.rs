@@ -89,6 +89,8 @@ impl IslandWidget for MusicWidget {
             },
             expanded_height: if wide {
                 EXPANDED_MUSIC_LYRICS_HEIGHT_DIP
+            } else if state.media.is_none() {
+                crate::core::layout::MUSIC_EMPTY_HEIGHT_DIP
             } else {
                 EXPANDED_MUSIC_HEIGHT_DIP
             },

@@ -4,6 +4,11 @@ pub const MAX_NOTE_BYTES: usize = 64 * 1024;
 pub const MAX_CLIPBOARD_UNITS: usize = 16 * 1024;
 pub const HISTORY_LIMIT: usize = 10;
 pub const VISIBLE_CLIPBOARD_ROWS: usize = 3;
+pub const NOTE_LINE_HEIGHT_DIP: f32 = 23.;
+
+pub fn note_unwrapped_height(text: &str) -> f32 {
+    NOTE_LINE_HEIGHT_DIP * (text.bytes().filter(|&byte| byte == b'\n').count() + 1) as f32
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NotesTab {

@@ -149,7 +149,7 @@ impl UiLayout {
                 w: g.title_w,
                 h: g.title_h,
             },
-            subtitle_y: (g.title_y - b.y) + 23.0 * f,
+            subtitle_y: (g.title_y - b.y) + if g.has_media { 23. } else { 27. } * f,
             lyric_box: rel(g.lyric_rect),
             time_elapsed_x: g.time_elapsed_x - b.x,
             time_duration_x: g.time_duration_x - b.x,
@@ -404,6 +404,7 @@ impl std::fmt::Debug for NotesView {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
+    pub(crate) control_center: Option<super::control_center::View>,
     pub motion_state: crate::core::motion::MotionState,
     pub slow_motion: bool,
     pub pressed: crate::core::layout::HitZone,
@@ -443,6 +444,8 @@ pub struct UiState {
     pub today_tab: crate::core::today::TodayTab,
     pub today_composer: crate::core::today::TodayComposer,
     pub agenda: Vec<crate::core::today::Occurrence>,
+    pub agenda_scroll: usize,
+    pub agenda_max_scroll: usize,
     pub agenda_now: i64,
     pub calendar_syncing: bool,
     pub calendar_status: Option<bool>,
@@ -529,6 +532,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            control_center: None,
             hovered_zone: crate::core::layout::HitZone::Outside,
             reduced_motion: false,
             motion_state: Default::default(),
@@ -554,6 +558,8 @@ impl Default for UiState {
             today_tab: Default::default(),
             today_composer: Default::default(),
             agenda: Vec::new(),
+            agenda_scroll: 0,
+            agenda_max_scroll: 0,
             agenda_now: 0,
             calendar_syncing: false,
             calendar_status: None,

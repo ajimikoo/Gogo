@@ -4,6 +4,7 @@
 //! requirements, presentation helpers, monotonic update scheduling, and
 //! scheduled task dispatch. Widgets never own or manipulate the main Win32 HWND.
 
+pub mod control_center;
 pub mod device;
 pub mod music;
 pub mod notes;
@@ -15,6 +16,7 @@ use crate::runtime::lifecycle::WidgetLifecycle;
 use crate::runtime::registry::{WidgetDescriptor, PRODUCTION_WIDGETS};
 use crate::runtime::scheduler::{DeadlineScheduler, TaskPriority};
 
+pub use control_center::ControlCenterWidget;
 pub use device::DeviceWidget;
 pub use music::MusicWidget;
 pub use notes::NotesWidget;
@@ -173,6 +175,7 @@ pub struct BuiltInWidgets {
     pub device: DeviceWidget,
     pub today: TodayWidget,
     pub notes: NotesWidget,
+    pub control_center: ControlCenterWidget,
 }
 
 impl BuiltInWidgets {
@@ -183,6 +186,7 @@ impl BuiltInWidgets {
             device: DeviceWidget::new(),
             today: TodayWidget::new(),
             notes: NotesWidget,
+            control_center: ControlCenterWidget,
         }
     }
 
@@ -194,13 +198,14 @@ impl BuiltInWidgets {
         PRODUCTION_WIDGETS.entries().len()
     }
 
-    pub fn as_refs(&self) -> [&dyn IslandWidget; 5] {
+    pub fn as_refs(&self) -> [&dyn IslandWidget; 6] {
         [
             &self.music,
             &self.time,
             &self.device,
             &self.today,
             &self.notes,
+            &self.control_center,
         ]
     }
 }
@@ -222,13 +227,14 @@ impl WidgetRuntime {
         rt.register(Box::new(DeviceWidget::new()));
         rt.register(Box::new(TodayWidget::new()));
         rt.register(Box::new(NotesWidget));
+        rt.register(Box::new(ControlCenterWidget));
         rt
     }
 
     /// Empty runtime (useful for isolated tests or custom widget sets).
     pub fn empty() -> Self {
         Self {
-            widgets: Vec::with_capacity(5),
+            widgets: Vec::with_capacity(6),
             scratch_entries: Vec::with_capacity(8),
             scratch_active_locals: Vec::with_capacity(8),
         }
@@ -632,8 +638,8 @@ mod tests {
         let mut rt = WidgetRuntime::production();
         assert_eq!(
             rt.len(),
-            5,
-            "production build starts with Music, Time, Device, Tasks, Notes"
+            6,
+            "production build includes the five picker widgets and the device HUD source"
         );
 
         let enabled = Rc::new(Cell::new(true));

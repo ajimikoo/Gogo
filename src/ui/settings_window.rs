@@ -101,9 +101,30 @@ const ID_WROW_0_TOG: i32 = 3320;
 const ID_WROW_1_TOG: i32 = 3321;
 const ID_WROW_2_TOG: i32 = 3322;
 const ID_WROW_3_TOG: i32 = 3323;
-const WROW_UP_IDS: [i32; 4] = [ID_WROW_0_UP, ID_WROW_1_UP, ID_WROW_2_UP, ID_WROW_3_UP];
-const WROW_DN_IDS: [i32; 4] = [ID_WROW_0_DN, ID_WROW_1_DN, ID_WROW_2_DN, ID_WROW_3_DN];
-const WROW_TOG_IDS: [i32; 4] = [ID_WROW_0_TOG, ID_WROW_1_TOG, ID_WROW_2_TOG, ID_WROW_3_TOG];
+const ID_WROW_4_UP: i32 = 3309;
+const ID_WROW_4_DN: i32 = 3325;
+const ID_WROW_4_TOG: i32 = 3324;
+const WROW_UP_IDS: [i32; 5] = [
+    ID_WROW_0_UP,
+    ID_WROW_1_UP,
+    ID_WROW_2_UP,
+    ID_WROW_3_UP,
+    ID_WROW_4_UP,
+];
+const WROW_DN_IDS: [i32; 5] = [
+    ID_WROW_0_DN,
+    ID_WROW_1_DN,
+    ID_WROW_2_DN,
+    ID_WROW_3_DN,
+    ID_WROW_4_DN,
+];
+const WROW_TOG_IDS: [i32; 5] = [
+    ID_WROW_0_TOG,
+    ID_WROW_1_TOG,
+    ID_WROW_2_TOG,
+    ID_WROW_3_TOG,
+    ID_WROW_4_TOG,
+];
 
 const ID_CHK_LYRICS: i32 = 3310;
 const ID_CHK_LYRICS_ONLINE: i32 = 3311;
@@ -537,7 +558,7 @@ pub struct SettingsState {
     pub shape: i32,
     pub skin: i32,
     pub widget_order: [PanelTab; 3],
-    pub picker_order: [PanelMode; 4],
+    pub picker_order: Vec<PanelMode>,
     pub disabled_widgets: Vec<PanelMode>,
     pub scale: i32,
     pub language: i32,
@@ -575,8 +596,8 @@ impl Default for SettingsState {
             shape: 0,
             skin: 0,
             widget_order: [PanelTab::Music, PanelTab::Time, PanelTab::Device],
-            picker_order: DEFAULT_PICKER_ORDER,
-            disabled_widgets: Vec::new(),
+            picker_order: DEFAULT_PICKER_ORDER.to_vec(),
+            disabled_widgets: vec![PanelMode::Notes],
             scale: 2,
             language: 0,
             hide_when_idle: false,
@@ -852,6 +873,9 @@ const PAGES: [&[i32]; 5] = [
         ID_WROW_3_UP,
         ID_WROW_3_DN,
         ID_WROW_3_TOG,
+        ID_WROW_4_UP,
+        ID_WROW_4_DN,
+        ID_WROW_4_TOG,
         ID_CHK_LYRICS,
         ID_CHK_LYRICS_ONLINE,
     ],
@@ -954,8 +978,8 @@ fn control_rect_dip(id: i32) -> Option<LayoutRect> {
         ID_BTN_RESET => r(12., LOGICAL_HEIGHT - 50., 174., 34.),
         ID_BTN_MONITOR => r(RIGHT - 186., 527., 186., 26.),
         ID_CHK_REDUCED => toggle(628.),
-        ID_CHK_LYRICS => toggle(407.),
-        ID_CHK_LYRICS_ONLINE => toggle(455.),
+        ID_CHK_LYRICS => toggle(461.),
+        ID_CHK_LYRICS_ONLINE => toggle(509.),
         ID_CAL_URL_EDIT => r(INNER_X + 10., 138., 456., 18.),
         ID_CAL_SYNC_NOW => r(724., 132., 86., 30.),
         ID_CAL_SAVE_URL => r(INNER_X, 167., 74., 24.),
@@ -1068,7 +1092,7 @@ impl WindowHost {
     fn max_scroll_for_tab(&self, tab: SettingsTab) -> f32 {
         let h = match tab {
             SettingsTab::Appearance => 692.,
-            SettingsTab::Widget => 502.,
+            SettingsTab::Widget => 556.,
             SettingsTab::Today => 400.,
             SettingsTab::Behavior => 596.,
             SettingsTab::About => self.about_layout().content_height,
@@ -1108,7 +1132,7 @@ impl WindowHost {
             }
             ID_BTN_RESET => Some(LayoutRect::new(12., self.height.get() - 50., 174., 34.)),
             ID_BTN_RELEASE if !self.state.borrow().sidebar_update_enabled => None,
-            ID_WROW_0_UP | ID_WROW_3_DN => None,
+            ID_WROW_0_UP | ID_WROW_4_DN => None,
             _ => control_rect_dip(id),
         }
     }
@@ -1571,7 +1595,7 @@ impl WindowHost {
                     !(is_on && enabled_widget_count <= 1)
                 }
                 id if WROW_UP_IDS.contains(&id) => id != ID_WROW_0_UP,
-                id if WROW_DN_IDS.contains(&id) => id != ID_WROW_3_DN,
+                id if WROW_DN_IDS.contains(&id) => id != ID_WROW_4_DN,
                 ID_CAL_SAVE_URL => self.edit_has_text.get() && !state.calendar.is_busy(),
                 ID_CAL_REMOVE_URL | ID_CAL_SYNC_NOW | ID_CAL_AUTO_REFRESH => {
                     state.calendar.configured && !state.calendar.is_busy()
@@ -2566,7 +2590,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     }
                     id if WROW_DN_IDS.contains(&id) => {
                         let idx = WROW_DN_IDS.iter().position(|v| *v == id).unwrap();
-                        if idx + 1 < 4 {
+                        if idx + 1 < WROW_DN_IDS.len() {
                             host.emit(SettingsAction::MoveWidgetOrder(idx, idx + 1));
                         }
                     }
@@ -3583,7 +3607,8 @@ mod tests {
         assert!(!shown(ID_WROW_0_UP));
         assert!(shown(ID_WROW_0_DN));
         assert!(shown(ID_WROW_3_UP));
-        assert!(!shown(ID_WROW_3_DN));
+        assert!(shown(ID_WROW_3_DN));
+        assert!(!shown(ID_WROW_4_DN));
         assert!(enabled(ID_CHK_LYRICS));
         assert!(enabled(ID_CHK_LYRICS_ONLINE));
 
@@ -3609,7 +3634,12 @@ mod tests {
 
         // When only Focus remains enabled, Focus toggle is disabled so last widget cannot turn off.
         settings.apply(&SettingsState {
-            disabled_widgets: vec![PanelMode::Music, PanelMode::Today, PanelMode::Notes],
+            disabled_widgets: vec![
+                PanelMode::Music,
+                PanelMode::Today,
+                PanelMode::Notes,
+                PanelMode::ControlCenter,
+            ],
             ..Default::default()
         });
         assert!(!enabled(ID_WROW_1_TOG));

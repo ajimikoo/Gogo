@@ -37,8 +37,13 @@ pub fn compute_geometry_for_state_with_width(
     } else {
         compact_width
     };
-    let mut geometry =
-        crate::core::layout::compute_geometry_for_state_with_width(state, area, dpi, width);
+    let mut geometry = crate::core::layout::compute_geometry_with_note_measurement(
+        state,
+        area,
+        dpi,
+        width,
+        |text_width| crate::ui::note_layout::measured_height(&state.notes.text, text_width),
+    );
     if state.visual_state == VisualState::Expanded
         && state.active_tab == crate::core::model::PanelTab::Time
         && area.width <= 400.

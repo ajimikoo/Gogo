@@ -46,10 +46,11 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         build_composer(b, u, f, light, fg, muted);
         return;
     }
+    let fx = u.body_w / crate::core::layout::TASKS_WIDTH_DIP;
     let rect = |x: f32, y: f32, w: f32, h: f32| UiRect {
-        x: x * f,
+        x: x * fx,
         y: y * f,
-        w: w * f,
+        w: w * fx,
         h: h * f,
     };
     let body = if u.today.body.width > 0. {
@@ -125,7 +126,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             ElementId::TodayPlate(2),
             add,
             cta_bg,
-            10. * f,
+            17. * f,
             None,
             RevealGroup::Controls,
         );
@@ -150,31 +151,21 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             label_w(
                 b,
                 5,
-                rect(22., 124., 368., 24.),
+                rect(22., 88., 368., 24.),
                 tr("No tasks yet", "Belum ada tugas"),
                 16. * f,
                 600,
                 fg,
                 TextAlign::Center,
             );
-            label_w(
-                b,
-                6,
-                rect(22., 153., 368., 22.),
-                tr(
-                    "Capture a task now. Set a date later.",
-                    "Catat tugas sekarang. Atur tenggat nanti.",
-                ),
-                13. * f,
-                400,
-                muted,
-                TextAlign::Center,
-            );
             return;
         }
         for (i, task) in u.tasks.visible_ordered().enumerate() {
-            let y = 85. + i as f32 * 37.;
-            let r = rect(27., y + 10., 16., 16.);
+            let y = 84. + i as f32 * crate::core::layout::TASKS_ROW_HEIGHT_DIP;
+            let r = UiRect {
+                w: 16. * f,
+                ..rect(27., y + 10., 16., 16.)
+            };
             let row = i as u8;
             if task.done {
                 let done_green = if light {
@@ -230,31 +221,20 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         }
         let completed = u.tasks.completed_count();
         let total = u.tasks.total_count();
-        if total > crate::core::tasks::VISIBLE_TASK_ROWS {
-            let track_h = crate::core::tasks::VISIBLE_TASK_ROWS as f32 * 37.;
-            let thumb_h =
-                ((crate::core::tasks::VISIBLE_TASK_ROWS as f32 / total as f32) * track_h).max(20.);
-            let max_scroll = total - crate::core::tasks::VISIBLE_TASK_ROWS;
-            let offset = u.tasks.scroll_offset.min(max_scroll) as f32;
-            let thumb_y = 85. + (track_h - thumb_h) * (offset / max_scroll as f32);
-            let thumb_color = if light {
-                (25, 25, 31, 68)
-            } else {
-                (255, 255, 255, 72)
-            };
-            b.pill(
-                ElementId::TodayPlate(9),
-                rect(396., thumb_y, 3., thumb_h),
-                thumb_color,
-                1.5 * f,
-                None,
-                RevealGroup::Controls,
-            );
-        }
+        let visible = crate::core::tasks::VISIBLE_TASK_ROWS;
+        scrollbar(
+            b,
+            local(u.today.list),
+            f,
+            light,
+            visible,
+            u.tasks.scroll_offset,
+            total.saturating_sub(visible),
+        );
         label_w(
             b,
             5,
-            rect(25., 250., 195., 26.),
+            local(u.today.status),
             if u.indonesian {
                 format!("{completed} dari {total} selesai")
             } else {
@@ -266,15 +246,10 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             TextAlign::Left,
         );
         if completed > 0 {
-            let clear_r = if u.layout.task_clear_done.w > 0. {
-                u.layout.task_clear_done
-            } else {
-                rect(225., 248., 165., 30.)
-            };
             label_w(
                 b,
                 6,
-                clear_r,
+                u.layout.task_clear_done,
                 tr("Clear completed", "Hapus yang selesai"),
                 12. * f,
                 400,
@@ -285,7 +260,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         return;
     }
 
-    if u.calendar_syncing {
+    if u.calendar_syncing && !u.agenda.is_empty() {
         label(
             b,
             3,
@@ -295,7 +270,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             muted,
             TextAlign::Center,
         );
-    } else {
+    } else if u.today.refresh.width > 0. {
         label(
             b,
             3,
@@ -333,7 +308,12 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         label_w(
             b,
             31,
-            rect(34., 113., 344., 26.),
+            rect(
+                34.,
+                113.,
+                if u.today.join.width > 0. { 250. } else { 344. },
+                26.,
+            ),
             &next.title,
             16. * f,
             600,
@@ -390,7 +370,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         }
         for (idx, event) in u.agenda.iter().skip(1).enumerate() {
             let i = idx as u8;
-            let y = 174. + idx as f32 * 37.;
+            let y = 172. + idx as f32 * crate::core::layout::TASKS_ROW_HEIGHT_DIP;
             label(
                 b,
                 10 + 2 * i,
@@ -410,18 +390,20 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
                 TextAlign::Left,
             );
         }
-    } else {
-        b.glyph(
-            ElementId::TodayIcon(0),
-            rect(195., 101., 22., 22.),
-            GlyphKind::Calendar,
-            muted,
-            RevealGroup::Primary,
+        scrollbar(
+            b,
+            local(u.today.list),
+            f,
+            light,
+            u.agenda.len(),
+            u.agenda_scroll,
+            u.agenda_max_scroll,
         );
+    } else {
         label_w(
             b,
             5,
-            rect(22., 134., 368., 24.),
+            rect(22., 88., 368., 24.),
             tr("No upcoming events", "Tidak ada acara mendatang"),
             16. * f,
             600,
@@ -431,11 +413,17 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         label_w(
             b,
             6,
-            rect(22., 164., 368., 22.),
-            tr(
-                "Connect a calendar or add an event.",
-                "Hubungkan kalender atau tambahkan acara.",
-            ),
+            rect(22., 112., 368., 22.),
+            if u.calendar_syncing {
+                tr("Refreshing calendar…", "Menyegarkan kalender…")
+            } else if u.calendar_status == Some(false) {
+                tr("Calendar refresh failed", "Gagal menyegarkan kalender")
+            } else {
+                tr(
+                    "Connect a calendar or add an event.",
+                    "Hubungkan kalender atau tambahkan acara.",
+                )
+            },
             13. * f,
             400,
             muted,
@@ -446,7 +434,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             ElementId::TodayPlate(5),
             r,
             plate,
-            10. * f,
+            17. * f,
             None,
             RevealGroup::Controls,
         );
@@ -459,6 +447,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             fg,
             TextAlign::Center,
         );
+        return;
     }
     let status = if u.calendar_status == Some(false) {
         Some(tr("Calendar refresh failed", "Gagal menyegarkan kalender").into())
@@ -475,7 +464,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         label_w(
             b,
             18,
-            rect(25., 250., 362., 26.),
+            local(u.today.status),
             status,
             11. * f,
             400,
@@ -483,6 +472,38 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             TextAlign::Left,
         );
     }
+}
+
+fn scrollbar(
+    b: &mut SceneBuilder,
+    list: UiRect,
+    scale: f32,
+    light: bool,
+    visible: usize,
+    offset: usize,
+    max_scroll: usize,
+) {
+    if max_scroll == 0 {
+        return;
+    }
+    let height = (list.h * visible as f32 / (visible + max_scroll) as f32).max(20. * scale);
+    b.pill(
+        ElementId::TodayPlate(9),
+        UiRect {
+            x: list.x + list.w - 4. * scale,
+            y: list.y + (list.h - height) * offset.min(max_scroll) as f32 / max_scroll as f32,
+            w: 3. * scale,
+            h: height,
+        },
+        if light {
+            (25, 25, 31, 68)
+        } else {
+            (255, 255, 255, 72)
+        },
+        1.5 * scale,
+        None,
+        RevealGroup::Controls,
+    );
 }
 
 pub(super) fn countdown(seconds: i64, indonesian: bool) -> String {
