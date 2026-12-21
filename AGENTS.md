@@ -12,6 +12,7 @@ GogoIsland is a **single-implementation Rust Native Windows desktop application*
 - **Settings UI**: Pure Win32 dark-mode native dialog (`src/ui/settings_window.rs`)
 - **Visual Identity**: **Laguna** — Apple macOS / iOS inspired Dynamic Island
 - **UI/UX reference**: Always start with Apple's Human Interface Guidelines and native Apple controls when designing or revising UI. Use macOS for desktop controls and interactions, and iOS for Dynamic Island layouts and motion. Adapt spacing, typography, feedback, and accessibility to native Windows input and display scaling.
+- **Mockup-first workflow (Widgets & Settings)**: Keep **all** widget and Settings mockups in the single canonical FigCraft file `C:\Users\ajimiko\Documents\ArtCraft\Agents\FigCraft\Gogo.figcraft` (one page per area: `Music`, `Focus`, `Today`, `Notes & Clipboard`, `Settings`, `System & HUDs`, `Brand Guidelines` — do not scatter extra `.figcraft` files). Whenever changing UI/UX on any widget **or** the Settings window (`src/ui/settings_window.rs`, `src/ui/settings_window/paint.rs`), **always update the mockup in `Gogo.figcraft` first, present it, and wait for the project owner's confirmation before editing application code.**
 
 ### Prohibited Dependencies & Patterns
 Do **not** introduce:
