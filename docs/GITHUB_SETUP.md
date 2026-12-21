@@ -18,10 +18,10 @@ Daftar pengaturan ini tidak dapat diubah oleh coding agent secara otomatis dan p
    - Buat Environment bernama `release-publish` di **Settings → Environments**.
    - Disarankan mengaktifkan *Required reviewers* (pemilik repositori) dan membatasi *Deployment branches* hanya ke `main` agar job publikasi tidak dapat dijalankan dari cabang lain dan selalu menunggu konfirmasi eksplisit.
 
-4. **Izin `GITHUB_TOKEN` untuk `prepare-version.yml`:**
+4. **Izin `GITHUB_TOKEN` untuk `release-please.yml`:**
    - Di **Settings → Actions → General → Workflow permissions**, pilih *Read repository contents and packages permissions* sebagai bawaan (workflow meminta izin `write` hanya pada job yang membutuhkan).
-   - Jika organisasi membatasi *Allow GitHub Actions to create and approve pull requests*, workflow `prepare-version.yml` secara otomatis mengekspor berkas `.patch` sebagai artefak beserta instruksi PR manual.
-   - **Catatan pemicu workflow:** PR yang dibuat dengan `GITHUB_TOKEN` tidak selalu memicu event `pull_request` secara otomatis. Pengelola dapat menjalankan CI dengan menutup lalu membuka ulang PR, mendorong commit kosong/re-push lokal, atau memicu workflow uji secara manual.
+   - **Wajib centang** *Allow GitHub Actions to create and approve pull requests* agar `release-please.yml` dapat membuka dan memperbarui *living Release PR* secara otomatis di `main`.
+   - **Catatan pemicu workflow:** PR atau push yang dibuat dengan `GITHUB_TOKEN` bawaan tidak otomatis memicu event `pull_request` baru (pencegahan loop GitHub). Sebelum me-merge Release PR, jalankan ulang (*Re-run*) cek CI bila diperlukan — atau gunakan GitHub App / PAT sebagai secret jika ingin CI otomatis terpicu penuh.
 
 5. **Label Repositori:**
    - Sinkronkan label standar dari [`.github/labels.yml`](../.github/labels.yml): `bug`, `enhancement`, `performance`, `accessibility`, `release`, serta `M0`–`M5`.
