@@ -3696,6 +3696,35 @@ mod tests {
             assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(54))); // end date chip
             assert!(!scene.iter().any(|i| i.id == ElementId::TodayLabel(46))); // no error
             assert!(!scene.iter().any(|i| i.id == ElementId::TodayLabel(47))); // no delete for new
+
+            // Picker z-order: selected-day circle (TodayPlate 30) and chip plates (20..=23)
+            // must ALWAYS precede their text labels so pooled compositor sprites never cover text.
+            u.body_h = 414.;
+            u.today_composer = TodayComposer::Task {
+                id: None,
+                title: "Z-order test".into(),
+                due: "2026-12-10 14:45".into(),
+                active_field: 0,
+                caret: 12,
+                all_selected: false,
+                error: None,
+                picker: Some(crate::core::today::TodayPickerState {
+                    target: crate::core::today::TodayPickerTarget::TaskDue,
+                    view_year: 2026,
+                    view_month: 12,
+                }),
+            };
+            let scene = build_full_scene(&u);
+            let pos = |id| scene.iter().position(|item| item.id == id);
+            let sel_circle = pos(ElementId::TodayPlate(30)).expect("selected day plate");
+            let first_day_lbl = pos(ElementId::TodayLabel(80)).expect("first calendar day label");
+            assert!(sel_circle < first_day_lbl);
+            assert!(
+                pos(ElementId::TodayPlate(22)).unwrap() < pos(ElementId::TodayLabel(52)).unwrap()
+            );
+            assert!(
+                pos(ElementId::TodayPlate(23)).unwrap() < pos(ElementId::TodayLabel(53)).unwrap()
+            );
         }
     }
 

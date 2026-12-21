@@ -610,7 +610,7 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
     let sel_fg = if light {
         (255, 255, 255, 255)
     } else {
-        (0, 0, 0, 255)
+        (12, 12, 14, 255)
     };
     let preset_active_bg = if light {
         (25, 25, 31, 255)
@@ -724,6 +724,27 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
             );
         }
         let cells = calendar_cells(p.view_year, p.view_month);
+        // Emit the selected-day circle BEFORE any day labels so pooled z-order
+        // never places TodayPlate(30) above earlier TodayLabel(80..=121) sprites.
+        if let Some((sel_idx, _)) = cells.iter().enumerate().find(|(_, &(y, m, d, _))| {
+            selected_dt.is_some_and(|dt| {
+                use chrono::Datelike;
+                dt.year() == y && dt.month() == m && dt.day() == d
+            })
+        }) {
+            let row = sel_idx / 7;
+            let col = sel_idx % 7;
+            let cx = 38. + col as f32 * 48.;
+            let cy = cal_y + 46. + row as f32 * 20.;
+            b.pill(
+                ElementId::TodayPlate(30),
+                rect(cx + 11., cy - 1., 22., 22.),
+                accent,
+                11. * f,
+                None,
+                RevealGroup::Controls,
+            );
+        }
         for (idx, (y, m, d, in_month)) in cells.into_iter().enumerate() {
             let row = idx / 7;
             let col = idx % 7;
@@ -737,16 +758,6 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                 use chrono::Datelike;
                 dt.year() == y && dt.month() == m && dt.day() == d
             });
-            if is_sel {
-                b.pill(
-                    ElementId::TodayPlate(30),
-                    rect(cell_r.x / f + 11., cell_r.y / f - 1., 22., 22.),
-                    accent,
-                    11. * f,
-                    None,
-                    RevealGroup::Controls,
-                );
-            }
             label_w(
                 b,
                 80 + idx as u8,
@@ -849,12 +860,21 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     rect(22., 66., 368., 30.),
                     tr("What needs to get done?", "Apa yang perlu dikerjakan?"),
                 );
-                // Active Date & Time trigger pills + No date
+                // Active Date & Time trigger pills + No date (emit plates before labels)
                 let date_r = rect(22., 106., 136., 28.);
+                let time_r = rect(164., 106., 68., 28.);
                 b.pill(
                     ElementId::TodayPlate(22),
                     date_r,
                     accent,
+                    8. * f,
+                    None,
+                    RevealGroup::Controls,
+                );
+                b.pill(
+                    ElementId::TodayPlate(23),
+                    time_r,
+                    chip_fill,
                     8. * f,
                     None,
                     RevealGroup::Controls,
@@ -868,15 +888,6 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     600,
                     sel_fg,
                     TextAlign::Center,
-                );
-                let time_r = rect(164., 106., 68., 28.);
-                b.pill(
-                    ElementId::TodayPlate(23),
-                    time_r,
-                    chip_fill,
-                    8. * f,
-                    None,
-                    RevealGroup::Controls,
                 );
                 label_w(
                     b,
@@ -930,9 +941,37 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     TextAlign::Left,
                 );
                 let today_r = rect(22., 138., 58., 30.);
+                let tmrw_r = rect(86., 138., 76., 30.);
+                let date_r = rect(168., 138., 116., 30.);
+                let time_r = rect(290., 138., 74., 30.);
                 b.pill(
                     ElementId::TodayPlate(20),
                     today_r,
+                    chip_fill,
+                    8. * f,
+                    None,
+                    RevealGroup::Controls,
+                );
+                b.pill(
+                    ElementId::TodayPlate(21),
+                    tmrw_r,
+                    chip_fill,
+                    8. * f,
+                    None,
+                    RevealGroup::Controls,
+                );
+                b.pill_bw(
+                    ElementId::TodayPlate(22),
+                    date_r,
+                    if has_due { chip_active_fill } else { chip_fill },
+                    8. * f,
+                    has_due.then_some(accent),
+                    1.0,
+                    RevealGroup::Controls,
+                );
+                b.pill(
+                    ElementId::TodayPlate(23),
+                    time_r,
                     chip_fill,
                     8. * f,
                     None,
@@ -947,15 +986,6 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     fg,
                     TextAlign::Center,
                 );
-                let tmrw_r = rect(86., 138., 76., 30.);
-                b.pill(
-                    ElementId::TodayPlate(21),
-                    tmrw_r,
-                    chip_fill,
-                    8. * f,
-                    None,
-                    RevealGroup::Controls,
-                );
                 label(
                     b,
                     51,
@@ -964,16 +994,6 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     11.5 * f,
                     fg,
                     TextAlign::Center,
-                );
-                let date_r = rect(168., 138., 116., 30.);
-                b.pill_bw(
-                    ElementId::TodayPlate(22),
-                    date_r,
-                    if has_due { chip_active_fill } else { chip_fill },
-                    8. * f,
-                    has_due.then_some(accent),
-                    1.0,
-                    RevealGroup::Controls,
                 );
                 let date_txt = if has_due {
                     format!("{} ▾", chip_date_label(due, false, u.indonesian))
@@ -989,15 +1009,6 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     if has_due { 600 } else { 400 },
                     if has_due { accent } else { muted },
                     TextAlign::Center,
-                );
-                let time_r = rect(290., 138., 74., 30.);
-                b.pill(
-                    ElementId::TodayPlate(23),
-                    time_r,
-                    chip_fill,
-                    8. * f,
-                    None,
-                    RevealGroup::Controls,
                 );
                 let time_txt = if has_due {
                     format!("{} ▾", chip_time_label(due))
@@ -1041,61 +1052,118 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
             }
         }
         TodayComposer::Event { start, end, .. } => {
-            let draw_event_row = |b: &mut SceneBuilder,
-                                  plate_base: u8,
-                                  lbl_base: u8,
-                                  y: f32,
-                                  h: f32,
-                                  cap: &str,
-                                  raw: &str,
-                                  active: bool| {
-                label(
-                    b,
-                    lbl_base,
-                    rect(24., y, 136., h),
-                    cap,
-                    12. * f,
-                    muted,
-                    TextAlign::Left,
-                );
-                let dr = rect(168., y, 130., h);
+            // Emit ALL Starts/Ends plates before ANY Starts/Ends labels so pooled
+            // compositor z-order never places a plate above a shared label ID.
+            let draw_event_rows = |b: &mut SceneBuilder,
+                                   start_y: f32,
+                                   end_y: f32,
+                                   h: f32,
+                                   start_active: bool,
+                                   end_active: bool| {
+                let s_date = rect(168., start_y, 130., h);
+                let s_time = rect(304., start_y, 86., h);
+                let e_date = rect(168., end_y, 130., h);
+                let e_time = rect(304., end_y, 86., h);
                 b.pill_bw(
-                    ElementId::TodayPlate(plate_base),
-                    dr,
-                    if active { accent } else { chip_fill },
+                    ElementId::TodayPlate(20),
+                    s_date,
+                    if start_active { accent } else { chip_fill },
                     8. * f,
                     None,
                     1.0,
                     RevealGroup::Controls,
                 );
-                label_w(
-                    b,
-                    lbl_base + 1,
-                    dr,
-                    format!("{} ▾", chip_date_label(raw, true, u.indonesian)),
-                    12. * f,
-                    600,
-                    if active { sel_fg } else { fg },
-                    TextAlign::Center,
-                );
-                let tr_rect = rect(304., y, 86., h);
                 b.pill_bw(
-                    ElementId::TodayPlate(plate_base + 1),
-                    tr_rect,
-                    if active { chip_active_fill } else { chip_fill },
+                    ElementId::TodayPlate(21),
+                    s_time,
+                    if start_active {
+                        chip_active_fill
+                    } else {
+                        chip_fill
+                    },
                     8. * f,
-                    active.then_some(accent),
+                    start_active.then_some(accent),
                     1.0,
                     RevealGroup::Controls,
                 );
+                b.pill_bw(
+                    ElementId::TodayPlate(22),
+                    e_date,
+                    if end_active { accent } else { chip_fill },
+                    8. * f,
+                    None,
+                    1.0,
+                    RevealGroup::Controls,
+                );
+                b.pill_bw(
+                    ElementId::TodayPlate(23),
+                    e_time,
+                    if end_active {
+                        chip_active_fill
+                    } else {
+                        chip_fill
+                    },
+                    8. * f,
+                    end_active.then_some(accent),
+                    1.0,
+                    RevealGroup::Controls,
+                );
+                label(
+                    b,
+                    50,
+                    rect(24., start_y, 136., h),
+                    tr("Starts", "Mulai"),
+                    12. * f,
+                    muted,
+                    TextAlign::Left,
+                );
                 label_w(
                     b,
-                    lbl_base + 2,
-                    tr_rect,
-                    format!("{} ▾", chip_time_label(raw)),
+                    51,
+                    s_date,
+                    format!("{} ▾", chip_date_label(start, true, u.indonesian)),
                     12. * f,
                     600,
-                    if active { accent } else { fg },
+                    if start_active { sel_fg } else { fg },
+                    TextAlign::Center,
+                );
+                label_w(
+                    b,
+                    52,
+                    s_time,
+                    format!("{} ▾", chip_time_label(start)),
+                    12. * f,
+                    600,
+                    if start_active { accent } else { fg },
+                    TextAlign::Center,
+                );
+                label(
+                    b,
+                    53,
+                    rect(24., end_y, 136., h),
+                    tr("Ends", "Selesai"),
+                    12. * f,
+                    muted,
+                    TextAlign::Left,
+                );
+                label_w(
+                    b,
+                    54,
+                    e_date,
+                    format!("{} ▾", chip_date_label(end, true, u.indonesian)),
+                    12. * f,
+                    600,
+                    if end_active { sel_fg } else { fg },
+                    TextAlign::Center,
+                );
+                label_w(
+                    b,
+                    55,
+                    e_time,
+                    format!("{} ▾", chip_time_label(end)),
+                    12. * f,
+                    600,
+                    if end_active { accent } else { fg },
                     TextAlign::Center,
                 );
             };
@@ -1108,24 +1176,12 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     rect(22., 66., 368., 30.),
                     tr("Event title", "Judul acara"),
                 );
-                draw_event_row(
+                draw_event_rows(
                     b,
-                    20,
-                    50,
                     104.,
-                    28.,
-                    tr("Starts", "Mulai"),
-                    start,
-                    p.target == TodayPickerTarget::EventStart,
-                );
-                draw_event_row(
-                    b,
-                    22,
-                    53,
                     138.,
                     28.,
-                    tr("Ends", "Selesai"),
-                    end,
+                    p.target == TodayPickerTarget::EventStart,
                     p.target == TodayPickerTarget::EventEnd,
                 );
                 draw_inline_picker(b, 174., 350.);
@@ -1151,8 +1207,7 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     rect(22., 82., 368., 30.),
                     tr("Event title", "Judul acara"),
                 );
-                draw_event_row(b, 20, 50, 122., 30., tr("Starts", "Mulai"), start, false);
-                draw_event_row(b, 22, 53, 160., 30., tr("Ends", "Selesai"), end, false);
+                draw_event_rows(b, 122., 160., 30., false, false);
                 draw_field(
                     b,
                     3,
