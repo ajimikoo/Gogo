@@ -12,6 +12,253 @@ pub enum TodayTab {
     Tasks,
 }
 
+pub const TODAY_EVENT_MAX_FIELDS: u8 = 5;
+pub const TODAY_TASK_MAX_FIELDS: u8 = 2;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TodayComposer {
+    #[default]
+    None,
+    Task {
+        id: Option<u64>,
+        title: String,
+        due: String,
+        active_field: u8,
+        error: Option<bool>,
+    },
+    Event {
+        uid: String,
+        editing: bool,
+        title: String,
+        start: String,
+        end: String,
+        location: String,
+        link: String,
+        active_field: u8,
+        error: Option<bool>,
+    },
+}
+
+impl TodayComposer {
+    pub fn open_task(id: Option<u64>, title: String, due: Option<i64>) -> Self {
+        Self::Task {
+            id,
+            title,
+            due: due
+                .map(|ts| local_label(ts, "%Y-%m-%d %H:%M"))
+                .unwrap_or_default(),
+            active_field: 0,
+            error: None,
+        }
+    }
+
+    pub fn open_event(uid: String, existing: Option<&Event>) -> Self {
+        let editing = existing.is_some();
+        let [title, start, end, location, link] =
+            existing.map(Event::editor_fields).unwrap_or_else(|| {
+                let start = (wall_now() / 60 + 1) * 60;
+                [
+                    String::new(),
+                    local_label(start, "%Y-%m-%d %H:%M"),
+                    local_label(start + 1800, "%Y-%m-%d %H:%M"),
+                    String::new(),
+                    String::new(),
+                ]
+            });
+        Self::Event {
+            uid,
+            editing,
+            title,
+            start,
+            end,
+            location,
+            link,
+            active_field: 0,
+            error: None,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub fn is_task(&self) -> bool {
+        matches!(self, Self::Task { .. })
+    }
+
+    pub fn is_event(&self) -> bool {
+        matches!(self, Self::Event { .. })
+    }
+
+    pub fn is_editing(&self) -> bool {
+        matches!(
+            self,
+            Self::Task { id: Some(_), .. } | Self::Event { editing: true, .. }
+        )
+    }
+
+    pub fn field_count(&self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Task { .. } => TODAY_TASK_MAX_FIELDS,
+            Self::Event { .. } => TODAY_EVENT_MAX_FIELDS,
+        }
+    }
+
+    pub fn active_field(&self) -> Option<u8> {
+        match self {
+            Self::None => None,
+            Self::Task { active_field, .. } | Self::Event { active_field, .. } => {
+                Some(*active_field)
+            }
+        }
+    }
+
+    pub fn has_error(&self) -> bool {
+        matches!(
+            self,
+            Self::Task {
+                error: Some(true),
+                ..
+            } | Self::Event {
+                error: Some(true),
+                ..
+            }
+        )
+    }
+
+    pub fn set_error(&mut self, value: bool) {
+        match self {
+            Self::None => {}
+            Self::Task { error, .. } | Self::Event { error, .. } => {
+                *error = value.then_some(true);
+            }
+        }
+    }
+
+    pub fn set_active_field(&mut self, index: u8) -> bool {
+        let count = self.field_count();
+        if count == 0 {
+            return false;
+        }
+        let next = index.min(count - 1);
+        match self {
+            Self::None => false,
+            Self::Task { active_field, .. } | Self::Event { active_field, .. } => {
+                if *active_field == next {
+                    false
+                } else {
+                    *active_field = next;
+                    true
+                }
+            }
+        }
+    }
+
+    pub fn step_field(&mut self, reverse: bool) -> bool {
+        let count = self.field_count();
+        if count == 0 {
+            return false;
+        }
+        let cur = self.active_field().unwrap_or(0);
+        let next = if reverse {
+            (cur + count - 1) % count
+        } else {
+            (cur + 1) % count
+        };
+        self.set_active_field(next)
+    }
+
+    pub fn field(&self, index: u8) -> Option<&str> {
+        match (self, index) {
+            (Self::Task { title, .. }, 0) => Some(title),
+            (Self::Task { due, .. }, 1) => Some(due),
+            (Self::Event { title, .. }, 0) => Some(title),
+            (Self::Event { start, .. }, 1) => Some(start),
+            (Self::Event { end, .. }, 2) => Some(end),
+            (Self::Event { location, .. }, 3) => Some(location),
+            (Self::Event { link, .. }, 4) => Some(link),
+            _ => None,
+        }
+    }
+
+    fn field_limit(&self, index: u8) -> usize {
+        match (self, index) {
+            (Self::Task { .. }, 0) => super::tasks::MAX_TASK_TITLE_CHARS,
+            (Self::Task { .. }, 1) => 32,
+            (Self::Event { .. }, 0 | 3) => 160,
+            (Self::Event { .. }, 1 | 2) => 32,
+            (Self::Event { .. }, 4) => 4096,
+            _ => 0,
+        }
+    }
+
+    fn active_text_mut(&mut self) -> Option<(&mut String, usize)> {
+        let idx = self.active_field()?;
+        let limit = self.field_limit(idx);
+        let slot = match (self, idx) {
+            (Self::Task { title, .. }, 0) => title,
+            (Self::Task { due, .. }, 1) => due,
+            (Self::Event { title, .. }, 0) => title,
+            (Self::Event { start, .. }, 1) => start,
+            (Self::Event { end, .. }, 2) => end,
+            (Self::Event { location, .. }, 3) => location,
+            (Self::Event { link, .. }, 4) => link,
+            _ => return None,
+        };
+        Some((slot, limit))
+    }
+
+    pub fn push_char(&mut self, ch: char) -> bool {
+        if ch.is_control() {
+            return false;
+        }
+        let Some((text, limit)) = self.active_text_mut() else {
+            return false;
+        };
+        if text.chars().count() >= limit {
+            return false;
+        }
+        text.push(ch);
+        self.set_error(false);
+        true
+    }
+
+    pub fn pop_char(&mut self) -> bool {
+        let Some((text, _)) = self.active_text_mut() else {
+            return false;
+        };
+        let changed = text.pop().is_some();
+        if changed {
+            self.set_error(false);
+        }
+        changed
+    }
+
+    pub fn paste(&mut self, raw: &str) -> bool {
+        let Some((text, limit)) = self.active_text_mut() else {
+            return false;
+        };
+        let mut remaining = limit.saturating_sub(text.chars().count());
+        let mut changed = false;
+        for ch in raw.chars() {
+            if remaining == 0 {
+                break;
+            }
+            if ch.is_control() {
+                continue;
+            }
+            text.push(ch);
+            remaining -= 1;
+            changed = true;
+        }
+        if changed {
+            self.set_error(false);
+        }
+        changed
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub uid: String,
@@ -599,6 +846,61 @@ mod tests {
         }
         assert!(meeting_url("https://us02web.zoom.us/j/123?pwd=abc").is_some());
         assert!(meeting_url("https://teams.microsoft.com/l/meetup-join/123").is_some());
+    }
+
+    #[test]
+    fn inline_composer_typing_tabbing_paste_and_validation() {
+        let mut task = TodayComposer::open_task(None, String::new(), None);
+        assert!(task.is_open() && task.is_task() && !task.is_editing());
+        assert_eq!(task.active_field(), Some(0));
+        assert!(task.push_char('H'));
+        assert!(task.push_char('i'));
+        assert!(task.pop_char());
+        assert!(task.paste("ello\r\n!"));
+        assert_eq!(task.field(0), Some("Hello!"));
+        assert!(!task.push_char('\n'));
+        task.set_error(true);
+        assert!(task.has_error());
+        assert!(task.step_field(false));
+        assert_eq!(task.active_field(), Some(1));
+        assert!(task.paste("2026-12-21 09:30"));
+        assert!(!task.has_error());
+        assert!(local_timestamp(task.field(1).unwrap()).is_some());
+        assert!(task.step_field(false));
+        assert_eq!(task.active_field(), Some(0));
+        assert!(task.step_field(true));
+        assert_eq!(task.active_field(), Some(1));
+
+        let edit_task =
+            TodayComposer::open_task(Some(7), "Old".into(), local_timestamp("2026-12-21 10:00"));
+        assert!(edit_task.is_editing());
+        assert_eq!(edit_task.field(1), Some("2026-12-21 10:00"));
+
+        let mut event = TodayComposer::open_event("manual:42".into(), None);
+        assert!(event.is_event() && !event.is_editing());
+        assert_eq!(event.field_count(), 5);
+        assert!(parse_local(event.field(1).unwrap()).is_some());
+        assert!(parse_local(event.field(2).unwrap()).is_some());
+        assert!(event.paste("Standup"));
+        assert!(event.set_active_field(4));
+        assert!(event.paste("https://meet.google.com/abc-defg-hij"));
+        let created = Event::manual(
+            "manual:42".into(),
+            event.field(0).unwrap(),
+            event.field(1).unwrap(),
+            event.field(2).unwrap(),
+            event.field(3).unwrap(),
+            event.field(4).unwrap(),
+        )
+        .expect("valid manual event");
+        assert_eq!(created.title, "Standup");
+        let edit_event = TodayComposer::open_event("manual:42".into(), Some(&created));
+        assert!(edit_event.is_editing());
+        assert_eq!(edit_event.field(0), Some("Standup"));
+        assert_eq!(
+            edit_event.field(4),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
     }
 }
 

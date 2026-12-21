@@ -16,8 +16,8 @@
 //!   (`RevealGroup::delay_ms`) completely driven by the Windows Compositor.
 
 use super::components::{
-    paint_glyph_dc, paint_gradient_tile_dc, paint_note_dc, paint_pill_dc, paint_text_dc,
-    upload_rgba_cover_surface, ElementId, Ink,
+    paint_composer_field_dc, paint_glyph_dc, paint_gradient_tile_dc, paint_note_dc, paint_pill_dc,
+    paint_text_dc, upload_rgba_cover_surface, ElementId, Ink,
 };
 use super::counters::CounterBank;
 use super::d2d::{BrushCache, CoverLru, SurfaceCache, TextFormatCache, MAX_SURFACE_CACHE};
@@ -690,6 +690,9 @@ fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> 
         TodayLabel(3) => Z::TodayRefresh,
         TodayLabel(8) => Z::TodayJoin,
         TodayLabel(19) => Z::TodayEmptyAdd,
+        TodayLabel(47) => Z::TodayComposerDelete,
+        TodayLabel(48) | TodayPlate(15) => Z::TodayComposerCancel,
+        TodayLabel(49) | TodayPlate(16) => Z::TodayComposerSave,
         TaskRowCheck(i) => Z::TaskRow(i),
         SeekThumb => Z::SeekBar,
         MusicVolThumb => Z::MusicVolumeTrack,
@@ -1250,7 +1253,10 @@ impl ContentScene {
                 .get(&item.id)
                 .is_none_or(|l| !l.visible || l.opacity_track.sample(now) == 0.);
             let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
-            let px_dim = if matches!(item.ink, Ink::Text { .. } | Ink::NoteText(..)) {
+            let px_dim = if matches!(
+                item.ink,
+                Ink::Text { .. } | Ink::NoteText(..) | Ink::ComposerField(..)
+            ) {
                 (w_px.ceil().max(1.0) as i32, h_px.ceil().max(1.0) as i32)
             } else {
                 (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32)
@@ -1260,7 +1266,11 @@ impl ContentScene {
             let snap_px = !item.id.animates_size()
                 && matches!(
                     item.ink,
-                    Ink::Text { .. } | Ink::NoteText(..) | Ink::Glyph(_, _) | Ink::Pill { .. }
+                    Ink::Text { .. }
+                        | Ink::NoteText(..)
+                        | Ink::ComposerField(..)
+                        | Ink::Glyph(_, _)
+                        | Ink::Pill { .. }
                 );
             let target_off = Vector3 {
                 x: if snap_px { ox.round() } else { ox },
@@ -2191,6 +2201,15 @@ impl ContentScene {
                 px_dim,
                 counters,
                 |dc, ox, oy| paint_note_dc(write, dc, ox, oy, px_dim, note, *color, dpi),
+            ),
+            Ink::ComposerField(field, color) => paint_owned_text(
+                c,
+                graphics,
+                sprite,
+                owned_surface,
+                px_dim,
+                counters,
+                |dc, ox, oy| paint_composer_field_dc(write, dc, ox, oy, px_dim, field, *color, dpi),
             ),
             Ink::Text {
                 text,

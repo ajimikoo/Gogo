@@ -17,8 +17,8 @@ use crate::{
     },
     services::ServiceBundle,
     shell::geometry::{
-        compute_geometry_for_state_with_width, estimate_compact_width_dip,
-        point_in_surface_contour, HitZone, OverlayGeometry, RectDip,
+        compute_geometry_for_state_with_width, estimate_compact_width_dip, HitZone,
+        OverlayGeometry, RectDip,
     },
     shell::interaction::{focus_rect, slider_event, step_focus, zone_activation_event},
     ui::{settings_window::SettingsTab, *},
@@ -217,7 +217,6 @@ struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        crate::ui::today_dialog::close();
         self.flush_note();
         self.notes_host.listener = None;
         self.uninstall_outside_click_hook();
@@ -635,9 +634,6 @@ unsafe fn pump(hwnd: HWND) -> Result<(), String> {
                 _ => {}
             }
         }
-        if crate::ui::today_dialog::translate(&msg) {
-            continue;
-        }
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
     };
@@ -690,6 +686,13 @@ impl App {
             cfg.auto_hide_fullscreen || cfg.auto_hide_maximized,
             Ordering::Release,
         );
+        // Focusing the island itself (e.g., TaskInput or NoteEditor) must not clear
+        // active fullscreen/maximized suppression and strand the island open on Escape.
+        if unsafe { GetForegroundWindow() } == self.hwnd
+            && (self.sm.state().maximized_suppressed || self.sm.state().fullscreen_suppressed)
+        {
+            return;
+        }
         let fg = query_foreground_window_state(self.hwnd, self.monitor.hmonitor());
         // Order events so transitioning between fullscreen and maximized never
         // briefly flashes the island visible when both toggles are enabled.
@@ -781,6 +784,14 @@ impl App {
         }
         ui.focus = focus;
         self.overlay.apply(&ui);
+        let s_peek = self.sm.state();
+        self.overlay.set_smart_peek_bridge(
+            s_peek.fullscreen_peeked
+                && !matches!(
+                    s_peek.visual_state,
+                    VisualState::SmartPeek | VisualState::Hidden
+                ),
+        );
         self.ui_content_dirty = false;
         let ok = self.overlay.render_now();
         self.overlay.set_click_through_all(!g.visible);

@@ -2,7 +2,7 @@
 
 use super::components::*;
 use super::d2d::{Rgba, TextAlign};
-use crate::core::today::{local_label, TodayTab};
+use crate::core::today::{local_label, TodayComposer, TodayTab};
 use crate::ui::{UiRect, UiState};
 
 pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
@@ -28,6 +28,10 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
     } else {
         (104, 173, 255, 255)
     };
+    if u.today_composer.is_open() {
+        build_composer(b, u, f, light, fg, muted);
+        return;
+    }
     let rect = |x: f32, y: f32, w: f32, h: f32| UiRect {
         x: x * f,
         y: y * f,
@@ -467,6 +471,257 @@ pub(super) fn countdown(seconds: i64, indonesian: bool) -> String {
     } else {
         format!("In {} days", (minutes + 1439) / 1440)
     }
+}
+
+fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rgba, muted: Rgba) {
+    let tr = |en, id| if u.indonesian { id } else { en };
+    let rect = |x: f32, y: f32, w: f32, h: f32| UiRect {
+        x: x * f,
+        y: y * f,
+        w: w * f,
+        h: h * f,
+    };
+    let field_fill = if light {
+        (0, 0, 0, 12)
+    } else {
+        (255, 255, 255, 18)
+    };
+    let active_border = if light {
+        (0, 0, 0, 38)
+    } else {
+        (255, 255, 255, 46)
+    };
+    let idle_border = if light {
+        (0, 0, 0, 14)
+    } else {
+        (255, 255, 255, 16)
+    };
+    let placeholder_color = if light {
+        (94, 94, 102, 165)
+    } else {
+        (169, 169, 179, 145)
+    };
+    let danger = if light {
+        (192, 47, 43, 255)
+    } else {
+        (232, 91, 87, 255)
+    };
+    let save_bg = if light {
+        (25, 25, 31, 255)
+    } else {
+        (250, 250, 250, 255)
+    };
+    let save_fg = if light {
+        (250, 250, 250, 255)
+    } else {
+        (12, 12, 14, 255)
+    };
+    let cancel_bg = if light {
+        (0, 0, 0, 12)
+    } else {
+        (255, 255, 255, 18)
+    };
+
+    let active_field = u.today_composer.active_field().unwrap_or(0);
+    let editing = u.today_composer.is_editing();
+    let has_error = u.today_composer.has_error();
+
+    let mut draw_field = |idx: u8, cap: &str, cap_r: UiRect, box_r: UiRect, placeholder: &str| {
+        label(b, 41 + idx, cap_r, cap, 11. * f, muted, TextAlign::Left);
+        let active = active_field == idx;
+        b.pill_bw(
+            ElementId::TodayPlate(10 + idx),
+            box_r,
+            field_fill,
+            8. * f,
+            Some(if active { active_border } else { idle_border }),
+            1.0,
+            RevealGroup::Primary,
+        );
+        let value = u.today_composer.field(idx).unwrap_or_default().to_owned();
+        let pad_x = 10. * f;
+        b.push(
+            ElementId::TodayComposerValue(idx),
+            UiRect {
+                x: box_r.x + pad_x,
+                y: box_r.y,
+                w: (box_r.w - pad_x * 2.).max(1.),
+                h: box_r.h,
+            },
+            Ink::ComposerField(
+                ComposerField {
+                    text: value,
+                    placeholder: placeholder.to_owned(),
+                    active,
+                    size: 12.5 * f,
+                    scale: f,
+                    placeholder_color,
+                },
+                fg,
+            ),
+            1.0,
+            RevealGroup::Controls,
+        );
+    };
+
+    let (title, error_msg, action_y, error_y) = match &u.today_composer {
+        TodayComposer::None => return,
+        TodayComposer::Task { .. } => {
+            draw_field(
+                0,
+                tr("Task", "Tugas"),
+                rect(24., 69., 364., 14.),
+                rect(22., 85., 368., 32.),
+                tr("What needs to get done?", "Apa yang perlu dikerjakan?"),
+            );
+            draw_field(
+                1,
+                tr("Due (optional)", "Tenggat (opsional)"),
+                rect(24., 123., 364., 14.),
+                rect(22., 139., 368., 32.),
+                "YYYY-MM-DD HH:MM",
+            );
+            (
+                if editing {
+                    tr("Edit task", "Edit tugas")
+                } else {
+                    tr("New task", "Tugas baru")
+                },
+                tr(
+                    "Enter a task and valid date or leave blank.",
+                    "Isi judul dan tanggal valid atau kosongkan.",
+                ),
+                192.,
+                175.,
+            )
+        }
+        TodayComposer::Event { .. } => {
+            draw_field(
+                0,
+                tr("Event", "Acara"),
+                rect(24., 68., 364., 13.),
+                rect(22., 83., 368., 30.),
+                tr("Event title", "Judul acara"),
+            );
+            draw_field(
+                1,
+                tr("Start", "Mulai"),
+                rect(24., 119., 174., 13.),
+                rect(22., 134., 178., 30.),
+                "YYYY-MM-DD HH:MM",
+            );
+            draw_field(
+                2,
+                tr("End", "Selesai"),
+                rect(214., 119., 174., 13.),
+                rect(212., 134., 178., 30.),
+                "YYYY-MM-DD HH:MM",
+            );
+            draw_field(
+                3,
+                tr("Location (optional)", "Lokasi (opsional)"),
+                rect(24., 170., 364., 13.),
+                rect(22., 185., 368., 30.),
+                tr("Room or place", "Ruang atau lokasi"),
+            );
+            draw_field(
+                4,
+                tr("Meeting link (optional)", "Tautan rapat (opsional)"),
+                rect(24., 221., 364., 13.),
+                rect(22., 236., 368., 30.),
+                tr("Meet, Zoom or Teams URL", "Tautan Meet, Zoom, atau Teams"),
+            );
+            (
+                if editing {
+                    tr("Edit event", "Edit acara")
+                } else {
+                    tr("Quick event", "Acara cepat")
+                },
+                tr(
+                    "Check title, times and Meet, Zoom or Teams link.",
+                    "Periksa judul, waktu, dan tautan Meet, Zoom, atau Teams.",
+                ),
+                285.,
+                270.,
+            )
+        }
+    };
+
+    b.text(
+        ElementId::TodayLabel(40),
+        rect(22., 42., 368., 22.),
+        title,
+        15. * f,
+        600,
+        fg,
+        TextAlign::Left,
+        false,
+        RevealGroup::Chrome,
+    );
+
+    if has_error {
+        label(
+            b,
+            46,
+            rect(24., error_y, 364., 14.),
+            error_msg,
+            11. * f,
+            danger,
+            TextAlign::Left,
+        );
+    }
+
+    if editing {
+        label(
+            b,
+            47,
+            rect(22., action_y, 72., 30.),
+            tr("Delete", "Hapus"),
+            12.5 * f,
+            danger,
+            TextAlign::Left,
+        );
+    }
+
+    let cancel_r = rect(236., action_y, 70., 30.);
+    b.pill(
+        ElementId::TodayPlate(15),
+        cancel_r,
+        cancel_bg,
+        9. * f,
+        None,
+        RevealGroup::Controls,
+    );
+    label(
+        b,
+        48,
+        cancel_r,
+        tr("Cancel", "Batal"),
+        12.5 * f,
+        fg,
+        TextAlign::Center,
+    );
+
+    let save_r = rect(314., action_y, 76., 30.);
+    b.pill(
+        ElementId::TodayPlate(16),
+        save_r,
+        save_bg,
+        9. * f,
+        None,
+        RevealGroup::Controls,
+    );
+    b.text(
+        ElementId::TodayLabel(49),
+        save_r,
+        tr("Save", "Simpan"),
+        12.5 * f,
+        600,
+        save_fg,
+        TextAlign::Center,
+        false,
+        RevealGroup::Controls,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

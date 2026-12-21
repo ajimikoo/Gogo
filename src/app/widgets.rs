@@ -89,6 +89,7 @@ pub fn snapshot_with_target(
         compact_today: s.compact_today(),
         today: target.today,
         today_tab: s.today_tab,
+        today_composer: s.today_composer.clone(),
         agenda: s.agenda.iter().take(3).cloned().collect(),
         agenda_now: s.agenda_now,
         calendar_syncing: s.calendar_syncing,

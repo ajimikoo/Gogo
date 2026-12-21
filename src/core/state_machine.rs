@@ -300,6 +300,7 @@ impl StateMachine {
         if self.state.active_mode != mode {
             if mode != PanelMode::Today {
                 self.state.tasks.input_focused = false;
+                self.state.today_composer = super::today::TodayComposer::None;
             }
             fx.mode_switch_dir = if from_grid {
                 0
@@ -402,6 +403,7 @@ impl StateMachine {
             self.state.music_volume_open = false;
             self.state.mode_grid_open = false;
             self.state.tasks.input_focused = false;
+            self.state.today_composer = super::today::TodayComposer::None;
         }
         if prev != next {
             effects.visual_changed = true;
@@ -416,6 +418,7 @@ impl StateMachine {
             self.state.panel_open = false;
             self.state.panel_pinned = false;
             self.state.tasks.input_focused = false;
+            self.state.today_composer = super::today::TodayComposer::None;
             self.state.hover_inside = false;
             self.state.hovered_zone = crate::core::layout::HitZone::Outside;
             self.state.fullscreen_peeked = false;
@@ -613,6 +616,7 @@ impl StateMachine {
                 self.state.hud = None;
                 self.state.music_volume_open = false;
                 self.state.tasks.input_focused = false;
+                self.state.today_composer = super::today::TodayComposer::None;
                 self.state.lyrics = LyricsState::default();
                 self.state.active_lyric_idx = -1;
                 self.hover_leave_deadline_ms = None;
@@ -636,6 +640,7 @@ impl StateMachine {
                         self.state.panel_open = false;
                         self.state.panel_pinned = false;
                         self.state.tasks.input_focused = false;
+                        self.state.today_composer = super::today::TodayComposer::None;
                         self.state.hover_inside = false;
                         self.state.hud = None;
                         self.hover_leave_deadline_ms = None;
@@ -738,6 +743,7 @@ impl StateMachine {
                         self.state.grid_keyboard_focus = false;
                         self.state.music_volume_open = false;
                         self.state.tasks.input_focused = false;
+                        self.state.today_composer = super::today::TodayComposer::None;
                     } else {
                         self.state.fullscreen_peeked = true;
                         self.sync_projected_position(now_ms);
@@ -946,6 +952,7 @@ impl StateMachine {
                     self.state.grid_keyboard_focus = false;
                     self.state.music_volume_open = false;
                     self.state.tasks.input_focused = false;
+                    self.state.today_composer = super::today::TodayComposer::None;
                     fx.restore_previous_focus = true;
                 } else {
                     self.state.panel_open = true;
@@ -971,6 +978,12 @@ impl StateMachine {
                 }
                 if self.state.notes.editing {
                     self.state.notes.editing = false;
+                    fx.needs_redraw = true;
+                    return;
+                }
+                if self.state.today_composer.is_open() {
+                    self.state.today_composer = super::today::TodayComposer::None;
+                    fx.visual_changed = true;
                     fx.needs_redraw = true;
                     return;
                 }
@@ -1020,6 +1033,7 @@ impl StateMachine {
                     self.state.grid_keyboard_focus = false;
                     self.state.music_volume_open = false;
                     self.state.tasks.input_focused = false;
+                    self.state.today_composer = super::today::TodayComposer::None;
                 }
                 if self.is_window_hiding() && self.state.fullscreen_peeked {
                     self.state.fullscreen_peeked = false;
@@ -1104,6 +1118,7 @@ impl StateMachine {
                 if self.state.mode_grid_open {
                     self.state.music_volume_open = false;
                     self.state.tasks.input_focused = false;
+                    self.state.today_composer = super::today::TodayComposer::None;
                     self.state.grid_focus_idx =
                         grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                     self.state.grid_keyboard_focus = false;
@@ -2194,6 +2209,7 @@ impl StateMachine {
                 {
                     self.state.panel_open = false;
                     self.state.tasks.input_focused = false;
+                    self.state.today_composer = super::today::TodayComposer::None;
                 }
             }
         }
@@ -2208,6 +2224,7 @@ impl StateMachine {
                     self.state.fullscreen_peeked = false;
                     self.state.panel_open = false;
                     self.state.tasks.input_focused = false;
+                    self.state.today_composer = super::today::TodayComposer::None;
                 }
             }
         }
@@ -2302,5 +2319,47 @@ impl StateMachine {
             consider(d);
         }
         best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn today_composer_closes_on_escape_without_closing_island_and_clears_on_outside_or_switch() {
+        let mut sm = StateMachine::new(AppState::default());
+        sm.handle_event(&AppEvent::SummonFromKeyboard, 0);
+        sm.handle_event(&AppEvent::SelectMode(PanelMode::Today), 10);
+        assert!(sm.state().panel_open);
+        assert_eq!(sm.state().active_mode, PanelMode::Today);
+
+        // Escape closes composer first while keeping the Today island open.
+        sm.state_mut().today_composer =
+            super::super::today::TodayComposer::open_task(None, "Draft".into(), None);
+        sm.handle_event(&AppEvent::EscapePressed, 20);
+        assert!(!sm.state().today_composer.is_open());
+        assert!(sm.state().panel_open);
+
+        // Second Escape closes the island.
+        sm.handle_event(&AppEvent::EscapePressed, 30);
+        assert!(!sm.state().panel_open);
+
+        // ClickedOutside clears open composer and closes island.
+        sm.handle_event(&AppEvent::SummonFromKeyboard, 40);
+        sm.handle_event(&AppEvent::SelectMode(PanelMode::Today), 50);
+        sm.state_mut().today_composer =
+            super::super::today::TodayComposer::open_event("manual:9".into(), None);
+        sm.handle_event(&AppEvent::ClickedOutside, 60);
+        assert!(!sm.state().today_composer.is_open());
+        assert!(!sm.state().panel_open);
+
+        // Switching mode clears open composer.
+        sm.handle_event(&AppEvent::SummonFromKeyboard, 70);
+        sm.handle_event(&AppEvent::SelectMode(PanelMode::Today), 80);
+        sm.state_mut().today_composer =
+            super::super::today::TodayComposer::open_task(None, "Switch".into(), None);
+        sm.handle_event(&AppEvent::SelectMode(PanelMode::Focus), 90);
+        assert!(!sm.state().today_composer.is_open());
     }
 }

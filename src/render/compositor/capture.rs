@@ -511,6 +511,18 @@ fn paint_offscreen_island(
                     dpi,
                 )?;
             }
+            Ink::ComposerField(field, color) => {
+                super::components::paint_composer_field_dc(
+                    &device.write,
+                    dc,
+                    ox,
+                    oy,
+                    (w.ceil() as i32, h.ceil() as i32),
+                    field,
+                    *color,
+                    dpi,
+                )?;
+            }
             Ink::Glyph(kind, color) => {
                 paint_glyph_dc(dc, &device.d2d_factory, ox, oy, w, h, *kind, *color, dpi)?;
             }

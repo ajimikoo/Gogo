@@ -3245,6 +3245,62 @@ mod tests {
     }
 
     #[test]
+    fn today_inline_composer_renders_task_and_event_in_both_skins_and_languages() {
+        use crate::core::model::SurfaceSkin;
+        use crate::core::today::TodayComposer;
+        for (skin, indonesian) in [
+            (SurfaceSkin::AppleOled, false),
+            (SurfaceSkin::WarmPaper, true),
+        ] {
+            let mut u = base_ui(visual_state::EXPANDED);
+            u.active_tab = 3;
+            u.skin = skin;
+            u.indonesian = indonesian;
+            u.body_w = 412.;
+            u.body_h = 236.;
+            u.today_composer = TodayComposer::Task {
+                id: Some(1),
+                title: "Ship inline composer".into(),
+                due: "2026-12-21 15:00".into(),
+                active_field: 0,
+                error: Some(true),
+            };
+            let scene = build_full_scene(&u);
+            assert!(scene
+                .iter()
+                .any(|i| i.id == ElementId::TodayComposerValue(0)));
+            assert!(scene
+                .iter()
+                .any(|i| i.id == ElementId::TodayComposerValue(1)));
+            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(46))); // inline error
+            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(47))); // delete
+            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(48))); // cancel
+            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(49))); // save
+
+            u.body_h = 328.;
+            u.today_composer = TodayComposer::Event {
+                uid: "manual:1".into(),
+                editing: false,
+                title: "Design review".into(),
+                start: "2026-12-21 10:00".into(),
+                end: "2026-12-21 10:30".into(),
+                location: "Room A".into(),
+                link: String::new(),
+                active_field: 2,
+                error: None,
+            };
+            let scene = build_full_scene(&u);
+            for i in 0..5 {
+                assert!(scene
+                    .iter()
+                    .any(|item| item.id == ElementId::TodayComposerValue(i)));
+            }
+            assert!(!scene.iter().any(|i| i.id == ElementId::TodayLabel(46))); // no error
+            assert!(!scene.iter().any(|i| i.id == ElementId::TodayLabel(47))); // no delete for new
+        }
+    }
+
+    #[test]
     fn picker_centers_icons_and_names_even_during_playback() {
         use crate::core::model::SurfaceSkin;
 

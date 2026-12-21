@@ -1,22 +1,13 @@
 use super::*;
 use crate::{
-    core::today::{self, TodayTab},
+    core::today::{self, TodayComposer, TodayTab},
     platform::today_store::{self, CalendarStore},
-    ui::today_dialog::{self, Form, Intent},
+    ui::today_dialog,
 };
 use std::sync::mpsc::{self, Receiver, Sender};
 use windows::core::PCWSTR;
 
 const SYNC_INTERVAL_MS: u64 = 30 * 60 * 1000;
-
-thread_local! {
-    static INTENTS: RefCell<Vec<Intent>> = const { RefCell::new(Vec::new()) };
-}
-
-fn emit(intent: Intent) {
-    INTENTS.with(|queue| queue.borrow_mut().push(intent));
-    post(TODAY);
-}
 
 pub(super) struct Host {
     store: CalendarStore,
@@ -30,6 +21,7 @@ pub(super) struct Host {
     status: Option<bool>,
     feedback: CalendarFeedback,
     initialized: bool,
+    previous_foreground: HWND,
 }
 
 enum JobResult {
@@ -56,6 +48,7 @@ impl Host {
             status: None,
             feedback: CalendarFeedback::None,
             initialized: enabled,
+            previous_foreground: HWND::default(),
         }
     }
 
@@ -91,14 +84,234 @@ impl Host {
 }
 
 impl App {
+    pub(super) fn redraw_today(&mut self) {
+        if self.sm.state().active_tab == PanelTab::Tasks && !self.sm.state().mode_grid_open {
+            self.ui_content_dirty = true;
+            self.draw();
+        }
+    }
+
+    pub(super) fn focus_today_composer(&mut self) {
+        if self.services.is_none() {
+            return;
+        }
+        unsafe {
+            let previous = GetForegroundWindow();
+            if previous != self.hwnd {
+                self.today.previous_foreground = previous;
+            }
+            // The overlay remains WS_EX_NOACTIVATE; only inline input opts into focus.
+            let _ = SetForegroundWindow(self.hwnd);
+            if GetForegroundWindow() == self.hwnd {
+                let _ = SetFocus(Some(self.hwnd));
+            }
+        }
+    }
+
+    pub(super) fn restore_today_focus(&mut self) {
+        let previous = std::mem::take(&mut self.today.previous_foreground);
+        if self.services.is_none() || previous.0.is_null() {
+            return;
+        }
+        unsafe {
+            if GetForegroundWindow() == self.hwnd {
+                let _ = SetFocus(None);
+                if IsWindow(Some(previous)).as_bool() {
+                    let _ = SetForegroundWindow(previous);
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_today_composer(&mut self, composer: TodayComposer) {
+        self.pending_high_surrogate = None;
+        self.sm.state_mut().today_composer = composer;
+        self.focus = HitZone::Outside;
+        self.focus_today_composer();
+        self.refresh_today();
+    }
+
+    pub(super) fn close_today_composer(&mut self, restore_focus: bool) {
+        if !self.sm.state().today_composer.is_open() {
+            return;
+        }
+        self.pending_high_surrogate = None;
+        self.sm.state_mut().today_composer = TodayComposer::None;
+        self.focus = HitZone::Outside;
+        if restore_focus {
+            self.restore_today_focus();
+        } else {
+            self.today.previous_foreground = HWND::default();
+        }
+        self.refresh_today();
+    }
+
+    pub(super) fn today_composer_field_click(&mut self, index: u8) {
+        if !self.sm.state().today_composer.is_open() {
+            return;
+        }
+        self.pending_high_surrogate = None;
+        self.sm.state_mut().today_composer.set_active_field(index);
+        self.focus = HitZone::Outside;
+        self.focus_today_composer();
+        self.redraw_today();
+    }
+
+    pub(super) fn submit_today_composer(&mut self) -> bool {
+        let composer = self.sm.state().today_composer.clone();
+        match composer {
+            TodayComposer::None => return false,
+            TodayComposer::Task { id, title, due, .. } => {
+                let parsed = today::local_timestamp(&due);
+                if title.trim().is_empty() || (!due.trim().is_empty() && parsed.is_none()) {
+                    self.sm.state_mut().today_composer.set_error(true);
+                    self.redraw_today();
+                    return false;
+                }
+                self.dispatch(TaskSave(id, title, parsed));
+            }
+            TodayComposer::Event {
+                uid,
+                title,
+                start,
+                end,
+                location,
+                link,
+                ..
+            } => {
+                let Some(event) = today::Event::manual(uid, &title, &start, &end, &location, &link)
+                else {
+                    self.sm.state_mut().today_composer.set_error(true);
+                    self.redraw_today();
+                    return false;
+                };
+                let mut next = self.today.store.clone();
+                next.manual.retain(|old| old.uid != event.uid);
+                next.manual.push(event);
+                if self.today.initialized {
+                    self.today.save(next);
+                } else {
+                    self.today.store = next;
+                }
+            }
+        }
+        self.close_today_composer(true);
+        true
+    }
+
+    pub(super) fn delete_today_composer(&mut self) -> bool {
+        let composer = self.sm.state().today_composer.clone();
+        match composer {
+            TodayComposer::Task { id: Some(id), .. } => {
+                self.dispatch(TaskDelete(id));
+            }
+            TodayComposer::Event {
+                uid, editing: true, ..
+            } => {
+                let mut next = self.today.store.clone();
+                next.manual.retain(|old| old.uid != uid);
+                if self.today.initialized {
+                    self.today.save(next);
+                } else {
+                    self.today.store = next;
+                }
+            }
+            _ => return false,
+        }
+        self.close_today_composer(true);
+        true
+    }
+
+    pub(super) fn today_composer_key(&mut self, key: VIRTUAL_KEY) -> bool {
+        if !self.sm.state().today_composer.is_open() {
+            return false;
+        }
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        match key {
+            VK_ESCAPE => {
+                self.close_today_composer(true);
+            }
+            VK_RETURN => {
+                self.submit_today_composer();
+            }
+            VK_TAB => {
+                self.pending_high_surrogate = None;
+                self.sm.state_mut().today_composer.step_field(shift);
+                self.redraw_today();
+            }
+            VK_BACK => {
+                self.pending_high_surrogate = None;
+                if self.sm.state_mut().today_composer.pop_char() {
+                    self.redraw_today();
+                }
+            }
+            VK_V if ctrl && !alt => {
+                if let Some(text) = crate::platform::clipboard::paste_text(self.hwnd, 4096) {
+                    if self.sm.state_mut().today_composer.paste(&text) {
+                        self.redraw_today();
+                    }
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    pub(super) fn today_composer_char(&mut self, id: u32, code: usize) -> bool {
+        if !self.sm.state().today_composer.is_open() {
+            return false;
+        }
+        let character = if id == WM_UNICHAR {
+            self.pending_high_surrogate = None;
+            u32::try_from(code).ok().and_then(char::from_u32)
+        } else {
+            let Ok(unit) = u16::try_from(code) else {
+                return true;
+            };
+            if (0xd800..=0xdbff).contains(&unit) {
+                self.pending_high_surrogate = Some(unit);
+                return true;
+            }
+            let previous = self.pending_high_surrogate.take();
+            if (0xdc00..=0xdfff).contains(&unit) {
+                previous.and_then(|high| char::decode_utf16([high, unit]).next()?.ok())
+            } else {
+                char::from_u32(u32::from(unit))
+            }
+        };
+        if let Some(ch) = character {
+            if !ch.is_control() && self.sm.state_mut().today_composer.push_char(ch) {
+                self.redraw_today();
+            }
+        }
+        true
+    }
+
     pub(super) fn activate_today(&mut self, zone: HitZone) -> bool {
         let state = self.sm.state();
         if state.active_tab != PanelTab::Tasks || state.mode_grid_open {
             return false;
         }
-        let id = state.config.language == Language::Id;
         let agenda = state.today_tab == TodayTab::Agenda;
-        let form = match zone {
+        let composer = match zone {
+            HitZone::TodayComposerField(index) => {
+                self.today_composer_field_click(index);
+                return true;
+            }
+            HitZone::TodayComposerSave => {
+                self.submit_today_composer();
+                return true;
+            }
+            HitZone::TodayComposerCancel => {
+                self.close_today_composer(true);
+                return true;
+            }
+            HitZone::TodayComposerDelete => {
+                self.delete_today_composer();
+                return true;
+            }
             HitZone::TodayAgenda | HitZone::TodayTasks => {
                 let mut next = self.today.store.clone();
                 next.tab = if zone == HitZone::TodayAgenda {
@@ -154,9 +367,11 @@ impl App {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos();
-                Form::Event(format!("manual:{n}"), None)
+                TodayComposer::open_event(format!("manual:{n}"), None)
             }
-            HitZone::TodayAdd | HitZone::TodayEmptyAdd => Form::Task(None, String::new(), None),
+            HitZone::TodayAdd | HitZone::TodayEmptyAdd => {
+                TodayComposer::open_task(None, String::new(), None)
+            }
             HitZone::TodayEdit(index @ 0..=2) => {
                 let Some(event) = state.agenda.get(index as usize) else {
                     return true;
@@ -170,24 +385,21 @@ impl App {
                 else {
                     return true;
                 };
-                Form::Event(manual.uid.clone(), Some(manual.clone()))
+                TodayComposer::open_event(manual.uid.clone(), Some(manual))
             }
             HitZone::TodayEdit(index) => {
                 let Some(task) = state.tasks.visible_ordered().nth(index as usize - 3) else {
                     return true;
                 };
-                Form::Task(Some(task.id), task.title.clone(), task.due)
+                TodayComposer::open_task(Some(task.id), task.title.clone(), task.due)
             }
             _ => return false,
         };
-        today_dialog::open(self.hwnd, form, id, emit);
+        self.open_today_composer(composer);
         true
     }
 
     pub(super) fn today_message(&mut self) {
-        for intent in INTENTS.with(|queue| std::mem::take(&mut *queue.borrow_mut())) {
-            self.today_intent(intent);
-        }
         while let Ok(result) = self.today.receive.try_recv() {
             match result {
                 JobResult::Sync(generation, events)
@@ -237,26 +449,6 @@ impl App {
         }
         self.sync_settings_window();
         self.refresh_today();
-    }
-
-    fn today_intent(&mut self, intent: Intent) {
-        let mut next = self.today.store.clone();
-        match intent {
-            Intent::SaveTask(id, title, due) => {
-                self.dispatch(TaskSave(id, title, due));
-                return;
-            }
-            Intent::DeleteTask(id) => {
-                self.dispatch(TaskDelete(id));
-                return;
-            }
-            Intent::SaveEvent(event) => {
-                next.manual.retain(|old| old.uid != event.uid);
-                next.manual.push(event);
-            }
-            Intent::DeleteEvent(uid) => next.manual.retain(|old| old.uid != uid),
-        }
-        self.today.save(next);
     }
 
     pub(super) fn set_calendar_url(&mut self, value: &str) {
@@ -405,7 +597,9 @@ impl App {
         let before = self.geometry();
         self.today.project(self.sm.state_mut());
         let after = self.geometry();
-        if before.metrics.width != after.metrics.width {
+        if before.metrics.width != after.metrics.width
+            || before.metrics.height != after.metrics.height
+        {
             let s = self.sm.state();
             self.motion.retarget(
                 &after.metrics,

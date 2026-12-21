@@ -31,12 +31,19 @@ impl App {
         focus_rect(&g, self.sm.state(), self.focus).unwrap_or_default()
     }
 
+    fn peek_bridge_active(&self) -> bool {
+        let s = self.sm.state();
+        s.fullscreen_peeked
+            && !matches!(s.visual_state, VisualState::Hidden | VisualState::SmartPeek)
+    }
+
     fn inside(&self, x: i32, y: i32) -> bool {
         let g = self.motion.live_contour_geometry(&self.geometry(), now());
-        point_in_surface_contour(
+        crate::core::layout::point_in_surface_contour_with_peek_bridge(
             &g,
             (x - g.surface_px.x) as f32 / g.dpi_scale,
             (y - g.surface_px.y) as f32 / g.dpi_scale,
+            self.peek_bridge_active(),
         )
     }
 
@@ -66,7 +73,12 @@ impl App {
         let t = now();
         let live = self.motion.live_contour_geometry(&g, t);
         let (local_x, local_y) = (x as f32 / g.dpi_scale, y as f32 / g.dpi_scale);
-        let inside = point_in_surface_contour(&live, local_x, local_y);
+        let inside = crate::core::layout::point_in_surface_contour_with_peek_bridge(
+            &live,
+            local_x,
+            local_y,
+            self.peek_bridge_active(),
+        );
         if id == WM_MOUSEMOVE && !inside {
             self.arm_shell(ShellTaskId::HoverOpen, None);
             self.hover(false);
@@ -100,14 +112,17 @@ impl App {
                 // so staying inside smoothly glides Smart Peek -> Compact -> Expanded.
                 self.hover(true);
                 let s = self.sm.state();
-                if self.services.is_some()
-                    && s.fullscreen_peeked
-                    && !s.panel_open
-                    && s.hover_inside
-                    && delay_ms > 0
-                {
-                    self.arm_shell(ShellTaskId::HoverOpen, Some(t + delay_ms as u64));
+                if s.fullscreen_peeked && !s.panel_open && s.hover_inside {
+                    if self.services.is_some() && delay_ms > 0 {
+                        self.arm_shell(ShellTaskId::HoverOpen, Some(t + delay_ms as u64));
+                    } else if delay_ms == 0 {
+                        self.dispatch(PointerHoverChanged(true));
+                    }
                 }
+            } else if s.fullscreen_peeked && !s.panel_open {
+                // Re-entering a peeked island during the brief post-collapse retract window
+                // cancels retract immediately and glides straight back to Expanded.
+                self.hover(true);
             } else {
                 let use_hover_delay = self.services.is_some() && !s.panel_open && delay_ms > 0;
                 if use_hover_delay {
@@ -237,6 +252,10 @@ impl App {
                 return;
             }
             WM_LBUTTONDOWN => {
+                if let TodayComposerField(idx) = zone {
+                    self.today_composer_field_click(idx);
+                    return;
+                }
                 if zone == NoteEditor {
                     self.focus = Outside;
                     let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -416,6 +435,9 @@ impl App {
     fn key(&mut self, key: VIRTUAL_KEY) {
         let g = self.geometry();
         if self.note_key(key, &g) {
+            return;
+        }
+        if self.today_composer_key(key) {
             return;
         }
         let s = self.sm.state();
@@ -636,6 +658,15 @@ impl App {
                 self.mouse(id, w, l)
             }
             0x02a3 => {
+                // Avoid dropping hover during Smart Peek bridge transitions if a
+                // shrinking region fires a spurious WM_MOUSELEAVE while the cursor
+                // is still inside the island or top-edge trigger bridge.
+                if self.peek_bridge_active() {
+                    let (x, y) = cursor_pos();
+                    if self.inside(x, y) {
+                        return None;
+                    }
+                }
                 self.arm_shell(ShellTaskId::HoverOpen, None);
                 self.hover(false);
             }
@@ -651,6 +682,7 @@ impl App {
             WM_SETCURSOR => unsafe {
                 let cursor = if GetCapture() == self.hwnd && self.pressed == NoteEditor
                     || self.sm.state().notes_visible() && self.sm.state().hovered_zone == NoteEditor
+                    || matches!(self.sm.state().hovered_zone, TodayComposerField(_))
                 {
                     IDC_IBEAM
                 } else if self.hand {
@@ -664,14 +696,20 @@ impl App {
             WM_TIMER => self.timer(w.0),
             WM_KEYDOWN => self.key(VIRTUAL_KEY(w.0 as u16)),
             WM_CLIPBOARDUPDATE => self.clipboard_updated(),
-            WM_UNICHAR if w.0 == 0xffff && self.sm.state().notes.editing => return Some(1),
+            WM_UNICHAR
+                if w.0 == 0xffff
+                    && (self.sm.state().notes.editing
+                        || self.sm.state().today_composer.is_open()) =>
+            {
+                return Some(1)
+            }
             WM_UNICHAR => {
-                if !self.note_char(id, w.0) {
+                if !self.note_char(id, w.0) && !self.today_composer_char(id, w.0) {
                     return None;
                 }
             }
             WM_CHAR => {
-                if self.note_char(id, w.0) {
+                if self.note_char(id, w.0) || self.today_composer_char(id, w.0) {
                     return Some(0);
                 }
                 let s = self.sm.state();
@@ -711,9 +749,15 @@ impl App {
                 return None;
             }
             WM_KILLFOCUS if self.sm.state().notes.editing => self.note_focus_lost(),
+            WM_KILLFOCUS if self.sm.state().today_composer.is_open() => {
+                self.close_today_composer(false);
+            }
             WM_ACTIVATE if w.0 as u16 == 0 => {
                 if self.sm.state().notes.editing {
                     self.note_focus_lost();
+                }
+                if self.sm.state().today_composer.is_open() {
+                    self.close_today_composer(false);
                 }
                 self.pending_high_surrogate = None;
                 if self.sm.state().tasks.input_focused {

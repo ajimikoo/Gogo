@@ -102,6 +102,8 @@ pub struct Host {
     dpi: f32,
     canvas_px: (i32, i32),
     shown: bool,
+    smart_peek_bridge: bool,
+    prev_smart_peek_bridge: bool,
     state: Option<UiState>,
     prev_visual_state: Option<i32>,
     last_motion: Option<(MotionState, Motion)>,
@@ -173,6 +175,8 @@ impl Host {
             dpi: 1.0,
             canvas_px: (0, 0),
             shown: false,
+            smart_peek_bridge: false,
+            prev_smart_peek_bridge: false,
             state: None,
             prev_visual_state: None,
             last_motion: None,
@@ -362,6 +366,16 @@ impl Host {
         }
     }
 
+    /// Keeps the Win32 input region covering the top-center Smart Peek trigger zone
+    /// while a suppressed window is temporarily peeked open (prevents `WM_MOUSELEAVE`
+    /// oscillation in Click mode, on outer trigger edges, and across Capsule's top gap).
+    pub fn set_smart_peek_bridge(&mut self, active: bool) {
+        if self.smart_peek_bridge != active {
+            self.smart_peek_bridge = active;
+            self.dirty = true;
+        }
+    }
+
     fn transition_duration_ms(&self, u: &UiState, motion: Motion) -> u64 {
         if u.reduced_motion {
             return 0;
@@ -414,7 +428,9 @@ impl Host {
                 0.0
             },
         };
-        let region_target = if is_smart_peek {
+        let smart_peek_bridge = self.smart_peek_bridge;
+        let bridge_changed = self.prev_smart_peek_bridge != smart_peek_bridge;
+        let trigger_target = {
             let canvas_w_px = (u.canvas_w * dpi).round().max(1.0);
             let trig_w = (crate::core::layout::SMART_PEEK_TRIGGER_WIDTH_DIP * dpi)
                 .round()
@@ -434,6 +450,32 @@ impl Host {
                 s: -1.0,
                 notch: 0.0,
                 expand: 0.0,
+            }
+        };
+        let region_target = if is_smart_peek {
+            trigger_target
+        } else if smart_peek_bridge {
+            let target_encloses_trigger = target.x <= trigger_target.x
+                && target.x + target.w >= trigger_target.x + trigger_target.w
+                && target.y <= trigger_target.y
+                && target.y + target.h >= trigger_target.y + trigger_target.h;
+            if target_encloses_trigger {
+                target
+            } else {
+                let x0 = target.x.min(trigger_target.x);
+                let y0 = target.y.min(trigger_target.y);
+                let x1 = (target.x + target.w).max(trigger_target.x + trigger_target.w);
+                let y1 = (target.y + target.h).max(trigger_target.y + trigger_target.h);
+                ShellTarget {
+                    x: x0,
+                    y: y0,
+                    w: (x1 - x0).max(1.0),
+                    h: (y1 - y0).max(1.0),
+                    r: 0.0,
+                    s: -1.0,
+                    notch: 0.0,
+                    expand: 0.0,
+                }
             }
         } else {
             target
@@ -470,7 +512,11 @@ impl Host {
                 self.shell
                     .animate_to(target, motion, duration_ms, &self.counters)?;
             let reg_t0 = Instant::now();
-            if shell_changed || duration_ms == 0 || self.region.needs_initial_region() {
+            if shell_changed
+                || bridge_changed
+                || duration_ms == 0
+                || self.region.needs_initial_region()
+            {
                 // Leave room for the elastic peak in a single SetWindowRgn call until settle.
                 let peak = (!is_smart_peek
                     && duration_ms > 0
@@ -540,6 +586,7 @@ impl Host {
 
         let changed = result?;
         self.prev_visual_state = Some(vs);
+        self.prev_smart_peek_bridge = smart_peek_bridge;
         self.last_motion = Some((state, motion));
         if changed {
             self.last_submitted_outcome = Some(outcome);
@@ -1077,6 +1124,8 @@ pub fn run_memory_checkpoint_profile(
         dpi: 1.0,
         canvas_px: (0, 0),
         shown: false,
+        smart_peek_bridge: false,
+        prev_smart_peek_bridge: false,
         state: None,
         prev_visual_state: None,
         last_motion: None,

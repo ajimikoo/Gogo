@@ -3556,3 +3556,212 @@ fn four_widget_picker_reaches_notes_by_keyboard_and_mouse() {
     sm.handle_event(&AppEvent::GridConfirmFocused, 70);
     assert_eq!(sm.state().active_tab, PanelTab::Notes);
 }
+
+#[test]
+fn maximized_smart_peek_full_hover_cycle_and_peek_bridge_notch_and_capsule() {
+    use gogoisland::core::layout::point_in_surface_contour_with_peek_bridge;
+    use gogoisland::core::state_machine::PEEK_RETRACT_MS;
+
+    for shape in [OverlayShape::Notch, OverlayShape::Capsule] {
+        let mut sm = StateMachine::default();
+        sm.handle_event(&AppEvent::SetShape(shape), 0);
+        sm.handle_event(&AppEvent::SetAutoHideMaximized(true), 10);
+        sm.handle_event(&AppEvent::MaximizedChanged(true), 20);
+        assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+        assert_eq!(sm.next_deadline_ms(), None);
+
+        let g_peek = compute_geometry_for_state(sm.state(), wa(), 1.0);
+        let mut motion = ShellMotionModel::default();
+        motion.snap_to(&g_peek.metrics, shape, g_peek.visible, 20);
+        let cx = g_peek.surface_dip.width * 0.5;
+
+        // Test both outer trigger edge (cx - 100, 10) and top gap / handle center (cx, 4).
+        let probe_points = [(cx - 100.0, 10.0), (cx + 100.0, 10.0), (cx, 4.0)];
+        for &(px, py) in &probe_points {
+            assert!(
+                point_in_surface_contour_with_peek_bridge(&g_peek, px, py, false),
+                "{shape:?}: SmartPeek trigger must include ({px}, {py})"
+            );
+        }
+
+        // 1. Hover-enter peeks to Idle and starts the morph from 48x3.5 -> 116x36.
+        sm.handle_event(&AppEvent::PointerHoverChanged(true), 100);
+        assert!(sm.state().fullscreen_peeked);
+        assert!(!sm.state().panel_open);
+        assert_eq!(sm.state().visual_state, VisualState::Idle);
+        let g_idle = compute_geometry_for_state(sm.state(), wa(), 1.0);
+        motion.retarget(
+            &g_idle.metrics,
+            shape,
+            g_idle.visible,
+            false,
+            false,
+            false,
+            false,
+            100,
+        );
+
+        // 2. Regression check: during mid-morph (t = 115, 140, 160ms), bare contour misses
+        // the outer edges (and Capsule y=4 above its 12 DIP top gap), while peek bridge
+        // keeps the pointer continuously inside so HoverOpen never bounces.
+        for sample_t in [115u64, 140, 160, 1000] {
+            let live = motion.live_contour_geometry(&g_idle, sample_t);
+            assert!(
+                !point_in_surface_contour(&live, cx - 100.0, 10.0),
+                "{shape:?}: bare Idle contour at t={sample_t} misses outer trigger edge"
+            );
+            if shape == OverlayShape::Capsule && sample_t >= 160 {
+                assert!(
+                    !point_in_surface_contour(&live, cx, 4.0),
+                    "Capsule bare Idle contour at t={sample_t} misses top gap y=4"
+                );
+            }
+            for &(px, py) in &probe_points {
+                assert!(
+                    point_in_surface_contour_with_peek_bridge(&live, px, py, true),
+                    "{shape:?}: peek bridge must keep ({px}, {py}) inside at t={sample_t}"
+                );
+            }
+        }
+
+        // 3. Dwell / HoverOpen glides to Expanded.
+        sm.handle_event(&AppEvent::PointerHoverChanged(true), 160);
+        assert!(sm.state().panel_open);
+        assert!(sm.state().fullscreen_peeked);
+        assert_eq!(sm.state().visual_state, VisualState::Expanded);
+        let g_exp = compute_geometry_for_state(sm.state(), wa(), 1.0);
+        motion.retarget(
+            &g_exp.metrics,
+            shape,
+            g_exp.visible,
+            true,
+            false,
+            false,
+            false,
+            160,
+        );
+
+        // Even while Expanded in Capsule mode, staying on the handle (y=4) stays inside via bridge.
+        let live_exp = motion.live_contour_geometry(&g_exp, 1000);
+        assert!(point_in_surface_contour_with_peek_bridge(
+            &live_exp, cx, 4.0, true
+        ));
+        if shape == OverlayShape::Capsule {
+            assert!(!point_in_surface_contour(&live_exp, cx, 4.0));
+        }
+
+        // Moving below the expanded panel is genuinely outside.
+        assert!(!point_in_surface_contour_with_peek_bridge(
+            &live_exp,
+            cx,
+            live_exp.local_body.bottom() + 20.0,
+            true
+        ));
+
+        // 4. Hover-leave collapses to Idle at HOVER_CLOSE_MS, then retracts to SmartPeek at PEEK_RETRACT_MS.
+        sm.handle_event(&AppEvent::PointerHoverChanged(false), 1_000);
+        assert_eq!(sm.hover_leave_deadline_ms(), Some(1_000 + HOVER_CLOSE_MS));
+        assert_eq!(sm.next_deadline_ms(), Some(1_000 + HOVER_CLOSE_MS));
+
+        let fx = sm.tick(1_000 + HOVER_CLOSE_MS);
+        assert!(fx.visual_changed);
+        assert!(!sm.state().panel_open);
+        assert!(sm.state().fullscreen_peeked);
+        assert_eq!(sm.state().visual_state, VisualState::Idle);
+        assert_eq!(sm.next_deadline_ms(), Some(1_000 + PEEK_RETRACT_MS));
+
+        let fx = sm.tick(1_000 + PEEK_RETRACT_MS);
+        assert!(fx.visual_changed);
+        assert!(!sm.state().fullscreen_peeked);
+        assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+        assert_eq!(sm.next_deadline_ms(), None, "0 idle timers once retracted");
+
+        // 5. Re-enter -> Expand -> Leave -> rapid re-enter during collapse cancels both deadlines.
+        sm.handle_event(&AppEvent::PointerHoverChanged(true), 2_000);
+        sm.handle_event(&AppEvent::PointerHoverChanged(true), 2_060);
+        assert_eq!(sm.state().visual_state, VisualState::Expanded);
+        sm.handle_event(&AppEvent::PointerHoverChanged(false), 2_100);
+        sm.tick(2_100 + HOVER_CLOSE_MS);
+        assert_eq!(sm.state().visual_state, VisualState::Idle);
+        // Re-enter just before PEEK_RETRACT_MS expires: cancels retract and glides straight to Expanded.
+        sm.handle_event(
+            &AppEvent::PointerHoverChanged(true),
+            2_100 + PEEK_RETRACT_MS - 10,
+        );
+        assert!(sm.state().panel_open);
+        assert!(sm.state().fullscreen_peeked);
+        assert_eq!(sm.state().visual_state, VisualState::Expanded);
+        assert_eq!(sm.next_deadline_ms(), None);
+
+        // Final leave returns cleanly to SmartPeek with 0 idle timers.
+        sm.handle_event(&AppEvent::PointerHoverChanged(false), 3_000);
+        sm.tick(3_000 + HOVER_CLOSE_MS);
+        sm.tick(3_000 + PEEK_RETRACT_MS);
+        assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+        assert_eq!(sm.next_deadline_ms(), None);
+    }
+}
+
+#[test]
+fn maximized_smart_peek_click_mode_bridge_prevents_leave_and_retracts_cleanly() {
+    use gogoisland::core::layout::point_in_surface_contour_with_peek_bridge;
+
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SetShape(OverlayShape::Capsule), 0);
+    sm.handle_event(&AppEvent::SetOpenMode(IslandOpenMode::Click), 10);
+    sm.handle_event(&AppEvent::SetAutoHideMaximized(true), 20);
+    sm.handle_event(&AppEvent::MaximizedChanged(true), 30);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+
+    // Hover peeks to Idle without expanding; peek bridge covers handle & outer trigger edge.
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 40);
+    assert!(sm.state().fullscreen_peeked);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+    let g_idle = compute_geometry_for_state(sm.state(), wa(), 1.0);
+    let cx = g_idle.surface_dip.width * 0.5;
+    assert!(point_in_surface_contour_with_peek_bridge(
+        &g_idle, cx, 4.0, true
+    ));
+    assert!(point_in_surface_contour_with_peek_bridge(
+        &g_idle,
+        cx - 100.0,
+        10.0,
+        true
+    ));
+
+    // Clicking expands without stealing focus.
+    let fx = sm.handle_event(&AppEvent::CompactClicked, 60);
+    assert!(sm.state().panel_open);
+    assert!(!fx.take_focus);
+    assert_eq!(sm.state().visual_state, VisualState::Expanded);
+
+    // Clicking outside closes and retracts directly to SmartPeek with 0 idle timers.
+    sm.handle_event(&AppEvent::ClickedOutside, 100);
+    assert!(!sm.state().panel_open);
+    assert!(!sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+    assert_eq!(sm.next_deadline_ms(), None);
+}
+
+#[test]
+fn maximized_smart_peek_zero_idle_timers_on_drive_by_swipe() {
+    use gogoisland::core::state_machine::PEEK_RETRACT_MS;
+    let mut sm = StateMachine::default();
+    sm.handle_event(&AppEvent::SetAutoHideMaximized(true), 10);
+    sm.handle_event(&AppEvent::MaximizedChanged(true), 20);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+
+    // User brushes trigger zone and leaves before HoverOpen fires.
+    sm.handle_event(&AppEvent::PointerHoverChanged(true), 100);
+    assert!(sm.state().fullscreen_peeked);
+    assert!(!sm.state().panel_open);
+    assert_eq!(sm.state().visual_state, VisualState::Idle);
+
+    sm.handle_event(&AppEvent::PointerHoverChanged(false), 130);
+    assert_eq!(sm.next_deadline_ms(), Some(130 + PEEK_RETRACT_MS));
+    sm.tick(130 + PEEK_RETRACT_MS);
+    assert!(!sm.state().fullscreen_peeked);
+    assert_eq!(sm.state().visual_state, VisualState::SmartPeek);
+    assert_eq!(sm.next_deadline_ms(), None);
+}

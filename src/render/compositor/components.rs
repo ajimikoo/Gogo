@@ -145,6 +145,7 @@ pub(super) enum ElementId {
     TodayLabel(u8),
     TodayPlate(u8),
     TodayIcon(u8),
+    TodayComposerValue(u8),
     TaskRowCheck(u8),
     NotesTabs,
     NotesTabSelected,
@@ -305,6 +306,16 @@ pub(super) enum GlyphKind {
     TaskRing { pct: u8, track_alpha: u8 },
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ComposerField {
+    pub text: String,
+    pub placeholder: String,
+    pub active: bool,
+    pub size: f32,
+    pub scale: f32,
+    pub placeholder_color: Rgba,
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) enum Ink {
     Solid(Rgba),
@@ -337,6 +348,7 @@ pub(super) enum Ink {
     },
     Glyph(GlyphKind, Rgba),
     NoteText(crate::ui::note_layout::NoteText, Rgba),
+    ComposerField(ComposerField, Rgba),
 }
 
 impl Ink {
@@ -360,7 +372,7 @@ impl Ink {
         px_dim.hash(&mut h);
         ((dpi * 100.0).round() as u32).hash(&mut h);
         match self {
-            Self::Solid(_) | Self::NoteText(..) => return None,
+            Self::Solid(_) | Self::NoteText(..) | Self::ComposerField(..) => return None,
             Self::Cover {
                 accent,
                 seed,
@@ -787,6 +799,100 @@ pub(super) fn paint_text_dc(
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
             DWRITE_MEASURING_MODE_NATURAL,
         );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_composer_field_dc(
+    write: &IDWriteFactory,
+    dc: &ID2D1DeviceContext,
+    ox: f32,
+    oy: f32,
+    dim: (i32, i32),
+    field: &ComposerField,
+    color: Rgba,
+    dpi: f32,
+) -> Result<()> {
+    let scale = (field.scale * dpi).max(0.01);
+    let view_w = (dim.0 as f32 / scale).max(1.);
+    let view_h = (dim.1 as f32 / scale).max(1.);
+    let font_size = (field.size / field.scale.max(0.01)).max(8.);
+    let caret_w = 1.25;
+    let caret_pad = 1.5;
+    let rect = |left, top, right, bottom| D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    unsafe {
+        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        dc.SetTransform(&(Matrix3x2::scale(scale, scale) * Matrix3x2::translation(ox, oy)));
+        dc.PushAxisAlignedClip(&rect(0., 0., view_w, view_h), D2D1_ANTIALIAS_MODE_ALIASED);
+        let fmt = write.CreateTextFormat(
+            windows::core::w!("Segoe UI"),
+            None,
+            DWRITE_FONT_WEIGHT_REGULAR,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            font_size,
+            windows::core::w!(""),
+        )?;
+        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        let caret_x = if field.text.is_empty() {
+            if !field.placeholder.is_empty() {
+                let wide: Vec<u16> = field.placeholder.encode_utf16().collect();
+                let brush = dc.CreateSolidColorBrush(&d2d_color(field.placeholder_color), None)?;
+                dc.DrawText(
+                    &wide,
+                    &fmt,
+                    &rect(0., 0., view_w, view_h),
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+            0.0
+        } else {
+            let wide: Vec<u16> = field.text.encode_utf16().collect();
+            let layout = write.CreateTextLayout(&wide, &fmt, 65536., view_h)?;
+            let mut pt_x = 0.0;
+            let mut pt_y = 0.0;
+            let mut metrics = DWRITE_HIT_TEST_METRICS::default();
+            layout.HitTestTextPosition(
+                wide.len() as u32,
+                false,
+                &mut pt_x,
+                &mut pt_y,
+                &mut metrics,
+            )?;
+            let end_x = metrics.left.max(pt_x);
+            let max_visible = (view_w - caret_w - caret_pad).max(1.);
+            let scroll_x = (end_x - max_visible).max(0.);
+            let brush = dc.CreateSolidColorBrush(&d2d_color(color), None)?;
+            dc.DrawTextLayout(
+                Vector2 {
+                    x: -scroll_x,
+                    y: 0.,
+                },
+                &layout,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+            (end_x - scroll_x).clamp(0., max_visible)
+        };
+        if field.active {
+            let caret_h = (font_size * 1.25).min((view_h - 6.).max(4.));
+            let top = (view_h - caret_h) * 0.5;
+            let cursor = dc.CreateSolidColorBrush(&d2d_color(color), None)?;
+            dc.FillRectangle(
+                &rect(caret_x, top, caret_x + caret_w, top + caret_h),
+                &cursor,
+            );
+        }
+        dc.PopAxisAlignedClip();
     }
     Ok(())
 }
