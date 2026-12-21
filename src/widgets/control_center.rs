@@ -36,12 +36,12 @@ impl IslandWidget for ControlCenterWidget {
         })
     }
 
-    fn layout_spec(&self, _state: &AppState) -> WidgetLayoutSpec {
+    fn layout_spec(&self, state: &AppState) -> WidgetLayoutSpec {
         WidgetLayoutSpec {
             compact_width: 0.,
             compact_height: 0.,
             expanded_width: crate::core::layout::CONTROL_CENTER_WIDTH_DIP,
-            expanded_height: crate::core::layout::CONTROL_CENTER_HEIGHT_DIP,
+            expanded_height: state.control_center_height_dip,
         }
     }
 

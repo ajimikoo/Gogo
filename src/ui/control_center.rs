@@ -1,5 +1,12 @@
 use crate::{
-    core::model::{AppState, Language},
+    core::{
+        layout::{
+            CONTROL_CENTER_CONNECTED_HEIGHT_DIP, CONTROL_CENTER_CONNECTING_HEIGHT_DIP,
+            CONTROL_CENTER_HEIGHT_DIP, CONTROL_CENTER_PASSWORD_HEIGHT_DIP,
+            CONTROL_CENTER_TIMEOUT_HEIGHT_DIP,
+        },
+        model::{AppState, Language},
+    },
     platform::control_center::{
         BluetoothDevice, Error, Network, Output, Power, RadioType, Security, Strength, Wifi,
     },
@@ -17,6 +24,7 @@ pub(crate) enum Page {
     Bluetooth,
     Nearby,
     Pair,
+    Connected,
     Audio,
     Power,
 }
@@ -26,7 +34,7 @@ impl Page {
         match self {
             Self::Password => Self::Wifi,
             Self::Pair => Self::Nearby,
-            Self::Nearby => Self::Bluetooth,
+            Self::Nearby | Self::Connected => Self::Bluetooth,
             _ => Self::Home,
         }
     }
@@ -47,6 +55,7 @@ pub(crate) enum Icon {
     Lock,
     Power,
     Headphones,
+    Check,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +114,8 @@ pub(crate) struct View {
     pub focused: Option<Action>,
     pub page: Page,
     pub max_scroll: usize,
+    pub height: f32,
+    pub status_y: f32,
 }
 
 impl View {
@@ -277,8 +288,32 @@ fn error_text(error: Error, tr: Tr) -> &'static str {
 }
 
 impl Panel {
+    pub(crate) fn height_dip(&self) -> f32 {
+        match self.page {
+            Page::Password if self.busy => CONTROL_CENTER_CONNECTING_HEIGHT_DIP,
+            Page::Password => CONTROL_CENTER_PASSWORD_HEIGHT_DIP,
+            Page::Pair if self.error == Some(Error::TimedOut) => CONTROL_CENTER_TIMEOUT_HEIGHT_DIP,
+            Page::Pair => CONTROL_CENTER_PASSWORD_HEIGHT_DIP,
+            Page::Connected => CONTROL_CENTER_CONNECTED_HEIGHT_DIP,
+            Page::Nearby
+                if self.nearby.len() <= 2
+                    && !(self.nearby.len() == 2 && (self.busy || self.error.is_some())) =>
+            {
+                CONTROL_CENTER_PASSWORD_HEIGHT_DIP
+            }
+            _ => CONTROL_CENTER_HEIGHT_DIP,
+        }
+    }
+
     pub(crate) fn view(&self, state: &AppState) -> View {
         let tr = tr(state.config.language);
+        let height = self.height_dip();
+        let status_y = match self.page {
+            Page::Home => 274.,
+            Page::Password => 128.,
+            Page::Pair => 120.,
+            _ => height - 56.,
+        };
         let mut view = View {
             title: String::new(),
             summary: String::new(),
@@ -289,6 +324,8 @@ impl Panel {
             focused: self.focused,
             page: self.page,
             max_scroll: 0,
+            height,
+            status_y,
         };
         view.items
             .push(item(rect(384., 6., 32., 36.), Icon::Close, "").action(Action::Close));
@@ -305,13 +342,19 @@ impl Panel {
             Page::Power => self.power(&mut view, tr),
             Page::Password => self.password(&mut view, tr),
             Page::Pair => self.pair(&mut view, tr),
+            Page::Connected => self.connected(&mut view, tr),
             Page::Home => unreachable!(),
         }
-        if let Some(error) = self.error {
-            view.status = error_text(error, tr).into();
-            view.error = true;
-        } else if self.busy {
-            view.status = tr("Waiting for Windows…", "Menunggu Windows…").into();
+        let inline_status = (self.page == Page::Password && self.busy)
+            || (self.page == Page::Pair && self.error == Some(Error::TimedOut))
+            || self.page == Page::Connected;
+        if !inline_status {
+            if let Some(error) = self.error {
+                view.status = error_text(error, tr).into();
+                view.error = true;
+            } else if self.busy {
+                view.status = tr("Waiting for Windows…", "Menunggu Windows…").into();
+            }
         }
         view
     }
@@ -483,8 +526,9 @@ impl Panel {
 
     fn footer(&self, view: &mut View, label: &str, action: Action, right: bool, enabled: bool) {
         let x = if right { 224. } else { 22. };
+        let y = view.height - 36.;
         view.items.push(
-            item(rect(x, 258., 188., 29.), None, label)
+            item(rect(x, y, 188., 29.), None, label)
                 .action(action)
                 .disabled(self.busy || !enabled),
         );
@@ -762,6 +806,25 @@ impl Panel {
     fn password(&self, view: &mut View, tr: Tr) {
         let Some(network) = &self.network else { return };
         view.title = name(&network.name, tr("Join Wi-Fi", "Gabung Wi-Fi"));
+        if self.busy {
+            view.items.push(
+                item(
+                    rect(22., 50., 256., 48.),
+                    Icon::Wifi,
+                    tr("Connecting…", "Menghubungkan…"),
+                )
+                .detail(tr(
+                    "Checking network credentials",
+                    "Memeriksa kredensial jaringan",
+                )),
+            );
+            view.items.push(
+                item(rect(290., 59., 122., 34.), None, tr("Cancel", "Batal"))
+                    .style(Style::Primary)
+                    .action(Action::Back),
+            );
+            return;
+        }
         view.summary = self.security(network.security, tr).into();
         let text = if self.password_len > 0 {
             "•".repeat(self.password_len)
@@ -769,16 +832,16 @@ impl Panel {
             tr("Enter password", "Masukkan kata sandi").into()
         };
         view.items.push(
-            item(rect(22., 84., 390., 42.), Icon::Lock, text)
+            item(rect(22., 84., 390., 40.), Icon::Lock, text)
                 .style(Style::Field)
                 .action(Action::Password)
                 .disabled(self.busy),
         );
         view.items.push(
-            item(rect(22., 190., 114., 38.), None, tr("Cancel", "Batal")).action(Action::Back),
+            item(rect(22., 156., 114., 34.), None, tr("Cancel", "Batal")).action(Action::Back),
         );
         view.items.push(
-            item(rect(280., 190., 132., 38.), None, tr("Join", "Gabung"))
+            item(rect(290., 156., 122., 34.), None, tr("Join", "Gabung"))
                 .style(Style::Primary)
                 .action(Action::Join)
                 .disabled(self.busy || self.password_len < 8),
@@ -787,10 +850,36 @@ impl Panel {
 
     fn pair(&self, view: &mut View, tr: Tr) {
         let Some(device) = &self.pairing else { return };
+        if self.error == Some(Error::TimedOut) {
+            view.title = tr("Pairing timed out", "Penyandingan habis waktu").into();
+            view.items
+                .push(item(rect(22., 51., 390., 22.), None, &device.name));
+            view.items.push(item(
+                rect(22., 77., 390., 22.),
+                None,
+                tr(
+                    "Put the device back in pairing mode, then retry.",
+                    "Masukkan kembali perangkat ke mode penyandingan, lalu coba lagi.",
+                ),
+            ));
+            view.items.push(
+                item(rect(22., 112., 114., 34.), None, tr("Cancel", "Batal")).action(Action::Back),
+            );
+            view.items.push(
+                item(
+                    rect(290., 112., 122., 34.),
+                    None,
+                    tr("Try again", "Coba lagi"),
+                )
+                .style(Style::Primary)
+                .action(Action::Pair),
+            );
+            return;
+        }
         view.title = tr("Pair device", "Sandingkan perangkat").into();
         view.items.push(
             item(
-                rect(22., 60., 390., 66.),
+                rect(22., 60., 390., 48.),
                 if device.audio {
                     Icon::Headphones
                 } else {
@@ -800,26 +889,45 @@ impl Panel {
             )
             .detail(tr("Ready to pair", "Siap disandingkan")),
         );
-        view.items.push(item(
-            rect(22., 132., 390., 34.),
-            None,
-            tr(
-                "Windows will show any required confirmation.",
-                "Windows akan menampilkan konfirmasi jika diperlukan.",
-            ),
-        ));
+        if !self.busy && self.error.is_none() {
+            view.items.push(item(
+                rect(22., 120., 390., 24.),
+                None,
+                tr(
+                    "Windows will show any required confirmation.",
+                    "Windows akan menampilkan konfirmasi jika diperlukan.",
+                ),
+            ));
+        }
         view.items.push(
-            item(rect(22., 190., 114., 38.), None, tr("Cancel", "Batal")).action(Action::Back),
+            item(rect(22., 156., 114., 34.), None, tr("Cancel", "Batal")).action(Action::Back),
         );
         view.items.push(
             item(
-                rect(280., 190., 132., 38.),
+                rect(290., 156., 122., 34.),
                 None,
                 tr("Connect", "Hubungkan"),
             )
             .style(Style::Primary)
             .action(Action::Pair)
             .disabled(self.busy),
+        );
+    }
+
+    fn connected(&self, view: &mut View, tr: Tr) {
+        let Some(device) = &self.pairing else { return };
+        view.title = tr("Device connected", "Perangkat terhubung").into();
+        view.items.push(
+            item(rect(22., 51., 256., 48.), Icon::Check, &device.name).detail(if device.audio {
+                tr("Audio output ready", "Keluaran audio siap")
+            } else {
+                tr("Ready to use", "Siap digunakan")
+            }),
+        );
+        view.items.push(
+            item(rect(290., 59., 122., 34.), None, tr("Done", "Selesai"))
+                .style(Style::Primary)
+                .action(Action::Back),
         );
     }
 

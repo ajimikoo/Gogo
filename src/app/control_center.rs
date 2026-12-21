@@ -41,7 +41,7 @@ impl Host {
         if page != Page::Password {
             self.panel.network = None;
         }
-        if page != Page::Pair {
+        if !matches!(page, Page::Pair | Page::Connected) {
             self.panel.pairing = None;
         }
     }
@@ -96,7 +96,7 @@ impl Host {
         if reply.error.is_none() {
             match completion {
                 Some(Completion::Joined) => self.go(Page::Wifi),
-                Some(Completion::Paired) => self.go(Page::Bluetooth),
+                Some(Completion::Paired) => self.go(Page::Connected),
                 _ => {}
             }
         }
@@ -124,6 +124,8 @@ impl App {
             self.control_center.pending = None;
             self.control_center.slider = None;
             self.control_center.panel = Panel::default();
+            self.sm.state_mut().control_center_height_dip =
+                crate::core::layout::CONTROL_CENTER_HEIGHT_DIP;
             self.hand = false;
             if unsafe { GetCapture() } == self.hwnd {
                 let _ = unsafe { ReleaseCapture() };
@@ -131,6 +133,7 @@ impl App {
             return;
         }
         self.control_center.go(Page::Home);
+        self.sm.state_mut().control_center_height_dip = self.control_center.panel.height_dip();
         if let Some(services) = &self.services {
             services.device.refresh_power_and_brightness();
             services.device.refresh_audio_endpoint();
@@ -181,6 +184,7 @@ impl App {
     }
 
     fn center_redraw(&mut self) {
+        self.sm.state_mut().control_center_height_dip = self.control_center.panel.height_dip();
         self.ui_content_dirty = true;
         self.draw();
     }
@@ -644,6 +648,7 @@ mod tests {
         assert_eq!(slider_percent(brightness.rect, 58.), 0);
         assert_eq!(slider_percent(brightness.rect, 354.), 100);
         assert!(view.items.iter().any(|i| i.title == "82% · 5h 20m"));
+        assert_eq!(view.height, 294.);
     }
 
     #[test]
@@ -653,35 +658,93 @@ mod tests {
         panel.password_len = 11;
         panel.error = Some(Error::Failed);
         let view = panel.view(&state);
-        assert_eq!(view.hit(345., 210.), Some(Action::Join));
+        assert_eq!(view.height, 212.);
+        assert_eq!(view.status_y, 128.);
+        assert_eq!(view.hit(350., 173.), Some(Action::Join));
+        assert_eq!(view.hit(60., 173.), Some(Action::Back));
         assert!(view.error);
         assert!(view.items.iter().any(|i| i.title == "•".repeat(11)));
         panel.busy = true;
-        assert_eq!(panel.view(&state).hit(345., 210.), None);
+        let connecting = panel.view(&state);
+        assert_eq!(connecting.height, 126.);
+        assert_eq!(connecting.hit(350., 76.), Some(Action::Back));
+        assert_eq!(connecting.hit(350., 173.), None);
+        assert!(connecting.status.is_empty());
+    }
+
+    #[test]
+    fn adaptive_heights_align_hits_for_pair_timeout_connected_and_nearby() {
+        let (state, mut panel) = panels();
+
+        panel.page = Page::Nearby;
+        assert_eq!(panel.nearby.len(), 1);
+        let nearby = panel.view(&state);
+        assert_eq!(nearby.height, 212.);
+        assert_eq!(nearby.hit(100., 190.), Some(Action::Refresh));
+        panel
+            .nearby
+            .push(BluetoothDevice::fixture("Mouse", false, false));
+        assert_eq!(panel.view(&state).height, 212.);
+        panel
+            .nearby
+            .push(BluetoothDevice::fixture("Speaker", true, false));
+        let nearby_tall = panel.view(&state);
+        assert_eq!(nearby_tall.height, 294.);
+        assert_eq!(nearby_tall.hit(100., 272.), Some(Action::Refresh));
+
+        panel.page = Page::Pair;
+        panel.error = None;
+        panel.busy = false;
+        let pair = panel.view(&state);
+        assert_eq!(pair.height, 212.);
+        assert_eq!(pair.hit(350., 173.), Some(Action::Pair));
+        assert_eq!(pair.hit(60., 173.), Some(Action::Back));
+
+        panel.error = Some(Error::TimedOut);
+        let timeout = panel.view(&state);
+        assert_eq!(timeout.height, 168.);
+        assert_eq!(timeout.hit(350., 129.), Some(Action::Pair));
+        assert_eq!(timeout.hit(60., 129.), Some(Action::Back));
+        assert!(timeout.status.is_empty());
+
+        panel.error = None;
+        panel.page = Page::Connected;
+        let connected = panel.view(&state);
+        assert_eq!(connected.height, 122.);
+        assert_eq!(connected.hit(350., 76.), Some(Action::Back));
     }
 
     #[test]
     #[ignore = "requires a Windows composition device for native captures"]
     fn renders_control_center_fixture() {
-        let (state, mut panel) = panels();
-        let g =
-            crate::shell::geometry::compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
+        let (mut state, mut panel) = panels();
         let mut host = crate::render::Backend::new().unwrap();
-        host.set_canvas(g.surface_dip.width, g.surface_dip.height, g.dpi_scale)
-            .unwrap();
         let directory =
             std::env::var_os("GOGO_CONTROL_CENTER_CAPTURE_DIR").map(std::path::PathBuf::from);
-        for (name, page) in [
-            ("home", Page::Home),
-            ("wifi", Page::Wifi),
-            ("password", Page::Password),
-            ("bluetooth", Page::Bluetooth),
-            ("nearby", Page::Nearby),
-            ("pair", Page::Pair),
-            ("audio", Page::Audio),
-            ("power", Page::Power),
+        for (name, page, busy, error) in [
+            ("home", Page::Home, false, None),
+            ("wifi", Page::Wifi, false, None),
+            ("password", Page::Password, false, None),
+            ("wifi-connecting", Page::Password, true, None),
+            ("bluetooth", Page::Bluetooth, false, None),
+            ("nearby", Page::Nearby, false, None),
+            ("pair", Page::Pair, false, None),
+            ("pair-timeout", Page::Pair, false, Some(Error::TimedOut)),
+            ("connected", Page::Connected, false, None),
+            ("audio", Page::Audio, false, None),
+            ("power", Page::Power, false, None),
         ] {
             panel.page = page;
+            panel.busy = busy;
+            panel.error = error;
+            state.control_center_height_dip = panel.height_dip();
+            let g = crate::shell::geometry::compute_geometry_for_state(
+                &state,
+                WorkAreaDip::default(),
+                1.,
+            );
+            host.set_canvas(g.surface_dip.width, g.surface_dip.height, g.dpi_scale)
+                .unwrap();
             let mut ui = widgets::snapshot_with_target(&state, &g, &g, now());
             ui.control_center = Some(panel.view(&state));
             assert!(!ui.control_center.as_ref().unwrap().items.is_empty());

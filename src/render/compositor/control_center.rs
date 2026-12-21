@@ -22,6 +22,7 @@ fn glyph(icon: Icon) -> GlyphKind {
         Icon::Lock => GlyphKind::Lock(false),
         Icon::Power => GlyphKind::PowerBolt,
         Icon::Headphones => GlyphKind::Headphones,
+        Icon::Check => GlyphKind::Check,
     }
 }
 
@@ -118,11 +119,7 @@ pub(super) fn build(builder: &mut SceneBuilder, ui: &UiState, view: &View) {
         );
     }
     if !view.status.is_empty() {
-        let y = match view.page {
-            Page::Home => 274.,
-            Page::Password | Page::Pair => 234.,
-            _ => 238.,
-        };
+        let y = view.status_y;
         builder.text(
             ElementId::ControlCenter(250, 3),
             scaled(rect(22., y, 390., 19.)),
@@ -200,12 +197,20 @@ pub(super) fn build(builder: &mut SceneBuilder, ui: &UiState, view: &View) {
         } else {
             fg
         };
+        let secondary_text = (item.style == Style::Field && !item.title.starts_with('•'))
+            || (view.page == Page::Pair
+                && item.action.is_none()
+                && item.icon.is_none()
+                && item.detail.is_empty()
+                && r.y >= 70.);
         let color = if item.style == Style::Primary && !item.disabled {
             if light {
                 (255, 255, 255, 255)
             } else {
                 (15, 15, 18, 255)
             }
+        } else if secondary_text {
+            dim
         } else {
             base
         };
@@ -218,7 +223,9 @@ pub(super) fn build(builder: &mut SceneBuilder, ui: &UiState, view: &View) {
                     _ if item.style == Style::Tile => 13.,
                     _ => 2.,
                 };
-            let color = if icon == Icon::Battery && home && ui.device.has_battery {
+            let color = if (icon == Icon::Battery && home && ui.device.has_battery)
+                || (icon == Icon::Check && view.page == Page::Connected)
+            {
                 green
             } else {
                 base
@@ -242,17 +249,18 @@ pub(super) fn build(builder: &mut SceneBuilder, ui: &UiState, view: &View) {
             0.
         } else if item.style == Style::Tile {
             25.
-        } else if r.y == 237. {
+        } else if r.y == 237. && home {
             150.
         } else {
             116.
         };
         let main_width = r.w - inset - end_width - 8.;
-        let title_f = if item.style == Style::Tile || view.page == Page::Pair {
-            14.
-        } else {
-            13.
-        };
+        let title_f =
+            if item.style == Style::Tile || matches!(view.page, Page::Pair | Page::Connected) {
+                14.
+            } else {
+                13.
+            };
         if !item.title.is_empty() {
             let (y, height) = if item.detail.is_empty() {
                 (r.y, r.h)
@@ -264,7 +272,7 @@ pub(super) fn build(builder: &mut SceneBuilder, ui: &UiState, view: &View) {
                 scaled(rect(r.x + inset, y, main_width, height)),
                 &item.title,
                 title_f * f,
-                if header { 400 } else { 550 },
+                if header || secondary_text { 400 } else { 550 },
                 color,
                 if item.style == Style::Primary {
                     TextAlign::Center
