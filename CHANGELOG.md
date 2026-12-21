@@ -3,6 +3,20 @@
 Seluruh perubahan penting pada proyek Gogo dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
 <!-- release-pr:36 -->
+## [0.5.0](https://github.com/ajimikoo/Gogo/compare/v0.4.0...v0.5.0) (2026-12-21)
+
+
+### Added
+
+* **brand:** apply Gogo identity, C1.5 wordmark, and repo cleanup ([#39](https://github.com/ajimikoo/Gogo/issues/39)) ([de60695](https://github.com/ajimikoo/Gogo/commit/de60695bb9a3015dfbfb065be7d3f7573551f2d1))
+* **today:** Today V2 (Agenda + dated Tasks), inline composers, SmartPeek fixes, and mockup-first workflow ([#41](https://github.com/ajimikoo/Gogo/issues/41)) ([e28adbb](https://github.com/ajimikoo/Gogo/commit/e28adbbd9e15f6a51b441c401c220d7760be5156))
+* **widgets:** add Quick Tasks, Scratchpad and opt-in Clipboard history ([#38](https://github.com/ajimikoo/Gogo/issues/38)) ([7c2a79d](https://github.com/ajimikoo/Gogo/commit/7c2a79da7b09a8e06a859411fc098351f7f9b3d2))
+
+
+### Fixed
+
+* **ci:** checkout repo before syncing VERSION on release PR ([#44](https://github.com/ajimikoo/Gogo/issues/44)) ([7726a2c](https://github.com/ajimikoo/Gogo/commit/7726a2c0f7835ebaac1f5f0466944ca9b30e1c01))
+
 ## [v0.4.0] (Pre-release · Prototipe)
 
 - feat(ui): Laguna Settings 2.0, Click open mode, Hide when maximized, editorial changelog, and YouTube pause fix (#36)
