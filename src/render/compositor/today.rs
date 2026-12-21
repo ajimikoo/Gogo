@@ -391,7 +391,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             b,
             7,
             r,
-            tr("Calendar settings", "Pengaturan kalender"),
+            tr("Open Settings", "Buka Pengaturan"),
             13. * f,
             fg,
             TextAlign::Center,

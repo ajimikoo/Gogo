@@ -28,6 +28,7 @@ pub(super) struct Host {
     importing: bool,
     next_sync: Option<u64>,
     status: Option<bool>,
+    feedback: CalendarFeedback,
     initialized: bool,
 }
 
@@ -53,6 +54,7 @@ impl Host {
             importing: false,
             next_sync: None,
             status: None,
+            feedback: CalendarFeedback::None,
             initialized: enabled,
         }
     }
@@ -74,28 +76,21 @@ impl Host {
         state.calendar_status = self.status;
         state.calendar_synced_at = self.store.synced_at;
     }
+
+    pub(super) fn settings_state(&self) -> CalendarSettingsState {
+        CalendarSettingsState {
+            configured: self.store.has_subscription(),
+            auto_sync: self.store.auto_sync,
+            syncing: self.syncing,
+            importing: self.importing,
+            synced_at: self.store.synced_at,
+            imported_count: self.store.imported.len(),
+            feedback: self.feedback,
+        }
+    }
 }
 
 impl App {
-    pub(super) fn open_calendars(&self) {
-        let owner = self
-            .settings
-            .as_ref()
-            .map(SettingsHost::hwnd)
-            .filter(|&hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
-            .unwrap_or(self.hwnd);
-        today_dialog::open(
-            owner,
-            Form::Calendars {
-                configured: self.today.store.has_subscription(),
-                auto: self.today.store.auto_sync,
-            },
-            self.sm.state().config.language == Language::Id,
-            emit,
-        );
-        self.update_calendar_dialog();
-    }
-
     pub(super) fn activate_today(&mut self, zone: HitZone) -> bool {
         let state = self.sm.state();
         if state.active_tab != PanelTab::Tasks || state.mode_grid_open {
@@ -124,11 +119,12 @@ impl App {
             }
             HitZone::TodayRefresh => {
                 self.start_calendar_sync();
+                self.sync_settings_window();
                 self.refresh_today();
                 return true;
             }
             HitZone::TodayCalendar => {
-                self.open_calendars();
+                self.open_settings_tab(SettingsTab::Today);
                 return true;
             }
             HitZone::TodayJoin => {
@@ -202,9 +198,14 @@ impl App {
                         let mut next = self.today.store.clone();
                         next.subscribed = events;
                         next.synced_at = Some(today::wall_now());
-                        self.today.save(next);
+                        if self.today.save(next) {
+                            self.today.feedback = CalendarFeedback::Synced;
+                        } else {
+                            self.today.feedback = CalendarFeedback::SaveFailed;
+                        }
                     } else {
                         self.today.status = Some(false);
+                        self.today.feedback = CalendarFeedback::SyncFailed;
                     }
                     self.today.next_sync =
                         self.today.store.auto_sync.then(|| now() + SYNC_INTERVAL_MS);
@@ -214,21 +215,27 @@ impl App {
                 {
                     self.today.importing = false;
                     if let Some(events) = events {
+                        let count = events.len();
                         let mut next = self.today.store.clone();
                         let uids: std::collections::HashSet<_> =
                             events.iter().map(|event| event.uid.as_str()).collect();
                         next.imported
                             .retain(|event| !uids.contains(event.uid.as_str()));
                         next.imported.extend(events);
-                        self.today.save(next);
+                        if self.today.save(next) {
+                            self.today.feedback = CalendarFeedback::Imported(count);
+                        } else {
+                            self.today.feedback = CalendarFeedback::SaveFailed;
+                        }
                     } else {
                         self.today.status = Some(false);
+                        self.today.feedback = CalendarFeedback::ImportFailed;
                     }
                 }
                 _ => {}
             }
         }
-        self.update_calendar_dialog();
+        self.sync_settings_window();
         self.refresh_today();
     }
 
@@ -248,59 +255,115 @@ impl App {
                 next.manual.push(event);
             }
             Intent::DeleteEvent(uid) => next.manual.retain(|old| old.uid != uid),
-            Intent::SetUrl(value) => {
-                if !next.set_subscription(&value) {
-                    self.today.status = Some(false);
-                } else if self.today.save(next) {
-                    self.today.subscription_generation += 1;
-                    self.today.syncing = false;
-                    self.today.next_sync = None;
-                    if self.today.store.auto_sync {
-                        self.start_calendar_sync();
-                    }
-                }
-                return;
-            }
-            Intent::AutoSync(auto) => {
-                if auto && !next.has_subscription() {
-                    self.today.status = Some(false);
-                } else {
-                    next.auto_sync = auto;
-                    if self.today.save(next) {
-                        self.today.next_sync = None;
-                        if auto {
-                            self.start_calendar_sync();
-                        }
-                    }
-                }
-                return;
-            }
-            Intent::Sync => {
-                self.start_calendar_sync();
-                return;
-            }
-            Intent::Import(path) => {
-                self.today.import_generation += 1;
-                let generation = self.today.import_generation;
-                let send = self.today.send.clone();
-                self.today.importing = std::thread::Builder::new()
-                    .name("gogo-calendar-import".into())
-                    .spawn(move || {
-                        let result = today_store::import(&path);
-                        let _ = send.send(JobResult::Import(generation, result));
-                        post(TODAY);
-                    })
-                    .is_ok();
-                self.today.status = (!self.today.importing).then_some(false);
-                return;
-            }
-            Intent::ClearImported => {
-                next.imported.clear();
-                self.today.import_generation += 1;
-                self.today.importing = false;
-            }
         }
         self.today.save(next);
+    }
+
+    pub(super) fn set_calendar_url(&mut self, value: &str) {
+        // Guard against accidental empty saves ever deleting an existing subscription.
+        if value.trim().is_empty() {
+            return;
+        }
+        let mut next = self.today.store.clone();
+        if !next.set_subscription(value) {
+            self.today.status = Some(false);
+            self.today.feedback = CalendarFeedback::InvalidUrl;
+        } else if self.today.save(next) {
+            self.today.subscription_generation += 1;
+            self.today.syncing = false;
+            self.today.next_sync = None;
+            self.today.feedback = CalendarFeedback::SavedLink;
+            if self.today.store.auto_sync {
+                self.start_calendar_sync();
+            }
+        } else {
+            self.today.feedback = CalendarFeedback::SaveFailed;
+        }
+        self.sync_settings_window();
+        self.refresh_today();
+    }
+
+    pub(super) fn remove_calendar_url(&mut self) {
+        let mut next = self.today.store.clone();
+        next.set_subscription("");
+        if self.today.save(next) {
+            self.today.subscription_generation += 1;
+            self.today.syncing = false;
+            self.today.next_sync = None;
+            self.today.feedback = CalendarFeedback::RemovedLink;
+        } else {
+            self.today.feedback = CalendarFeedback::SaveFailed;
+        }
+        self.sync_settings_window();
+        self.refresh_today();
+    }
+
+    pub(super) fn set_calendar_auto_sync(&mut self, auto: bool) {
+        let mut next = self.today.store.clone();
+        if auto && !next.has_subscription() {
+            self.today.status = Some(false);
+            self.today.feedback = CalendarFeedback::NeedLinkForAutoSync;
+        } else {
+            next.auto_sync = auto;
+            if self.today.save(next) {
+                self.today.next_sync = None;
+                self.today.feedback = CalendarFeedback::None;
+                if auto {
+                    self.start_calendar_sync();
+                }
+            } else {
+                self.today.feedback = CalendarFeedback::SaveFailed;
+            }
+        }
+        self.sync_settings_window();
+        self.refresh_today();
+    }
+
+    pub(super) fn import_calendar_from_dialog(&mut self) {
+        if self.today.importing {
+            return;
+        }
+        let owner = self
+            .settings
+            .as_ref()
+            .map(SettingsHost::hwnd)
+            .filter(|&hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
+            .unwrap_or(self.hwnd);
+        if let Some(path) = today_dialog::choose_ics(owner) {
+            self.today.import_generation += 1;
+            let generation = self.today.import_generation;
+            let send = self.today.send.clone();
+            self.today.importing = std::thread::Builder::new()
+                .name("gogo-calendar-import".into())
+                .spawn(move || {
+                    let result = today_store::import(&path);
+                    let _ = send.send(JobResult::Import(generation, result));
+                    post(TODAY);
+                })
+                .is_ok();
+            if !self.today.importing {
+                self.today.status = Some(false);
+                self.today.feedback = CalendarFeedback::ImportFailed;
+            } else {
+                self.today.feedback = CalendarFeedback::None;
+            }
+            self.sync_settings_window();
+            self.refresh_today();
+        }
+    }
+
+    pub(super) fn clear_imported_calendar_events(&mut self) {
+        let mut next = self.today.store.clone();
+        next.imported.clear();
+        self.today.import_generation += 1;
+        self.today.importing = false;
+        if self.today.save(next) {
+            self.today.feedback = CalendarFeedback::ClearedImported;
+        } else {
+            self.today.feedback = CalendarFeedback::SaveFailed;
+        }
+        self.sync_settings_window();
+        self.refresh_today();
     }
 
     pub(super) fn start_calendar_sync(&mut self) {
@@ -320,6 +383,11 @@ impl App {
             })
             .is_ok();
         self.today.status = (!self.today.syncing).then_some(false);
+        self.today.feedback = if self.today.syncing {
+            CalendarFeedback::None
+        } else {
+            CalendarFeedback::SyncFailed
+        };
         if !self.today.syncing && self.today.store.auto_sync {
             self.today.next_sync = Some(now() + SYNC_INTERVAL_MS);
         }
@@ -329,6 +397,7 @@ impl App {
         if self.today.store.auto_sync {
             self.start_calendar_sync();
         }
+        self.sync_settings_window();
         self.refresh_today();
     }
 
@@ -352,15 +421,6 @@ impl App {
         self.ui_content_dirty = true;
         self.dispatch(TickTimers);
         self.draw();
-    }
-
-    fn update_calendar_dialog(&self) {
-        today_dialog::update_calendar(
-            self.today.store.has_subscription(),
-            self.today.store.auto_sync,
-            self.today.status,
-            self.today.syncing || self.today.importing,
-        );
     }
 
     pub(super) fn today_deadline(&self, tick: u64) -> Option<u64> {

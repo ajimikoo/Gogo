@@ -425,9 +425,18 @@ pub fn project_update_ui(
     }
 }
 
+#[cfg(test)]
 pub fn settings_with_update(
     c: &AppConfig,
     update: &crate::platform::updater::UpdateStatus,
+) -> SettingsState {
+    settings_with_state(c, update, CalendarSettingsState::default())
+}
+
+pub fn settings_with_state(
+    c: &AppConfig,
+    update: &crate::platform::updater::UpdateStatus,
+    calendar: CalendarSettingsState,
 ) -> SettingsState {
     let monitors = refresh_monitors()
         .into_iter()
@@ -479,6 +488,7 @@ pub fn settings_with_update(
         has_new_changelog,
         available_update_version,
         available_update_notes,
+        calendar,
         labels,
     }
 }
@@ -770,6 +780,16 @@ mod tests {
         assert!(setting_event(SettingsAction::OpenRepo, &cfg).is_none());
         assert!(setting_event(SettingsAction::OpenChangelog, &cfg).is_none());
         assert!(setting_event(SettingsAction::MarkChangelogSeen, &cfg).is_none());
+        assert!(setting_event(
+            SettingsAction::SetCalendarUrl("https://example.test/a.ics".into()),
+            &cfg
+        )
+        .is_none());
+        assert!(setting_event(SettingsAction::RemoveCalendarUrl, &cfg).is_none());
+        assert!(setting_event(SettingsAction::SetCalendarAutoSync(true), &cfg).is_none());
+        assert!(setting_event(SettingsAction::SyncCalendarNow, &cfg).is_none());
+        assert!(setting_event(SettingsAction::ImportCalendarIcs, &cfg).is_none());
+        assert!(setting_event(SettingsAction::ClearImportedCalendarEvents, &cfg).is_none());
         assert!(setting_event(SettingsAction::Close, &cfg).is_none());
         assert_eq!(
             setting_event(SettingsAction::SetOpenMode(IslandOpenMode::Click), &cfg),

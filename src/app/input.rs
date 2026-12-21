@@ -797,7 +797,20 @@ impl App {
             SETTINGS => {
                 for a in ACTIONS.with(|q| q.take()) {
                     match a {
-                        SettingsAction::OpenTodayCalendars => self.open_calendars(),
+                        SettingsAction::SetCalendarUrl(url) => self.set_calendar_url(&url),
+                        SettingsAction::RemoveCalendarUrl => self.remove_calendar_url(),
+                        SettingsAction::SetCalendarAutoSync(auto) => {
+                            self.set_calendar_auto_sync(auto)
+                        }
+                        SettingsAction::SyncCalendarNow => {
+                            self.start_calendar_sync();
+                            self.sync_settings_window();
+                            self.refresh_today();
+                        }
+                        SettingsAction::ImportCalendarIcs => self.import_calendar_from_dialog(),
+                        SettingsAction::ClearImportedCalendarEvents => {
+                            self.clear_imported_calendar_events()
+                        }
                         SettingsAction::Close => {
                             if let Some(win) = &mut self.settings {
                                 win.hide();
@@ -805,12 +818,7 @@ impl App {
                         }
                         SettingsAction::SetStartupEnabled(enabled) => {
                             let _ = set_startup_enabled(enabled);
-                            if let Some(win) = &mut self.settings {
-                                win.apply(&widgets::settings_with_update(
-                                    &self.sm.state().config,
-                                    &self.updater.status(),
-                                ));
-                            }
+                            self.sync_settings_window();
                         }
                         SettingsAction::CheckUpdate => {
                             // Manual check from About NEVER installs, restarts, or opens a link.
@@ -821,12 +829,7 @@ impl App {
                                 self.updater.check_now();
                                 self.dispatch(RecordUpdateCheck(unix_now_sec()));
                             }
-                            if let Some(win) = &mut self.settings {
-                                win.apply(&widgets::settings_with_update(
-                                    &self.sm.state().config,
-                                    &self.updater.status(),
-                                ));
-                            }
+                            self.sync_settings_window();
                         }
                         SettingsAction::ApplyUpdate => {
                             match self.updater.status() {
@@ -846,12 +849,7 @@ impl App {
                                 }
                                 _ => {}
                             }
-                            if let Some(win) = &mut self.settings {
-                                win.apply(&widgets::settings_with_update(
-                                    &self.sm.state().config,
-                                    &self.updater.status(),
-                                ));
-                            }
+                            self.sync_settings_window();
                         }
                         SettingsAction::OpenRepo => {
                             let url_w = windows::core::HSTRING::from(
@@ -885,12 +883,7 @@ impl App {
                         }
                         SettingsAction::MarkChangelogSeen => {
                             self.dispatch(MarkChangelogSeen(env!("CARGO_PKG_VERSION").to_string()));
-                            if let Some(win) = &mut self.settings {
-                                win.apply(&widgets::settings_with_update(
-                                    &self.sm.state().config,
-                                    &self.updater.status(),
-                                ));
-                            }
+                            self.sync_settings_window();
                         }
                         other => {
                             if matches!(other, SettingsAction::ResetDefaults) {
@@ -918,12 +911,7 @@ impl App {
                     }
                 }
                 self.sync_tray();
-                if let Some(win) = &mut self.settings {
-                    win.apply(&widgets::settings_with_update(
-                        &self.sm.state().config,
-                        &status,
-                    ));
-                }
+                self.sync_settings_window();
                 if matches!(status, UpdateStatus::ReadyToRestart { .. }) {
                     unsafe {
                         PostQuitMessage(0);

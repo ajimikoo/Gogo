@@ -237,7 +237,7 @@ impl Renderer {
             true,
         )
     }
-    fn body_top(&self, r: D2D_RECT_F, t: &str, c: u32) {
+    pub(super) fn body_top(&self, r: D2D_RECT_F, t: &str, c: u32) {
         self.type_text(
             r,
             t,
@@ -470,9 +470,8 @@ impl Renderer {
                     MUTED,
                     false,
                 );
-                self.head(390., if en { "Today" } else { "Hari Ini" });
-                self.group(405., 56., &[if en { "Calendars" } else { "Kalender" }]);
             }
+            SettingsTab::Today => self.today(h, s),
             SettingsTab::Behavior => {
                 self.head(74., &l.sec_interaction);
                 let click = s.open_mode == IslandOpenMode::Click;
@@ -565,6 +564,75 @@ impl Renderer {
             self.fill(rect(LOGICAL_WIDTH - 8., top, 4., len), 2., 0x505057);
         }
         desired_wave
+    }
+    fn today(&self, h: &WindowHost, s: &SettingsState) {
+        let en = s.language == 1;
+        let cal = &s.calendar;
+        self.fill(rect(CONTENT_X, 74., CONTENT_W, 340.), 13., CARD);
+        self.text(
+            rect(INNER_X, 90., INNER_W, 24.),
+            if en { "Calendars" } else { "Kalender" },
+            16.,
+            true,
+            TEXT,
+            false,
+        );
+        self.text(
+            rect(INNER_X, 122., INNER_W, 18.),
+            if en {
+                "Private calendar link"
+            } else {
+                "Tautan kalender privat"
+            },
+            12.,
+            false,
+            MUTED,
+            false,
+        );
+        let field = rect(INNER_X, 146., INNER_W - 136., 36.);
+        self.fill(field, 9., BG);
+        self.outline(field, 9., if h.edit_focused.get() { BLUE } else { DIVIDER });
+        if cal.configured {
+            let dot_x = RIGHT - if en { 72. } else { 71. };
+            self.fill(rect(dot_x, 200., 8., 8.), 4., 0x65d98a);
+            self.right(
+                rect(RIGHT - 110., 190., 110., 28.),
+                if en { "Connected" } else { "Terhubung" },
+            );
+        }
+        self.fill(rect(INNER_X, 230., INNER_W, 1.), 0., DIVIDER);
+        self.text(
+            rect(INNER_X, 240., 320., 38.),
+            if en {
+                "Auto-refresh"
+            } else {
+                "Segarkan otomatis"
+            },
+            13.,
+            false,
+            if cal.configured { TEXT } else { MUTED },
+            false,
+        );
+        self.fill(rect(INNER_X, 288., INNER_W, 1.), 0., DIVIDER);
+
+        let (status, status_color) = calendar_status_line(cal, crate::core::today::wall_now(), en);
+        self.text(
+            rect(INNER_X, 344., INNER_W, 20.),
+            &status,
+            12.,
+            false,
+            status_color,
+            false,
+        );
+        self.body_top(
+            rect(INNER_X, 368., INNER_W, 36.),
+            if en {
+                "Subscriptions are read-only. Calendar links are encrypted on this device with Windows DPAPI."
+            } else {
+                "Langganan hanya dapat dibaca. Tautan kalender dienkripsi di perangkat ini dengan Windows DPAPI."
+            },
+            MUTED,
+        );
     }
     fn about(&self, h: &WindowHost, s: &SettingsState) {
         let l = &s.labels;
@@ -735,13 +803,67 @@ pub(super) fn caption(h: &WindowHost, s: &SettingsState, id: i32) -> String {
     let t: &str = match id {
         ID_TAB_APPEARANCE => &l.tab_appearance,
         ID_TAB_WIDGET => &l.tab_widget,
+        ID_TAB_TODAY => &l.tab_today,
         ID_TAB_BEHAVIOR => &l.tab_behavior,
         ID_TAB_ABOUT => &l.tab_about,
-        ID_TODAY_CALENDARS => {
-            if s.language == 0 {
-                "Pengaturan kalender"
+        ID_CAL_SYNC_NOW => {
+            if s.calendar.syncing {
+                if en {
+                    "Syncing…"
+                } else {
+                    "Menyinkronkan…"
+                }
+            } else if en {
+                "Sync now"
             } else {
-                "Calendar sources"
+                "Sinkron sekarang"
+            }
+        }
+        ID_CAL_SAVE_URL => {
+            if en {
+                "Save link"
+            } else {
+                "Simpan tautan"
+            }
+        }
+        ID_CAL_REMOVE_URL => {
+            if en {
+                "Remove link"
+            } else {
+                "Hapus tautan"
+            }
+        }
+        ID_CAL_AUTO_REFRESH => {
+            if s.calendar.auto_sync {
+                if en {
+                    "Every 30 min"
+                } else {
+                    "Setiap 30 menit"
+                }
+            } else if en {
+                "Manual only"
+            } else {
+                "Manual saja"
+            }
+        }
+        ID_CAL_IMPORT => {
+            if s.calendar.importing {
+                if en {
+                    "Importing…"
+                } else {
+                    "Mengimpor…"
+                }
+            } else if en {
+                "Import .ics…"
+            } else {
+                "Impor .ics…"
+            }
+        }
+        ID_CAL_CLEAR_IMPORTED => {
+            if en {
+                "Clear imported events"
+            } else {
+                "Hapus acara impor"
             }
         }
         ID_BTN_RESET => {
@@ -803,6 +925,173 @@ pub(super) fn caption(h: &WindowHost, s: &SettingsState, id: i32) -> String {
 }
 fn rgb_hex((r, g, b): (u8, u8, u8)) -> u32 {
     (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
+pub(super) fn format_last_sync(synced_at: i64, now: i64, en: bool) -> String {
+    let elapsed = now.saturating_sub(synced_at).max(0);
+    if elapsed < 60 {
+        return if en {
+            "Last synced just now".into()
+        } else {
+            "Terakhir disinkronkan baru saja".into()
+        };
+    }
+    if elapsed < 3600 {
+        let mins = elapsed / 60;
+        return if en {
+            format!("Last synced {mins} min ago")
+        } else {
+            format!("Terakhir disinkronkan {mins} mnt lalu")
+        };
+    }
+    if elapsed < 86_400 {
+        let hrs = elapsed / 3600;
+        return if en {
+            format!("Last synced {hrs} hr ago")
+        } else {
+            format!("Terakhir disinkronkan {hrs} j lalu")
+        };
+    }
+    let stamp = crate::core::today::local_label(synced_at, "%d/%m %H:%M");
+    if en {
+        format!("Last synced {stamp}")
+    } else {
+        format!("Terakhir disinkronkan {stamp}")
+    }
+}
+
+pub(super) fn calendar_status_line(
+    cal: &CalendarSettingsState,
+    now: i64,
+    en: bool,
+) -> (String, u32) {
+    if cal.syncing {
+        return (
+            if en {
+                "Syncing calendar…".into()
+            } else {
+                "Menyinkronkan kalender…".into()
+            },
+            BLUE,
+        );
+    }
+    if cal.importing {
+        return (
+            if en {
+                "Importing .ics file…".into()
+            } else {
+                "Mengimpor berkas .ics…".into()
+            },
+            BLUE,
+        );
+    }
+    let ok = 0x65d98a;
+    let err = 0xff8989;
+    match cal.feedback {
+        CalendarFeedback::SavedLink => (
+            if en {
+                "Calendar link saved.".into()
+            } else {
+                "Tautan kalender disimpan.".into()
+            },
+            ok,
+        ),
+        CalendarFeedback::RemovedLink => (
+            if en {
+                "Calendar link removed.".into()
+            } else {
+                "Tautan kalender dihapus.".into()
+            },
+            ok,
+        ),
+        CalendarFeedback::Synced => (
+            if en {
+                "Calendar synced just now.".into()
+            } else {
+                "Kalender baru saja disinkronkan.".into()
+            },
+            ok,
+        ),
+        CalendarFeedback::Imported(n) => (
+            if en {
+                format!("Imported {n} event{}.", if n == 1 { "" } else { "s" })
+            } else {
+                format!("{n} acara diimpor.")
+            },
+            ok,
+        ),
+        CalendarFeedback::ClearedImported => (
+            if en {
+                "Imported events cleared.".into()
+            } else {
+                "Acara impor telah dihapus.".into()
+            },
+            ok,
+        ),
+        CalendarFeedback::InvalidUrl => (
+            if en {
+                "Enter a valid HTTPS or webcal link without credentials.".into()
+            } else {
+                "Masukkan tautan HTTPS atau webcal yang valid tanpa kredensial.".into()
+            },
+            err,
+        ),
+        CalendarFeedback::SyncFailed => (
+            if en {
+                "Refresh failed. Check the link and your connection.".into()
+            } else {
+                "Gagal menyegarkan. Periksa tautan dan koneksi Anda.".into()
+            },
+            err,
+        ),
+        CalendarFeedback::ImportFailed => (
+            if en {
+                "Import failed. Check that the .ics file is valid and not too large.".into()
+            } else {
+                "Impor gagal. Periksa apakah berkas .ics valid dan tidak terlalu besar.".into()
+            },
+            err,
+        ),
+        CalendarFeedback::SaveFailed => (
+            if en {
+                "Could not save calendar settings.".into()
+            } else {
+                "Gagal menyimpan pengaturan kalender.".into()
+            },
+            err,
+        ),
+        CalendarFeedback::NeedLinkForAutoSync => (
+            if en {
+                "Save a calendar link before enabling auto-refresh.".into()
+            } else {
+                "Simpan tautan kalender sebelum mengaktifkan segarkan otomatis.".into()
+            },
+            err,
+        ),
+        CalendarFeedback::None => {
+            let mut text = if let Some(at) = cal.synced_at {
+                format_last_sync(at, now, en)
+            } else if cal.configured {
+                if en {
+                    "Link saved · Not synced yet".into()
+                } else {
+                    "Tautan tersimpan · Belum disinkronkan".into()
+                }
+            } else if en {
+                "No calendar connected".into()
+            } else {
+                "Belum ada kalender terhubung".into()
+            };
+            if cal.imported_count > 0 {
+                if en {
+                    text.push_str(&format!(" · {} imported", cal.imported_count));
+                } else {
+                    text.push_str(&format!(" · {} acara impor", cal.imported_count));
+                }
+            }
+            (text, MUTED)
+        }
+    }
 }
 pub(super) fn button_bg(id: i32) -> u32 {
     if fixed(id) {
@@ -900,6 +1189,7 @@ impl Renderer {
             let glyph = match id {
                 ID_TAB_APPEARANCE => "\u{e790}",
                 ID_TAB_WIDGET => "\u{e80a}",
+                ID_TAB_TODAY => "\u{e787}",
                 ID_TAB_BEHAVIOR => "\u{e9e9}",
                 ID_TAB_ABOUT => "\u{e946}",
                 _ => "\u{e777}",
@@ -1059,28 +1349,56 @@ impl Renderer {
             );
         } else if id == ID_BTN_REPO {
             self.text(full, &t, 13., false, lerp_rgb(BLUE, TEXT, hover_t), false);
+        } else if id == ID_CAL_CLEAR_IMPORTED {
+            let fg = if disabled {
+                0x6f6f78
+            } else if down {
+                0xff6b6b
+            } else {
+                lerp_rgb(MUTED, 0xff8989, hover_t)
+            };
+            self.type_text(
+                full,
+                &t,
+                12.,
+                false,
+                fg,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            );
         } else {
-            let primary = id == ID_BTN_RELEASE;
+            let primary = id == ID_BTN_RELEASE || (id == ID_CAL_SAVE_URL && !disabled);
             let fill_col = if primary {
                 if down {
                     0xd4d4dc
                 } else {
                     lerp_rgb(0xf0f0f4, action, hover_t)
                 }
+            } else if disabled
+                && matches!(
+                    id,
+                    ID_CAL_SAVE_URL
+                        | ID_CAL_REMOVE_URL
+                        | ID_CAL_SYNC_NOW
+                        | ID_CAL_AUTO_REFRESH
+                        | ID_CAL_IMPORT
+                )
+            {
+                0x2c2c31
             } else {
                 action
             };
-            self.fill(full, 7., fill_col);
-            if id == ID_BTN_MONITOR {
-                self.text(rect(11., 0., w - 38., ht), &t, 12., false, TEXT, false);
-                self.text(
-                    rect(w - 24., 0., 18., ht),
-                    "\u{e70d}",
-                    10.,
-                    false,
-                    TEXT,
-                    true,
-                );
+            let radius = if matches!(id, ID_CAL_SYNC_NOW | ID_CAL_IMPORT) {
+                9.
+            } else {
+                7.
+            };
+            self.fill(full, radius, fill_col);
+            if matches!(id, ID_BTN_MONITOR | ID_CAL_AUTO_REFRESH) {
+                let fg = if disabled { MUTED } else { TEXT };
+                self.text(rect(11., 0., w - 34., ht), &t, 12., false, fg, false);
+                self.text(rect(w - 24., 0., 18., ht), "\u{e70d}", 10., false, fg, true);
             } else if matches!(id, ID_WROW_0_DN | ID_WROW_1_UP) {
                 self.text(
                     full,
@@ -1091,20 +1409,16 @@ impl Renderer {
                     true,
                 );
             } else {
-                self.text(
-                    full,
-                    &t,
-                    12.,
-                    true,
-                    if disabled {
-                        MUTED
-                    } else if primary {
-                        lerp_rgb(BG, TEXT, hover_t)
-                    } else {
-                        TEXT
-                    },
-                    true,
-                );
+                let fg = if disabled {
+                    0x7d7d86
+                } else if primary {
+                    lerp_rgb(BG, TEXT, hover_t)
+                } else if id == ID_CAL_REMOVE_URL {
+                    lerp_rgb(0xd8a3a3, 0xff8989, hover_t)
+                } else {
+                    TEXT
+                };
+                self.text(full, &t, 12., true, fg, true);
             }
         }
         if h.keyboard_focus.get() && d.itemState.0 & ODS_FOCUS.0 != 0 {

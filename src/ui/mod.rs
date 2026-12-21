@@ -5,6 +5,9 @@ pub mod settings_window;
 pub mod snapshot;
 pub mod view_model;
 
-pub use settings_window::{SettingsAction, SettingsHost, SettingsLabels, SettingsState};
+pub use settings_window::{
+    CalendarFeedback, CalendarSettingsState, SettingsAction, SettingsHost, SettingsLabels,
+    SettingsState,
+};
 pub use view_model::*;
 pub(crate) mod today_dialog;

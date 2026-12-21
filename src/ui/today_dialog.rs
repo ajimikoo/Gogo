@@ -1,4 +1,5 @@
-//! Modeless native dialogs for Today. Calendar I/O stays in the app's worker.
+//! Modeless native dialogs for Today tasks and events.
+//! Calendar settings live directly in the dark native Settings window.
 
 use crate::core::today::{self, Event};
 use std::{cell::RefCell, path::PathBuf};
@@ -10,9 +11,7 @@ use windows::Win32::{
         Controls::Dialogs::{
             GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
         },
-        Controls::{
-            CheckDlgButton, IsDlgButtonChecked, BST_CHECKED, BST_UNCHECKED, EM_SETLIMITTEXT,
-        },
+        Controls::EM_SETLIMITTEXT,
         WindowsAndMessaging::*,
     },
 };
@@ -23,7 +22,6 @@ const CLOSE: i32 = IDCANCEL.0;
 pub enum Form {
     Task(Option<u64>, String, Option<i64>),
     Event(String, Option<Event>),
-    Calendars { configured: bool, auto: bool },
 }
 
 pub enum Intent {
@@ -31,11 +29,6 @@ pub enum Intent {
     DeleteTask(u64),
     SaveEvent(Event),
     DeleteEvent(String),
-    SetUrl(String),
-    AutoSync(bool),
-    Sync,
-    Import(PathBuf),
-    ClearImported,
 }
 
 struct Dialog {
@@ -62,7 +55,6 @@ pub fn open(owner: HWND, form: Form, indonesian: bool, emit: fn(Intent)) {
     let template = match &form {
         Form::Task(..) => 201,
         Form::Event(..) => 202,
-        Form::Calendars { .. } => 203,
     };
     ACTIVE.with(|slot| {
         slot.replace(Some(Dialog {
@@ -105,32 +97,6 @@ pub fn translate(msg: &MSG) -> bool {
     hwnd.is_some_and(|hwnd| unsafe { IsDialogMessageW(hwnd, msg).as_bool() })
 }
 
-pub fn update_calendar(configured: bool, auto: bool, status: Option<bool>, working: bool) {
-    ACTIVE.with(|slot| {
-        let state = slot.borrow();
-        let Some(dialog) = state
-            .as_ref()
-            .filter(|d| matches!(d.form, Form::Calendars { .. }))
-        else {
-            return;
-        };
-        calendar_controls(dialog.hwnd, dialog.indonesian, configured, auto);
-        let id = dialog.indonesian;
-        let text = if working {
-            tr(id, "Working…", "Memproses…")
-        } else if status == Some(false) {
-            tr(
-                id,
-                "Calendar change failed. Check the link or file.",
-                "Perubahan gagal. Periksa tautan atau berkas.",
-            )
-        } else {
-            policy_text(id)
-        };
-        set(dialog.hwnd, 302, text);
-    });
-}
-
 fn set(hwnd: HWND, id: i32, value: &str) {
     let value: Vec<_> = value.encode_utf16().chain([0]).collect();
     unsafe {
@@ -142,37 +108,6 @@ fn get(hwnd: HWND, id: i32) -> String {
     let mut buffer = [0; 4097];
     let len = unsafe { GetDlgItemTextW(hwnd, id, &mut buffer) };
     String::from_utf16_lossy(&buffer[..len as usize])
-}
-
-fn policy_text(id: bool) -> &'static str {
-    tr(
-        id,
-        "The private link is encrypted on this device. The subscription is read-only.",
-        "Tautan privat dienkripsi di perangkat ini. Langganan hanya untuk dibaca.",
-    )
-}
-
-fn calendar_controls(hwnd: HWND, id: bool, configured: bool, auto: bool) {
-    set(
-        hwnd,
-        301,
-        if configured {
-            tr(
-                id,
-                "Private calendar link ••••••••",
-                "Tautan kalender privat ••••••••",
-            )
-        } else {
-            tr(
-                id,
-                "Private HTTPS or webcal calendar link",
-                "Tautan kalender privat HTTPS atau webcal",
-            )
-        },
-    );
-    unsafe {
-        let _ = CheckDlgButton(hwnd, 322, if auto { BST_CHECKED } else { BST_UNCHECKED });
-    }
 }
 
 fn init(dialog: &Dialog) {
@@ -248,37 +183,6 @@ fn init(dialog: &Dialog) {
                 tr(id, "Quick event", "Acara cepat")
             }
         }
-        Form::Calendars { configured, auto } => {
-            calendar_controls(hwnd, id, *configured, *auto);
-            set(hwnd, 302, policy_text(id));
-            set(
-                hwnd,
-                321,
-                tr(id, "Save / remove link", "Simpan / hapus tautan"),
-            );
-            set(
-                hwnd,
-                322,
-                tr(
-                    id,
-                    "Sync every 30 min (otherwise manual)",
-                    "Sinkron tiap 30 menit (atau manual)",
-                ),
-            );
-            set(hwnd, 323, tr(id, "Sync now", "Sinkron sekarang"));
-            set(hwnd, 324, tr(id, "Import .ics…", "Impor .ics…"));
-            set(
-                hwnd,
-                325,
-                tr(id, "Clear imported events", "Hapus acara impor"),
-            );
-            set(hwnd, CLOSE, tr(id, "Close", "Tutup"));
-            tr(
-                id,
-                "Settings · Today · Calendars",
-                "Pengaturan · Hari Ini · Kalender",
-            )
-        }
     };
     let title: Vec<_> = title.encode_utf16().chain([0]).collect();
     unsafe {
@@ -325,13 +229,6 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, _: L
             let command = (wparam.0 & 0xffff) as i32;
             if command == CLOSE {
                 let _ = DestroyWindow(hwnd);
-                return 1;
-            }
-            if command == 324 {
-                let emit = ACTIVE.with(|slot| slot.borrow().as_ref().map(|d| d.emit));
-                if let (Some(emit), Some(path)) = (emit, choose_ics(hwnd)) {
-                    emit(Intent::Import(path));
-                }
                 return 1;
             }
             let close = ACTIVE.with(|slot| {
@@ -401,27 +298,12 @@ fn submit(dialog: &Dialog, command: i32) -> (Option<Intent>, bool) {
             Intent::SaveEvent(event)
         }
         (Form::Event(uid, Some(_)), 320) => Intent::DeleteEvent(uid.clone()),
-        (Form::Calendars { .. }, 321) => {
-            let value = get(hwnd, 310);
-            set(hwnd, 310, "");
-            return (Some(Intent::SetUrl(value)), false);
-        }
-        (Form::Calendars { .. }, 322) => {
-            return (
-                Some(Intent::AutoSync(
-                    unsafe { IsDlgButtonChecked(hwnd, 322) } == BST_CHECKED.0,
-                )),
-                false,
-            )
-        }
-        (Form::Calendars { .. }, 323) => return (Some(Intent::Sync), false),
-        (Form::Calendars { .. }, 325) => return (Some(Intent::ClearImported), false),
         _ => return (None, false),
     };
     (Some(result), true)
 }
 
-fn choose_ics(hwnd: HWND) -> Option<PathBuf> {
+pub(crate) fn choose_ics(hwnd: HWND) -> Option<PathBuf> {
     let mut path = [0u16; 32768];
     let filter = w!("iCalendar (*.ics)\0*.ics\0\0");
     let mut dialog = OPENFILENAMEW {

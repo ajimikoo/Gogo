@@ -995,6 +995,15 @@ impl App {
             self.updater.check_now();
         }
     }
+    pub(super) fn sync_settings_window(&self) {
+        if let Some(win) = &self.settings {
+            win.apply(&widgets::settings_with_state(
+                &self.sm.state().config,
+                &self.updater.status(),
+                self.today.settings_state(),
+            ));
+        }
+    }
     fn open_settings_tab(&mut self, tab: SettingsTab) {
         self.maybe_auto_check_updates();
         if self.settings.is_none() {
@@ -1005,11 +1014,13 @@ impl App {
             .ok();
         }
         if let Some(win) = &mut self.settings {
-            win.apply(&widgets::settings_with_update(
+            win.apply(&widgets::settings_with_state(
                 &self.sm.state().config,
                 &self.updater.status(),
+                self.today.settings_state(),
             ));
             win.show_tab(tab);
+            self.overlay.repair_z_order();
         }
     }
     fn dispatch(&mut self, event: AppEvent) {
@@ -1113,13 +1124,18 @@ impl App {
         }
         if let Some(win) = &mut self.settings {
             if fx.open_settings || fx.save_config {
-                win.apply(&widgets::settings_with_update(
+                win.apply(&widgets::settings_with_state(
                     &s.config,
                     &self.updater.status(),
+                    self.today.settings_state(),
                 ));
             }
             if fx.open_settings {
-                win.show();
+                if s.panel_open && s.active_tab == PanelTab::Tasks {
+                    win.show_tab(SettingsTab::Today);
+                } else {
+                    win.show();
+                }
                 self.overlay.repair_z_order();
             }
         }

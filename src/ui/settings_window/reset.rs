@@ -10,22 +10,15 @@ struct Template {
     extra: [u16; 3],
 }
 
-struct Prompt {
+struct Prompt<'a> {
     renderer: Renderer,
-    title: &'static str,
-    detail: &'static str,
-    cancel: &'static str,
-    reset: &'static str,
+    title: &'a str,
+    detail: &'a str,
+    cancel: &'a str,
+    confirm: &'a str,
 }
 
 pub(super) unsafe fn confirm(owner: HWND, english: bool) -> bool {
-    run_dialog(owner, english, Some(dialog))
-}
-
-unsafe fn run_dialog(owner: HWND, english: bool, proc: DLGPROC) -> bool {
-    let Ok(renderer) = Renderer::new() else {
-        return false;
-    };
     let (title, detail, cancel, reset) = if english {
         (
             "Reset settings?",
@@ -41,12 +34,36 @@ unsafe fn run_dialog(owner: HWND, english: bool, proc: DLGPROC) -> bool {
             "Atur ulang",
         )
     };
+    confirm_action(owner, title, detail, cancel, reset)
+}
+
+pub(super) unsafe fn confirm_action(
+    owner: HWND,
+    title: &str,
+    detail: &str,
+    cancel: &str,
+    confirm: &str,
+) -> bool {
+    run_dialog(owner, title, detail, cancel, confirm, Some(dialog))
+}
+
+unsafe fn run_dialog(
+    owner: HWND,
+    title: &str,
+    detail: &str,
+    cancel: &str,
+    confirm: &str,
+    proc: DLGPROC,
+) -> bool {
+    let Ok(renderer) = Renderer::new() else {
+        return false;
+    };
     let prompt = Prompt {
         renderer,
         title,
         detail,
         cancel,
-        reset,
+        confirm,
     };
     let template = Template {
         header: DLGTEMPLATE {
@@ -112,7 +129,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             4,
         );
         set_text(hwnd, p.title);
-        for (id, label) in [(IDCANCEL, p.cancel), (IDYES, p.reset)] {
+        for (id, label) in [(IDCANCEL, p.cancel), (IDYES, p.confirm)] {
             if CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 WC_BUTTONW,
@@ -193,7 +210,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     );
                     r.text(
                         bounds,
-                        if reset { p.reset } else { p.cancel },
+                        if reset { p.confirm } else { p.cancel },
                         13.,
                         true,
                         0xffffff,
@@ -213,14 +230,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         0xf3f3f6,
                         false,
                     );
-                    r.text(
-                        rect(22., 44., 336., 24.),
-                        p.detail,
-                        13.,
-                        false,
-                        0xc3c3cb,
-                        false,
-                    );
+                    r.body_top(rect(22., 46., 336., 40.), p.detail, 0xc3c3cb);
                 }
                 r.dc.EndDraw(None, None).is_ok()
             };
@@ -258,8 +268,22 @@ mod tests {
     fn default_action_cancels_and_explicit_reset_confirms() {
         let owner = SettingsHost::new(|_| {}).unwrap();
         unsafe {
-            assert!(!run_dialog(owner.hwnd, true, Some(auto_answer)));
-            assert!(run_dialog(owner.hwnd, false, Some(auto_answer)));
+            assert!(!run_dialog(
+                owner.hwnd,
+                "Reset settings?",
+                "All your settings will return to their defaults.",
+                "Cancel",
+                "Reset",
+                Some(auto_answer),
+            ));
+            assert!(run_dialog(
+                owner.hwnd,
+                "Atur ulang pengaturan?",
+                "Semua pengaturan akan kembali ke nilai awal.",
+                "Batal",
+                "Atur ulang",
+                Some(auto_answer),
+            ));
         }
     }
 }
