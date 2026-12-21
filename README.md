@@ -10,15 +10,9 @@
 A lightweight, pure-native **Windows 10/11 Dynamic Island** utility built in **Rust** with **Win32** and **Windows.UI.Composition**.
 
 <p>
-  <a href="https://github.com/ajimikoo/GogoIsland/releases/latest">
-    <img src="https://img.shields.io/github/v/release/ajimikoo/GogoIsland?style=for-the-badge&logo=github&label=Release&color=0A84FF" alt="Latest Release" />
-  </a>
-  <a href="https://github.com/ajimikoo/GogoIsland/releases">
-    <img src="https://img.shields.io/github/downloads/ajimikoo/GogoIsland/total?style=for-the-badge&label=Downloads&color=30D158" alt="Total Downloads" />
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/ajimikoo/GogoIsland?style=for-the-badge&color=5E5CE6" alt="GPL-3.0 License" />
-  </a>
+  <a href="https://github.com/ajimikoo/GogoIsland/releases/latest"><img src="https://img.shields.io/github/v/release/ajimikoo/GogoIsland?style=for-the-badge&logo=github&label=Release&color=0A84FF" alt="Latest Release" /></a>
+  <a href="https://github.com/ajimikoo/GogoIsland/releases"><img src="https://img.shields.io/github/downloads/ajimikoo/GogoIsland/total?style=for-the-badge&label=Downloads&color=1D7A43" alt="Total Downloads" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/ajimikoo/GogoIsland?style=for-the-badge&color=5E5CE6" alt="GPL-3.0 License" /></a>
 </p>
 
 <p>
