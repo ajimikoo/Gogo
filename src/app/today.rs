@@ -718,11 +718,12 @@ impl App {
     }
 
     pub(super) fn refresh_today(&mut self) {
-        let before = self.geometry();
         self.today.project(self.sm.state_mut());
         let after = self.geometry();
-        if before.metrics.width != after.metrics.width
-            || before.metrics.height != after.metrics.height
+        let t = now();
+        let current = self.motion.sample(t);
+        if (current.width - after.metrics.width).abs() > 0.5
+            || (current.height - after.metrics.height).abs() > 0.5
         {
             let s = self.sm.state();
             self.motion.retarget(
@@ -733,7 +734,7 @@ impl App {
                 false,
                 s.config.slow_motion,
                 s.effective_reduced_motion(),
-                now(),
+                t,
             );
         }
         self.ui_content_dirty = true;

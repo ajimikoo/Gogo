@@ -1431,17 +1431,49 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         },
         "keyboard opens Today Agenda",
     )?;
+    // Verify inline Quick event composer retargets motion so fields & buttons are clickable.
+    let g = geom();
+    click_rect(g.today.empty_add, g.dpi_scale);
+    check(
+        |s| s.today_composer.is_open(),
+        "Quick event opens inline composer",
+    )?;
+    let g = geom();
+    click_rect(g.today.composer_fields[1], g.dpi_scale);
+    check(
+        |s| s.today_composer.active_field() == Some(1),
+        "Quick event composer field click",
+    )?;
+    let g = geom();
+    click_rect(g.today.composer_cancel, g.dpi_scale);
+    check(
+        |s| !s.today_composer.is_open(),
+        "Quick event composer cancel click",
+    )?;
     let g = geom();
     click_rect(g.today.tabs[1], g.dpi_scale);
     check(
         |s| s.today_tab == crate::core::today::TodayTab::Tasks,
         "Today Tasks segment",
     )?;
-    APP.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let app = slot.as_mut().unwrap();
-        app.dispatch(TaskSave(None, "Test checklist".into(), None));
-    });
+    // Verify inline New task composer fields & Save button are clickable.
+    let g = geom();
+    click_rect(g.today.empty_add, g.dpi_scale);
+    check(
+        |s| s.today_composer.is_open(),
+        "New task opens inline composer",
+    )?;
+    unsafe {
+        for ch in "Test checklist".encode_utf16() {
+            SendMessageW(hwnd, WM_CHAR, Some(WPARAM(ch as usize)), None);
+        }
+    }
+    let g = geom();
+    click_rect(g.today.composer_save, g.dpi_scale);
+    check(
+        |s| !s.today_composer.is_open() && s.tasks.total_count() == 1,
+        "New task composer save click",
+    )?;
     let g = geom();
     click_rect(g.task_rows[0], g.dpi_scale);
     check(|s| s.tasks.completed_count() == 1, "Today task complete")?;
