@@ -1248,6 +1248,28 @@ pub fn run_memory_checkpoint_profile(
 mod recovery_tests {
     use super::*;
     use std::cell::Cell;
+    use windows::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+
+    // The test binary skips app startup. Match its DPI awareness before creating
+    // the HWND so Windows does not rescale the fixed-pixel WGC fixtures.
+    struct CaptureDpi(DPI_AWARENESS_CONTEXT);
+
+    impl CaptureDpi {
+        fn enter() -> Self {
+            Self(unsafe {
+                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            })
+        }
+    }
+
+    impl Drop for CaptureDpi {
+        fn drop(&mut self) {
+            unsafe { SetThreadDpiAwarenessContext(self.0) };
+        }
+    }
 
     thread_local! {static FAILURE:Cell<Option<&'static str>>=const { Cell::new(None) };}
 
@@ -1265,6 +1287,7 @@ mod recovery_tests {
     #[ignore = "requires interactive Windows Graphics Capture"]
     fn notch_top_stays_solid_after_smart_peek() {
         use std::time::{Duration, Instant};
+        let _dpi = CaptureDpi::enter();
         let mut host = Host::new().unwrap();
         host.set_canvas(540., 282., 1.).unwrap();
         host.set_position_px(80, 80);
@@ -1330,6 +1353,7 @@ mod recovery_tests {
     #[ignore = "requires interactive Windows Graphics Capture"]
     fn notch_rim_is_continuous_across_shoulders_walls_and_corners() {
         use std::time::{Duration, Instant};
+        let _dpi = CaptureDpi::enter();
         let mut host = Host::new().unwrap();
         host.set_canvas(540., 282., 1.).unwrap();
         host.set_position_px(80, 80);
@@ -1425,6 +1449,7 @@ mod recovery_tests {
     fn live_text_stays_visible_across_ticks() {
         use crate::ui::{view_model::lyric_status, UiRect};
         use std::time::{Duration, Instant};
+        let _dpi = CaptureDpi::enter();
         let mut host = Host::new().unwrap();
         host.set_canvas(540., 282., 1.).unwrap();
         host.set_position_px(80, 80);
