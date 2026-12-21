@@ -578,7 +578,7 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
     let chip_active_fill = if light {
         (0, 81, 160, 26)
     } else {
-        (104, 173, 255, 36)
+        (104, 173, 255, 38)
     };
     let card_fill = if light {
         (255, 255, 255, 245)
@@ -912,8 +912,8 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                         "Enter a task title first.",
                         "Isi judul tugas terlebih dahulu.",
                     ),
-                    370.,
-                    354.,
+                    388.,
+                    366.,
                 )
             } else {
                 draw_field(
@@ -958,7 +958,7 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     date_r,
                     if has_due { chip_active_fill } else { chip_fill },
                     8. * f,
-                    has_due.then_some(accent),
+                    None,
                     1.0,
                     RevealGroup::Controls,
                 );
@@ -1039,8 +1039,8 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                         "Enter a task title first.",
                         "Isi judul tugas terlebih dahulu.",
                     ),
-                    190.,
-                    171.,
+                    196.,
+                    176.,
                 )
             }
         }
@@ -1075,7 +1075,7 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                         chip_fill
                     },
                     8. * f,
-                    start_active.then_some(accent),
+                    None,
                     1.0,
                     RevealGroup::Controls,
                 );
@@ -1097,7 +1097,7 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                         chip_fill
                     },
                     8. * f,
-                    end_active.then_some(accent),
+                    None,
                     1.0,
                     RevealGroup::Controls,
                 );
@@ -1188,8 +1188,8 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                         "Check title, times and Meet, Zoom or Teams link.",
                         "Periksa judul, waktu, dan tautan Meet, Zoom, atau Teams.",
                     ),
-                    398.,
-                    382.,
+                    418.,
+                    396.,
                 )
             } else {
                 draw_field(
@@ -1227,8 +1227,8 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                         "Check title, times and Meet, Zoom or Teams link.",
                         "Periksa judul, waktu, dan tautan Meet, Zoom, atau Teams.",
                     ),
-                    304.,
-                    286.,
+                    326.,
+                    305.,
                 )
             }
         }

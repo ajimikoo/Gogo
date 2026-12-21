@@ -42,10 +42,10 @@ pub const TASKS_ALL_DONE_HEIGHT_DIP: f32 = 104.0;
 pub const TASKS_ROW_HEIGHT_DIP: f32 = 37.0;
 pub const TASKS_ACTIVE_HEIGHT_DIP: f32 = 272.0;
 pub const TASKS_BASE_HEIGHT_DIP: f32 = 124.0;
-pub const TODAY_TASK_COMPOSER_HEIGHT_DIP: f32 = 236.0;
-pub const TODAY_TASK_PICKER_HEIGHT_DIP: f32 = 414.0;
-pub const TODAY_EVENT_COMPOSER_HEIGHT_DIP: f32 = 346.0;
-pub const TODAY_EVENT_PICKER_HEIGHT_DIP: f32 = 442.0;
+pub const TODAY_TASK_COMPOSER_HEIGHT_DIP: f32 = 242.0;
+pub const TODAY_TASK_PICKER_HEIGHT_DIP: f32 = 432.0;
+pub const TODAY_EVENT_COMPOSER_HEIGHT_DIP: f32 = 370.0;
+pub const TODAY_EVENT_PICKER_HEIGHT_DIP: f32 = 462.0;
 pub const WIDE_LYRICS_WIDTH_DIP: f32 = 624.;
 pub const IDLE_WIDTH_DIP: f32 = 116.;
 pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 190.;
@@ -1486,10 +1486,10 @@ pub fn compute_geometry_for_state_with_width(
                     g.today.due_clear = rect(310., 106., 80., 28.);
                     place_picker(&mut g.today, 144., 320.);
                     if state.today_composer.is_editing() {
-                        g.today.composer_delete = rect(22., 370., 72., 30.);
+                        g.today.composer_delete = rect(22., 388., 72., 30.);
                     }
-                    g.today.composer_cancel = rect(236., 370., 70., 30.);
-                    g.today.composer_save = rect(314., 370., 76., 30.);
+                    g.today.composer_cancel = rect(236., 388., 70., 30.);
+                    g.today.composer_save = rect(314., 388., 76., 30.);
                 } else {
                     g.today.composer_fields[0] = rect(22., 82., 368., 32.);
                     g.today.due_today = rect(22., 138., 58., 30.);
@@ -1500,10 +1500,10 @@ pub fn compute_geometry_for_state_with_width(
                         g.today.due_clear = rect(366., 138., 26., 30.);
                     }
                     if state.today_composer.is_editing() {
-                        g.today.composer_delete = rect(22., 190., 72., 30.);
+                        g.today.composer_delete = rect(22., 196., 72., 30.);
                     }
-                    g.today.composer_cancel = rect(236., 190., 70., 30.);
-                    g.today.composer_save = rect(314., 190., 76., 30.);
+                    g.today.composer_cancel = rect(236., 196., 70., 30.);
+                    g.today.composer_save = rect(314., 196., 76., 30.);
                 }
             } else if picker_open {
                 g.today.composer_fields[0] = rect(22., 66., 368., 30.);
@@ -1513,10 +1513,10 @@ pub fn compute_geometry_for_state_with_width(
                 g.today.picker_toggles[5] = rect(304., 138., 86., 28.);
                 place_picker(&mut g.today, 174., 350.);
                 if state.today_composer.is_editing() {
-                    g.today.composer_delete = rect(22., 398., 72., 30.);
+                    g.today.composer_delete = rect(22., 418., 72., 30.);
                 }
-                g.today.composer_cancel = rect(236., 398., 70., 30.);
-                g.today.composer_save = rect(314., 398., 76., 30.);
+                g.today.composer_cancel = rect(236., 418., 70., 30.);
+                g.today.composer_save = rect(314., 418., 76., 30.);
             } else {
                 g.today.composer_fields[0] = rect(22., 82., 368., 30.);
                 g.today.picker_toggles[2] = rect(168., 122., 130., 30.);
@@ -1526,10 +1526,10 @@ pub fn compute_geometry_for_state_with_width(
                 g.today.composer_fields[3] = rect(22., 215., 368., 30.);
                 g.today.composer_fields[4] = rect(22., 267., 368., 30.);
                 if state.today_composer.is_editing() {
-                    g.today.composer_delete = rect(22., 304., 72., 30.);
+                    g.today.composer_delete = rect(22., 326., 72., 30.);
                 }
-                g.today.composer_cancel = rect(236., 304., 70., 30.);
-                g.today.composer_save = rect(314., 304., 76., 30.);
+                g.today.composer_cancel = rect(236., 326., 70., 30.);
+                g.today.composer_save = rect(314., 326., 76., 30.);
             }
         } else {
             g.today.tabs = [rect(20., 40., 66., 32.), rect(86., 40., 60., 32.)];

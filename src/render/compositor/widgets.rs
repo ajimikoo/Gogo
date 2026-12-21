@@ -3764,7 +3764,7 @@ mod tests {
             u.skin = skin;
             u.indonesian = indonesian;
             u.body_w = 412.;
-            u.body_h = 236.;
+            u.body_h = 242.;
             u.today_composer = TodayComposer::Task {
                 id: Some(1),
                 title: "Ship inline composer".into(),
@@ -3786,7 +3786,7 @@ mod tests {
             assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(48))); // cancel
             assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(49))); // save
 
-            u.body_h = 346.;
+            u.body_h = 370.;
             u.today_composer = TodayComposer::Event {
                 uid: "manual:1".into(),
                 editing: false,
@@ -3814,7 +3814,7 @@ mod tests {
 
             // Picker z-order: selected-day circle (TodayPlate 30) and chip plates (20..=23)
             // must ALWAYS precede their text labels so pooled compositor sprites never cover text.
-            u.body_h = 414.;
+            u.body_h = 432.;
             u.today_composer = TodayComposer::Task {
                 id: None,
                 title: "Z-order test".into(),
@@ -3840,6 +3840,228 @@ mod tests {
             assert!(
                 pos(ElementId::TodayPlate(23)).unwrap() < pos(ElementId::TodayLabel(53)).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn today_composer_chips_are_borderless_and_error_rows_have_clearance() {
+        use crate::core::layout::{
+            compute_geometry_for_state, WorkAreaDip, TODAY_EVENT_COMPOSER_HEIGHT_DIP,
+            TODAY_EVENT_PICKER_HEIGHT_DIP, TODAY_TASK_COMPOSER_HEIGHT_DIP,
+            TODAY_TASK_PICKER_HEIGHT_DIP,
+        };
+        use crate::core::model::{AppState, PanelTab, SurfaceSkin, VisualState};
+        use crate::core::today::{
+            TodayComposer, TodayComposerError, TodayPickerState, TodayPickerTarget,
+        };
+
+        let assert_borderless_chips = |scene: &[SceneItem], label: &str, plates: &[u8]| {
+            for &plate in plates {
+                let item = scene
+                    .iter()
+                    .find(|i| i.id == ElementId::TodayPlate(plate))
+                    .unwrap_or_else(|| panic!("{label}: missing TodayPlate({plate})"));
+                match item.ink {
+                    Ink::Pill { border, .. } => {
+                        assert_eq!(
+                            border, None,
+                            "{label}: TodayPlate({plate}) must not have a border stroke"
+                        );
+                    }
+                    _ => panic!("{label}: TodayPlate({plate}) must be a pill"),
+                }
+            }
+        };
+
+        let cases = [
+            (
+                "task_closed",
+                TODAY_TASK_COMPOSER_HEIGHT_DIP,
+                ElementId::TodayPlate(22),
+                TodayComposer::Task {
+                    id: Some(1),
+                    title: "Ship fix".into(),
+                    due: "2026-12-21 15:00".into(),
+                    active_field: 0,
+                    caret: 8,
+                    all_selected: false,
+                    error: Some(TodayComposerError::InvalidInput),
+                    picker: None,
+                },
+            ),
+            (
+                "task_picker_open",
+                TODAY_TASK_PICKER_HEIGHT_DIP,
+                ElementId::TodayPlate(27),
+                TodayComposer::Task {
+                    id: Some(1),
+                    title: "Ship fix".into(),
+                    due: "2026-12-21 15:00".into(),
+                    active_field: 0,
+                    caret: 8,
+                    all_selected: false,
+                    error: Some(TodayComposerError::InvalidInput),
+                    picker: Some(TodayPickerState {
+                        target: TodayPickerTarget::TaskDue,
+                        view_year: 2026,
+                        view_month: 12,
+                    }),
+                },
+            ),
+            (
+                "event_closed",
+                TODAY_EVENT_COMPOSER_HEIGHT_DIP,
+                ElementId::TodayPlate(14),
+                TodayComposer::Event {
+                    uid: "manual:1".into(),
+                    editing: true,
+                    title: "Review".into(),
+                    start: "2026-12-21 10:00".into(),
+                    end: "2026-12-21 10:30".into(),
+                    location: String::new(),
+                    link: String::new(),
+                    active_field: 0,
+                    caret: 6,
+                    all_selected: false,
+                    error: Some(TodayComposerError::InvalidInput),
+                    picker: None,
+                },
+            ),
+            (
+                "event_picker_open_start",
+                TODAY_EVENT_PICKER_HEIGHT_DIP,
+                ElementId::TodayPlate(27),
+                TodayComposer::Event {
+                    uid: "manual:1".into(),
+                    editing: true,
+                    title: "Review".into(),
+                    start: "2026-12-21 10:00".into(),
+                    end: "2026-12-21 10:30".into(),
+                    location: String::new(),
+                    link: String::new(),
+                    active_field: 0,
+                    caret: 6,
+                    all_selected: false,
+                    error: Some(TodayComposerError::InvalidInput),
+                    picker: Some(TodayPickerState {
+                        target: TodayPickerTarget::EventStart,
+                        view_year: 2026,
+                        view_month: 12,
+                    }),
+                },
+            ),
+            (
+                "event_picker_open_end",
+                TODAY_EVENT_PICKER_HEIGHT_DIP,
+                ElementId::TodayPlate(27),
+                TodayComposer::Event {
+                    uid: "manual:1".into(),
+                    editing: true,
+                    title: "Review".into(),
+                    start: "2026-12-21 10:00".into(),
+                    end: "2026-12-21 10:30".into(),
+                    location: String::new(),
+                    link: String::new(),
+                    active_field: 0,
+                    caret: 6,
+                    all_selected: false,
+                    error: Some(TodayComposerError::InvalidInput),
+                    picker: Some(TodayPickerState {
+                        target: TodayPickerTarget::EventEnd,
+                        view_year: 2026,
+                        view_month: 12,
+                    }),
+                },
+            ),
+        ];
+
+        for skin in [SurfaceSkin::AppleOled, SurfaceSkin::WarmPaper] {
+            for (name, panel_h, above_id, composer) in &cases {
+                let mut u = base_ui(visual_state::EXPANDED);
+                u.active_tab = 3;
+                u.skin = skin;
+                u.layout.ui_scale = 1.0;
+                u.body_w = 412.;
+                u.body_h = *panel_h;
+                u.today_composer = composer.clone();
+                let scene = build_full_scene(&u);
+                let plates: &[u8] = if *name == "task_picker_open" {
+                    &[22, 23]
+                } else {
+                    &[21, 22, 23]
+                };
+                assert_borderless_chips(&scene, name, plates);
+                if *name == "task_closed" {
+                    let date_chip = scene
+                        .iter()
+                        .find(|i| i.id == ElementId::TodayPlate(22))
+                        .unwrap();
+                    if let Ink::Pill { fill, .. } = date_chip.ink {
+                        let expected_alpha = if skin.is_light() { 26 } else { 38 };
+                        assert_eq!(
+                            fill.3, expected_alpha,
+                            "{name} ({skin:?}): unexpected active chip alpha"
+                        );
+                    }
+                }
+
+                let above = scene
+                    .iter()
+                    .find(|i| i.id == *above_id)
+                    .unwrap_or_else(|| panic!("{name}: missing above control"));
+                let error = scene
+                    .iter()
+                    .find(|i| i.id == ElementId::TodayLabel(46))
+                    .unwrap_or_else(|| panic!("{name}: missing error label"));
+                let save = scene
+                    .iter()
+                    .find(|i| i.id == ElementId::TodayPlate(16))
+                    .unwrap_or_else(|| panic!("{name}: missing save button"));
+
+                let above_bottom = above.rect.y + above.rect.h;
+                let error_y = error.rect.y;
+                let action_y = save.rect.y;
+                assert!(
+                    error_y >= above_bottom + 8.0,
+                    "{name}: error_y ({error_y}) must be >= above_bottom + 8 ({})",
+                    above_bottom + 8.0
+                );
+                assert!(
+                    action_y >= error_y + 20.0,
+                    "{name}: action_y ({action_y}) must be >= error_y + 20 ({})",
+                    error_y + 20.0
+                );
+                assert!(
+                    *panel_h >= action_y + 30.0 + 14.0,
+                    "{name}: panel_h ({panel_h}) must be >= action_y + 44 ({})",
+                    action_y + 44.0
+                );
+
+                // Cross-check layout hit rects match rendered action row y & panel height.
+                let state = AppState {
+                    panel_open: true,
+                    visual_state: VisualState::Expanded,
+                    active_tab: PanelTab::Tasks,
+                    today_composer: composer.clone(),
+                    ..Default::default()
+                };
+                let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
+                let f = g.ui_scale;
+                assert!((g.local_body.height - *panel_h * f).abs() < 0.01);
+                let hit_action_y = (g.today.composer_save.y - g.local_body.y) / f;
+                assert!(
+                    (hit_action_y - action_y).abs() < 0.01,
+                    "{name}: layout composer_save.y ({hit_action_y}) != rendered action_y ({action_y})"
+                );
+                assert!(
+                    (g.today.composer_cancel.y - g.today.composer_save.y).abs() < 0.01,
+                    "{name}: cancel y != save y"
+                );
+                assert!(
+                    (g.today.composer_delete.y - g.today.composer_save.y).abs() < 0.01,
+                    "{name}: delete y != save y"
+                );
+            }
         }
     }
 
