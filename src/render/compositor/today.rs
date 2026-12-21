@@ -2,7 +2,11 @@
 
 use super::components::*;
 use super::d2d::{Rgba, TextAlign};
-use crate::core::today::{local_label, TodayComposer, TodayComposerError, TodayTab};
+use crate::core::today::{
+    calendar_cells, chip_date_label, chip_time_label, local_label, month_year_label,
+    weekday_headers, TodayComposer, TodayComposerError, TodayPickerTarget, TodayTab,
+    PICKER_TIME_PRESETS,
+};
 use crate::ui::{UiRect, UiState};
 
 pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
@@ -572,10 +576,59 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
     let error = u.today_composer.error();
     let active_caret = u.today_composer.caret();
     let active_selected = u.today_composer.all_selected();
+    let picker = u.today_composer.picker();
+    let chip_fill = if light {
+        (0, 0, 0, 14)
+    } else {
+        (255, 255, 255, 20)
+    };
+    let chip_active_fill = if light {
+        (0, 81, 160, 26)
+    } else {
+        (104, 173, 255, 36)
+    };
+    let card_fill = if light {
+        (255, 255, 255, 245)
+    } else {
+        (22, 22, 26, 255)
+    };
+    let card_border = if light {
+        (0, 0, 0, 18)
+    } else {
+        (255, 255, 255, 20)
+    };
+    let day_muted = if light {
+        (140, 140, 150, 255)
+    } else {
+        (92, 92, 102, 255)
+    };
+    let wd_col = if light {
+        (110, 110, 120, 255)
+    } else {
+        (124, 124, 134, 255)
+    };
+    let sel_fg = if light {
+        (255, 255, 255, 255)
+    } else {
+        (0, 0, 0, 255)
+    };
+    let preset_active_bg = if light {
+        (25, 25, 31, 255)
+    } else {
+        (70, 70, 75, 255)
+    };
+    let preset_active_fg = (255, 255, 255, 255);
 
-    let mut draw_field = |idx: u8, cap: &str, cap_r: UiRect, box_r: UiRect, placeholder: &str| {
-        label(b, 41 + idx, cap_r, cap, 11. * f, muted, TextAlign::Left);
-        let active = active_field == idx;
+    let draw_field = |b: &mut SceneBuilder,
+                      idx: u8,
+                      cap: &str,
+                      cap_r: UiRect,
+                      box_r: UiRect,
+                      placeholder: &str| {
+        if cap_r.h > 0. {
+            label(b, 41 + idx, cap_r, cap, 11. * f, muted, TextAlign::Left);
+        }
+        let active = active_field == idx && picker.is_none();
         b.pill_bw(
             ElementId::TodayPlate(10 + idx),
             box_r,
@@ -615,92 +668,527 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
         );
     };
 
+    let draw_inline_picker = |b: &mut SceneBuilder, cal_y: f32, time_y: f32| {
+        let Some(p) = picker else { return };
+        let selected_dt = u.today_composer.target_naive(p.target);
+        // Mini Calendar Card (368 x 168)
+        b.pill_bw(
+            ElementId::TodayPlate(26),
+            rect(22., cal_y, 368., 168.),
+            card_fill,
+            12. * f,
+            Some(card_border),
+            1.0,
+            RevealGroup::Primary,
+        );
+        label_w(
+            b,
+            60,
+            rect(32., cal_y + 4., 26., 24.),
+            "‹",
+            14. * f,
+            500,
+            muted,
+            TextAlign::Center,
+        );
+        label_w(
+            b,
+            61,
+            rect(96., cal_y + 6., 220., 20.),
+            month_year_label(p.view_year, p.view_month, u.indonesian),
+            12.5 * f,
+            600,
+            fg,
+            TextAlign::Center,
+        );
+        label_w(
+            b,
+            62,
+            rect(354., cal_y + 4., 26., 24.),
+            "›",
+            14. * f,
+            500,
+            muted,
+            TextAlign::Center,
+        );
+        for (col, wd) in weekday_headers(u.indonesian).into_iter().enumerate() {
+            label_w(
+                b,
+                63 + col as u8,
+                rect(38. + col as f32 * 48., cal_y + 28., 44., 16.),
+                wd,
+                10.5 * f,
+                600,
+                wd_col,
+                TextAlign::Center,
+            );
+        }
+        let cells = calendar_cells(p.view_year, p.view_month);
+        for (idx, (y, m, d, in_month)) in cells.into_iter().enumerate() {
+            let row = idx / 7;
+            let col = idx % 7;
+            let cell_r = rect(
+                38. + col as f32 * 48.,
+                cal_y + 46. + row as f32 * 20.,
+                44.,
+                20.,
+            );
+            let is_sel = selected_dt.is_some_and(|dt| {
+                use chrono::Datelike;
+                dt.year() == y && dt.month() == m && dt.day() == d
+            });
+            if is_sel {
+                b.pill(
+                    ElementId::TodayPlate(30),
+                    rect(cell_r.x / f + 11., cell_r.y / f - 1., 22., 22.),
+                    accent,
+                    11. * f,
+                    None,
+                    RevealGroup::Controls,
+                );
+            }
+            label_w(
+                b,
+                80 + idx as u8,
+                cell_r,
+                d.to_string(),
+                11.5 * f,
+                if is_sel { 600 } else { 400 },
+                if is_sel {
+                    sel_fg
+                } else if in_month {
+                    fg
+                } else {
+                    day_muted
+                },
+                TextAlign::Center,
+            );
+        }
+
+        // Time Bar (368 x 38)
+        b.pill_bw(
+            ElementId::TodayPlate(27),
+            rect(22., time_y, 368., 38.),
+            card_fill,
+            10. * f,
+            Some(card_border),
+            1.0,
+            RevealGroup::Primary,
+        );
+        let minus_r = rect(30., time_y + 7., 24., 24.);
+        b.pill(
+            ElementId::TodayPlate(31),
+            minus_r,
+            chip_fill,
+            6. * f,
+            None,
+            RevealGroup::Controls,
+        );
+        label_w(b, 70, minus_r, "−", 13. * f, 600, fg, TextAlign::Center);
+        let cur_time = selected_dt
+            .map(|dt| {
+                use chrono::Timelike;
+                format!("{:02}:{:02}", dt.hour(), dt.minute())
+            })
+            .unwrap_or_else(|| "14:00".into());
+        label_w(
+            b,
+            71,
+            rect(56., time_y + 7., 52., 24.),
+            &cur_time,
+            13. * f,
+            600,
+            fg,
+            TextAlign::Center,
+        );
+        let plus_r = rect(110., time_y + 7., 24., 24.);
+        b.pill(
+            ElementId::TodayPlate(32),
+            plus_r,
+            chip_fill,
+            6. * f,
+            None,
+            RevealGroup::Controls,
+        );
+        label_w(b, 72, plus_r, "+", 13. * f, 600, fg, TextAlign::Center);
+
+        for (i, (_, _, text)) in PICKER_TIME_PRESETS.into_iter().enumerate() {
+            let pr = rect(170. + i as f32 * 54., time_y + 7., 48., 24.);
+            let active = cur_time == text;
+            b.pill(
+                ElementId::TodayPlate(33 + i as u8),
+                pr,
+                if active { preset_active_bg } else { chip_fill },
+                6. * f,
+                None,
+                RevealGroup::Controls,
+            );
+            label_w(
+                b,
+                73 + i as u8,
+                pr,
+                text,
+                11. * f,
+                if active { 600 } else { 400 },
+                if active { preset_active_fg } else { muted },
+                TextAlign::Center,
+            );
+        }
+    };
+
     let (title, invalid_msg, action_y, error_y) = match &u.today_composer {
         TodayComposer::None => return,
-        TodayComposer::Task { .. } => {
-            draw_field(
-                0,
-                tr("Task", "Tugas"),
-                rect(24., 69., 364., 14.),
-                rect(22., 85., 368., 32.),
-                tr("What needs to get done?", "Apa yang perlu dikerjakan?"),
-            );
-            draw_field(
-                1,
-                tr("Due (optional)", "Tenggat (opsional)"),
-                rect(24., 123., 364., 14.),
-                rect(22., 139., 368., 32.),
-                "YYYY-MM-DD HH:MM",
-            );
-            (
-                if editing {
-                    tr("Edit task", "Edit tugas")
+        TodayComposer::Task { due, .. } => {
+            let has_due = !due.trim().is_empty();
+            if picker.is_some() {
+                draw_field(
+                    b,
+                    0,
+                    "",
+                    UiRect::default(),
+                    rect(22., 66., 368., 30.),
+                    tr("What needs to get done?", "Apa yang perlu dikerjakan?"),
+                );
+                // Active Date & Time trigger pills + No date
+                let date_r = rect(22., 106., 136., 28.);
+                b.pill(
+                    ElementId::TodayPlate(22),
+                    date_r,
+                    accent,
+                    8. * f,
+                    None,
+                    RevealGroup::Controls,
+                );
+                label_w(
+                    b,
+                    52,
+                    date_r,
+                    chip_date_label(due, true, u.indonesian),
+                    12. * f,
+                    600,
+                    sel_fg,
+                    TextAlign::Center,
+                );
+                let time_r = rect(164., 106., 68., 28.);
+                b.pill(
+                    ElementId::TodayPlate(23),
+                    time_r,
+                    chip_fill,
+                    8. * f,
+                    None,
+                    RevealGroup::Controls,
+                );
+                label_w(
+                    b,
+                    53,
+                    time_r,
+                    chip_time_label(due),
+                    12. * f,
+                    600,
+                    fg,
+                    TextAlign::Center,
+                );
+                label(
+                    b,
+                    54,
+                    rect(310., 106., 80., 28.),
+                    tr("No date", "Tanpa tgl"),
+                    11.5 * f,
+                    muted,
+                    TextAlign::Right,
+                );
+                draw_inline_picker(b, 144., 320.);
+                (
+                    if editing {
+                        tr("Edit task", "Edit tugas")
+                    } else {
+                        tr("New task", "Tugas baru")
+                    },
+                    tr(
+                        "Enter a task title first.",
+                        "Isi judul tugas terlebih dahulu.",
+                    ),
+                    370.,
+                    354.,
+                )
+            } else {
+                draw_field(
+                    b,
+                    0,
+                    tr("Task", "Tugas"),
+                    rect(24., 66., 364., 14.),
+                    rect(22., 82., 368., 32.),
+                    tr("What needs to get done?", "Apa yang perlu dikerjakan?"),
+                );
+                label(
+                    b,
+                    42,
+                    rect(24., 122., 364., 14.),
+                    tr("Due (optional)", "Tenggat (opsional)"),
+                    11. * f,
+                    muted,
+                    TextAlign::Left,
+                );
+                let today_r = rect(22., 138., 58., 30.);
+                b.pill(
+                    ElementId::TodayPlate(20),
+                    today_r,
+                    chip_fill,
+                    8. * f,
+                    None,
+                    RevealGroup::Controls,
+                );
+                label(
+                    b,
+                    50,
+                    today_r,
+                    tr("Today", "Hari ini"),
+                    11.5 * f,
+                    fg,
+                    TextAlign::Center,
+                );
+                let tmrw_r = rect(86., 138., 76., 30.);
+                b.pill(
+                    ElementId::TodayPlate(21),
+                    tmrw_r,
+                    chip_fill,
+                    8. * f,
+                    None,
+                    RevealGroup::Controls,
+                );
+                label(
+                    b,
+                    51,
+                    tmrw_r,
+                    tr("Tomorrow", "Besok"),
+                    11.5 * f,
+                    fg,
+                    TextAlign::Center,
+                );
+                let date_r = rect(168., 138., 116., 30.);
+                b.pill_bw(
+                    ElementId::TodayPlate(22),
+                    date_r,
+                    if has_due { chip_active_fill } else { chip_fill },
+                    8. * f,
+                    has_due.then_some(accent),
+                    1.0,
+                    RevealGroup::Controls,
+                );
+                let date_txt = if has_due {
+                    format!("{} ▾", chip_date_label(due, false, u.indonesian))
                 } else {
-                    tr("New task", "Tugas baru")
-                },
-                tr(
-                    "Enter a task and valid date or leave blank.",
-                    "Isi judul dan tanggal valid atau kosongkan.",
-                ),
-                196.,
-                175.,
-            )
+                    chip_date_label(due, false, u.indonesian)
+                };
+                label_w(
+                    b,
+                    52,
+                    date_r,
+                    date_txt,
+                    11.5 * f,
+                    if has_due { 600 } else { 400 },
+                    if has_due { accent } else { muted },
+                    TextAlign::Center,
+                );
+                let time_r = rect(290., 138., 74., 30.);
+                b.pill(
+                    ElementId::TodayPlate(23),
+                    time_r,
+                    chip_fill,
+                    8. * f,
+                    None,
+                    RevealGroup::Controls,
+                );
+                let time_txt = if has_due {
+                    format!("{} ▾", chip_time_label(due))
+                } else {
+                    tr("Time ▾", "Jam ▾").into()
+                };
+                label_w(
+                    b,
+                    53,
+                    time_r,
+                    time_txt,
+                    11.5 * f,
+                    if has_due { 600 } else { 400 },
+                    if has_due { fg } else { muted },
+                    TextAlign::Center,
+                );
+                if has_due {
+                    label(
+                        b,
+                        54,
+                        rect(366., 138., 26., 30.),
+                        "×",
+                        15. * f,
+                        muted,
+                        TextAlign::Center,
+                    );
+                }
+                (
+                    if editing {
+                        tr("Edit task", "Edit tugas")
+                    } else {
+                        tr("New task", "Tugas baru")
+                    },
+                    tr(
+                        "Enter a task title first.",
+                        "Isi judul tugas terlebih dahulu.",
+                    ),
+                    190.,
+                    171.,
+                )
+            }
         }
-        TodayComposer::Event { .. } => {
-            draw_field(
-                0,
-                tr("Event", "Acara"),
-                rect(24., 68., 364., 13.),
-                rect(22., 83., 368., 30.),
-                tr("Event title", "Judul acara"),
-            );
-            draw_field(
-                1,
-                tr("Start", "Mulai"),
-                rect(24., 119., 174., 13.),
-                rect(22., 134., 178., 30.),
-                "YYYY-MM-DD HH:MM",
-            );
-            draw_field(
-                2,
-                tr("End", "Selesai"),
-                rect(214., 119., 174., 13.),
-                rect(212., 134., 178., 30.),
-                "YYYY-MM-DD HH:MM",
-            );
-            draw_field(
-                3,
-                tr("Location (optional)", "Lokasi (opsional)"),
-                rect(24., 170., 364., 13.),
-                rect(22., 185., 368., 30.),
-                tr("Room or place", "Ruang atau lokasi"),
-            );
-            draw_field(
-                4,
-                tr("Meeting link (optional)", "Tautan rapat (opsional)"),
-                rect(24., 221., 364., 13.),
-                rect(22., 236., 368., 30.),
-                tr("Meet, Zoom or Teams URL", "Tautan Meet, Zoom, atau Teams"),
-            );
-            (
-                if editing {
-                    tr("Edit event", "Edit acara")
-                } else {
-                    tr("Quick event", "Acara cepat")
-                },
-                tr(
-                    "Check title, times and Meet, Zoom or Teams link.",
-                    "Periksa judul, waktu, dan tautan Meet, Zoom, atau Teams.",
-                ),
-                290.,
-                270.,
-            )
+        TodayComposer::Event { start, end, .. } => {
+            let draw_event_row = |b: &mut SceneBuilder,
+                                  plate_base: u8,
+                                  lbl_base: u8,
+                                  y: f32,
+                                  h: f32,
+                                  cap: &str,
+                                  raw: &str,
+                                  active: bool| {
+                label(
+                    b,
+                    lbl_base,
+                    rect(24., y, 136., h),
+                    cap,
+                    12. * f,
+                    muted,
+                    TextAlign::Left,
+                );
+                let dr = rect(168., y, 130., h);
+                b.pill_bw(
+                    ElementId::TodayPlate(plate_base),
+                    dr,
+                    if active { accent } else { chip_fill },
+                    8. * f,
+                    None,
+                    1.0,
+                    RevealGroup::Controls,
+                );
+                label_w(
+                    b,
+                    lbl_base + 1,
+                    dr,
+                    format!("{} ▾", chip_date_label(raw, true, u.indonesian)),
+                    12. * f,
+                    600,
+                    if active { sel_fg } else { fg },
+                    TextAlign::Center,
+                );
+                let tr_rect = rect(304., y, 86., h);
+                b.pill_bw(
+                    ElementId::TodayPlate(plate_base + 1),
+                    tr_rect,
+                    if active { chip_active_fill } else { chip_fill },
+                    8. * f,
+                    active.then_some(accent),
+                    1.0,
+                    RevealGroup::Controls,
+                );
+                label_w(
+                    b,
+                    lbl_base + 2,
+                    tr_rect,
+                    format!("{} ▾", chip_time_label(raw)),
+                    12. * f,
+                    600,
+                    if active { accent } else { fg },
+                    TextAlign::Center,
+                );
+            };
+            if let Some(p) = picker {
+                draw_field(
+                    b,
+                    0,
+                    "",
+                    UiRect::default(),
+                    rect(22., 66., 368., 30.),
+                    tr("Event title", "Judul acara"),
+                );
+                draw_event_row(
+                    b,
+                    20,
+                    50,
+                    104.,
+                    28.,
+                    tr("Starts", "Mulai"),
+                    start,
+                    p.target == TodayPickerTarget::EventStart,
+                );
+                draw_event_row(
+                    b,
+                    22,
+                    53,
+                    138.,
+                    28.,
+                    tr("Ends", "Selesai"),
+                    end,
+                    p.target == TodayPickerTarget::EventEnd,
+                );
+                draw_inline_picker(b, 174., 350.);
+                (
+                    if editing {
+                        tr("Edit event", "Edit acara")
+                    } else {
+                        tr("Quick event", "Acara cepat")
+                    },
+                    tr(
+                        "Check title, times and Meet, Zoom or Teams link.",
+                        "Periksa judul, waktu, dan tautan Meet, Zoom, atau Teams.",
+                    ),
+                    398.,
+                    382.,
+                )
+            } else {
+                draw_field(
+                    b,
+                    0,
+                    tr("Event", "Acara"),
+                    rect(24., 66., 364., 13.),
+                    rect(22., 82., 368., 30.),
+                    tr("Event title", "Judul acara"),
+                );
+                draw_event_row(b, 20, 50, 122., 30., tr("Starts", "Mulai"), start, false);
+                draw_event_row(b, 22, 53, 160., 30., tr("Ends", "Selesai"), end, false);
+                draw_field(
+                    b,
+                    3,
+                    tr("Location (optional)", "Lokasi (opsional)"),
+                    rect(24., 200., 364., 13.),
+                    rect(22., 215., 368., 30.),
+                    tr("Room or place", "Ruang atau lokasi"),
+                );
+                draw_field(
+                    b,
+                    4,
+                    tr("Meeting link (optional)", "Tautan rapat (opsional)"),
+                    rect(24., 252., 364., 13.),
+                    rect(22., 267., 368., 30.),
+                    tr("Meet, Zoom or Teams URL", "Tautan Meet, Zoom, atau Teams"),
+                );
+                (
+                    if editing {
+                        tr("Edit event", "Edit acara")
+                    } else {
+                        tr("Quick event", "Acara cepat")
+                    },
+                    tr(
+                        "Check title, times and Meet, Zoom or Teams link.",
+                        "Periksa judul, waktu, dan tautan Meet, Zoom, atau Teams.",
+                    ),
+                    304.,
+                    286.,
+                )
+            }
         }
     };
 
     b.text(
         ElementId::TodayLabel(40),
-        rect(22., 42., 368., 22.),
+        rect(22., 40., 368., 22.),
         title,
         15. * f,
         600,

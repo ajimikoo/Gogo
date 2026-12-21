@@ -1439,10 +1439,26 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         "Quick event opens inline composer",
     )?;
     let g = geom();
-    click_rect(g.today.composer_fields[1], g.dpi_scale);
+    click_rect(g.today.composer_fields[3], g.dpi_scale);
     check(
-        |s| s.today_composer.active_field() == Some(1),
+        |s| s.today_composer.active_field() == Some(3),
         "Quick event composer field click",
+    )?;
+    let g = geom();
+    click_rect(g.today.picker_toggles[2], g.dpi_scale);
+    check(
+        |s| s.today_composer.is_picker_open(),
+        "Quick event opens inline date/time picker",
+    )?;
+    let g = geom();
+    click_rect(g.today.time_presets[1], g.dpi_scale);
+    check(
+        |s| {
+            s.today_composer
+                .field(1)
+                .is_some_and(|v| v.ends_with("14:00"))
+        },
+        "Quick event inline time preset click",
     )?;
     let g = geom();
     click_rect(g.today.composer_cancel, g.dpi_scale);

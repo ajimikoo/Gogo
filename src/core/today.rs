@@ -1,6 +1,8 @@
 //! Calendar data and bounded iCalendar recurrence expansion.
 
-use chrono::{DateTime, Datelike, Days, Local, NaiveDateTime, TimeDelta, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Days, Local, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Timelike, Utc,
+};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -22,6 +24,20 @@ pub enum TodayComposerError {
     SaveFailed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TodayPickerTarget {
+    TaskDue,
+    EventStart,
+    EventEnd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TodayPickerState {
+    pub target: TodayPickerTarget,
+    pub view_year: i32,
+    pub view_month: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum TodayComposer {
     #[default]
@@ -34,6 +50,7 @@ pub enum TodayComposer {
         caret: usize,
         all_selected: bool,
         error: Option<TodayComposerError>,
+        picker: Option<TodayPickerState>,
     },
     Event {
         uid: String,
@@ -47,6 +64,7 @@ pub enum TodayComposer {
         caret: usize,
         all_selected: bool,
         error: Option<TodayComposerError>,
+        picker: Option<TodayPickerState>,
     },
 }
 
@@ -136,6 +154,7 @@ impl TodayComposer {
             caret,
             all_selected: false,
             error: None,
+            picker: None,
         }
     }
 
@@ -165,7 +184,270 @@ impl TodayComposer {
             caret,
             all_selected: false,
             error: None,
+            picker: None,
         }
+    }
+
+    pub fn picker(&self) -> Option<TodayPickerState> {
+        match self {
+            Self::None => None,
+            Self::Task { picker, .. } | Self::Event { picker, .. } => *picker,
+        }
+    }
+
+    pub fn is_picker_open(&self) -> bool {
+        self.picker().is_some()
+    }
+
+    pub fn close_picker(&mut self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Task { picker, .. } | Self::Event { picker, .. } => picker.take().is_some(),
+        }
+    }
+
+    fn parse_naive(value: &str) -> Option<NaiveDateTime> {
+        NaiveDateTime::parse_from_str(value.trim(), "%Y-%m-%d %H:%M").ok()
+    }
+
+    fn format_naive(dt: NaiveDateTime) -> String {
+        dt.format("%Y-%m-%d %H:%M").to_string()
+    }
+
+    fn default_task_due_naive() -> NaiveDateTime {
+        let now = Local::now().naive_local();
+        let mins = ((now.minute() / 15) + 1) * 15;
+        now.date().and_hms_opt(now.hour(), 0, 0).unwrap_or(now)
+            + TimeDelta::minutes(i64::from(mins))
+    }
+
+    pub fn toggle_picker(&mut self, target: TodayPickerTarget) -> bool {
+        if self.picker().is_some_and(|p| p.target == target) {
+            return self.close_picker();
+        }
+        let dt = match (self.is_task(), target) {
+            (true, TodayPickerTarget::TaskDue) => {
+                if let Self::Task { due, .. } = self {
+                    if let Some(parsed) = Self::parse_naive(due) {
+                        parsed
+                    } else {
+                        let def = Self::default_task_due_naive();
+                        *due = Self::format_naive(def);
+                        def
+                    }
+                } else {
+                    return false;
+                }
+            }
+            (false, TodayPickerTarget::EventStart) => {
+                if let Self::Event { start, .. } = self {
+                    Self::parse_naive(start).unwrap_or_else(Self::default_task_due_naive)
+                } else {
+                    return false;
+                }
+            }
+            (false, TodayPickerTarget::EventEnd) => {
+                if let Self::Event { end, .. } = self {
+                    Self::parse_naive(end).unwrap_or_else(Self::default_task_due_naive)
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        };
+        let next = TodayPickerState {
+            target,
+            view_year: dt.year(),
+            view_month: dt.month(),
+        };
+        match self {
+            Self::None => false,
+            Self::Task { picker, error, .. } | Self::Event { picker, error, .. } => {
+                *picker = Some(next);
+                *error = None;
+                true
+            }
+        }
+    }
+
+    pub fn set_task_due_preset(&mut self, days_offset: i64) -> bool {
+        let Self::Task { due, error, .. } = self else {
+            return false;
+        };
+        let now = Local::now().naive_local();
+        let date = now.date() + TimeDelta::days(days_offset);
+        let (hour, minute) = Self::parse_naive(due)
+            .map(|dt| (dt.hour(), dt.minute()))
+            .unwrap_or_else(|| {
+                let def = Self::default_task_due_naive();
+                if days_offset == 0 {
+                    (def.hour(), def.minute())
+                } else {
+                    (14, 0)
+                }
+            });
+        let Some(next_dt) = date.and_hms_opt(hour, minute, 0) else {
+            return false;
+        };
+        *due = Self::format_naive(next_dt);
+        *error = None;
+        if let Self::Task {
+            picker: Some(p), ..
+        } = self
+        {
+            p.view_year = next_dt.year();
+            p.view_month = next_dt.month();
+        }
+        true
+    }
+
+    pub fn clear_task_due(&mut self) -> bool {
+        let Self::Task {
+            due, picker, error, ..
+        } = self
+        else {
+            return false;
+        };
+        let changed = !due.is_empty() || picker.is_some();
+        due.clear();
+        *picker = None;
+        *error = None;
+        changed
+    }
+
+    pub fn step_picker_month(&mut self, delta: i32) -> bool {
+        let Some(p) = (match self {
+            Self::None => None,
+            Self::Task { picker, .. } | Self::Event { picker, .. } => picker.as_mut(),
+        }) else {
+            return false;
+        };
+        let total = p.view_year * 12 + (p.view_month as i32 - 1) + delta;
+        let year = total.div_euclid(12).clamp(1970, 2100);
+        let month = (total.rem_euclid(12) + 1) as u32;
+        p.view_year = year;
+        p.view_month = month;
+        true
+    }
+
+    fn apply_target_dt(&mut self, next_dt: NaiveDateTime) -> bool {
+        let Some(target) = self.picker().map(|p| p.target) else {
+            return false;
+        };
+        match (self, target) {
+            (
+                Self::Task {
+                    due, picker, error, ..
+                },
+                TodayPickerTarget::TaskDue,
+            ) => {
+                *due = Self::format_naive(next_dt);
+                if let Some(p) = picker.as_mut() {
+                    p.view_year = next_dt.year();
+                    p.view_month = next_dt.month();
+                }
+                *error = None;
+                true
+            }
+            (
+                Self::Event {
+                    start,
+                    end,
+                    picker,
+                    error,
+                    ..
+                },
+                TodayPickerTarget::EventStart,
+            ) => {
+                let prev_dur = Self::parse_naive(start)
+                    .zip(Self::parse_naive(end))
+                    .map(|(s, e)| (e - s).max(TimeDelta::minutes(30)))
+                    .unwrap_or_else(|| TimeDelta::minutes(30));
+                *start = Self::format_naive(next_dt);
+                if Self::parse_naive(end).is_none_or(|e| e <= next_dt) {
+                    *end = Self::format_naive(next_dt + prev_dur);
+                }
+                if let Some(p) = picker.as_mut() {
+                    p.view_year = next_dt.year();
+                    p.view_month = next_dt.month();
+                }
+                *error = None;
+                true
+            }
+            (
+                Self::Event {
+                    start,
+                    end,
+                    picker,
+                    error,
+                    ..
+                },
+                TodayPickerTarget::EventEnd,
+            ) => {
+                let clamped = match Self::parse_naive(start) {
+                    Some(s) if next_dt <= s => s + TimeDelta::minutes(15),
+                    _ => next_dt,
+                };
+                *end = Self::format_naive(clamped);
+                if let Some(p) = picker.as_mut() {
+                    p.view_year = clamped.year();
+                    p.view_month = clamped.month();
+                }
+                *error = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn target_naive(&self, target: TodayPickerTarget) -> Option<NaiveDateTime> {
+        match (self, target) {
+            (Self::Task { due, .. }, TodayPickerTarget::TaskDue) => Self::parse_naive(due),
+            (Self::Event { start, .. }, TodayPickerTarget::EventStart) => Self::parse_naive(start),
+            (Self::Event { end, .. }, TodayPickerTarget::EventEnd) => Self::parse_naive(end),
+            _ => None,
+        }
+    }
+
+    pub fn select_picker_day(&mut self, year: i32, month: u32, day: u32) -> bool {
+        let Some(target) = self.picker().map(|p| p.target) else {
+            return false;
+        };
+        let Some(date) = NaiveDate::from_ymd_opt(year, month, day) else {
+            return false;
+        };
+        let (hour, minute) = self
+            .target_naive(target)
+            .map(|dt| (dt.hour(), dt.minute()))
+            .unwrap_or((14, 0));
+        let Some(next_dt) = date.and_hms_opt(hour, minute, 0) else {
+            return false;
+        };
+        self.apply_target_dt(next_dt)
+    }
+
+    pub fn step_picker_minutes(&mut self, delta_min: i32) -> bool {
+        let Some(target) = self.picker().map(|p| p.target) else {
+            return false;
+        };
+        let current = self
+            .target_naive(target)
+            .unwrap_or_else(Self::default_task_due_naive);
+        let next_dt = current + TimeDelta::minutes(i64::from(delta_min));
+        self.apply_target_dt(next_dt)
+    }
+
+    pub fn set_picker_time(&mut self, hour: u32, minute: u32) -> bool {
+        let Some(target) = self.picker().map(|p| p.target) else {
+            return false;
+        };
+        let current = self
+            .target_naive(target)
+            .unwrap_or_else(Self::default_task_due_naive);
+        let Some(next_dt) = current.date().and_hms_opt(hour, minute, 0) else {
+            return false;
+        };
+        self.apply_target_dt(next_dt)
     }
 
     pub fn is_open(&self) -> bool {
@@ -424,15 +706,17 @@ impl TodayComposer {
     }
 
     pub fn step_field(&mut self, reverse: bool) -> bool {
-        let count = self.field_count();
-        if count == 0 {
-            return false;
-        }
+        let fields: &[u8] = match self {
+            Self::None => return false,
+            Self::Task { .. } => &[0],
+            Self::Event { .. } => &[0, 3, 4],
+        };
         let cur = self.active_field().unwrap_or(0);
+        let pos = fields.iter().position(|&f| f == cur).unwrap_or(0);
         let next = if reverse {
-            (cur + count - 1) % count
+            fields[(pos + fields.len() - 1) % fields.len()]
         } else {
-            (cur + 1) % count
+            fields[(pos + 1) % fields.len()]
         };
         self.set_active_field(next)
     }
@@ -1554,16 +1838,16 @@ mod tests {
         task.set_error(TodayComposerError::InvalidInput);
         assert!(task.has_error());
         assert_eq!(task.error(), Some(TodayComposerError::InvalidInput));
-        assert!(task.step_field(false));
-        assert_eq!(task.active_field(), Some(1));
-        assert!(task.paste("2026-12-21 09:30"));
+        // Task composer has 1 text input (title) + inline date/time picker.
+        assert!(!task.step_field(false));
+        assert_eq!(task.active_field(), Some(0));
+        assert!(task.toggle_picker(TodayPickerTarget::TaskDue));
         assert!(!task.has_error());
         assert_eq!(task.error(), None);
+        assert!(task.select_picker_day(2026, 12, 21));
+        assert!(task.set_picker_time(9, 30));
+        assert_eq!(task.field(1), Some("2026-12-21 09:30"));
         assert!(local_timestamp(task.field(1).unwrap()).is_some());
-        assert!(task.step_field(false));
-        assert_eq!(task.active_field(), Some(0));
-        assert!(task.step_field(true));
-        assert_eq!(task.active_field(), Some(1));
 
         let edit_task =
             TodayComposer::open_task(Some(7), "Old".into(), local_timestamp("2026-12-21 10:00"));
@@ -1578,7 +1862,11 @@ mod tests {
         assert!(parse_local(event.field(2).unwrap()).is_some());
         assert!(event.paste("Standup"));
         assert!(event.has_unsaved_text());
-        assert!(event.set_active_field(4));
+        // Event tabbing cycles text fields 0 -> 3 -> 4 -> 0.
+        assert!(event.step_field(false));
+        assert_eq!(event.active_field(), Some(3));
+        assert!(event.step_field(false));
+        assert_eq!(event.active_field(), Some(4));
         assert!(event.paste("https://meet.google.com/abc-defg-hij"));
         let created = Event::manual(
             "manual:42".into(),
@@ -1868,6 +2156,158 @@ END:VCALENDAR",
         assert!(c.backspace());
         assert_eq!(c.field(0), Some(""));
     }
+
+    #[test]
+    fn inline_date_time_picker_updates_task_and_event_deterministically() {
+        let mut task = TodayComposer::open_task(None, "Ship picker".into(), None);
+        assert!(!task.is_picker_open());
+        assert!(task.set_task_due_preset(1));
+        assert!(!task.field(1).unwrap().is_empty());
+
+        assert!(task.toggle_picker(TodayPickerTarget::TaskDue));
+        assert!(task.is_picker_open());
+        assert!(task.select_picker_day(2026, 12, 25));
+        assert!(task.set_picker_time(18, 0));
+        assert_eq!(task.field(1), Some("2026-12-25 18:00"));
+        assert!(task.step_picker_minutes(15));
+        assert_eq!(task.field(1), Some("2026-12-25 18:15"));
+        assert!(task.step_picker_month(1));
+        assert_eq!(task.picker().unwrap().view_year, 2027);
+        assert_eq!(task.picker().unwrap().view_month, 1);
+        assert!(task.clear_task_due());
+        assert_eq!(task.field(1), Some(""));
+        assert!(!task.is_picker_open());
+
+        let base = Event::manual(
+            "manual:9".into(),
+            "Standup",
+            "2026-12-21 10:00",
+            "2026-12-21 10:30",
+            "",
+            "",
+        )
+        .unwrap();
+        let mut ev = TodayComposer::open_event("manual:9".into(), Some(&base));
+        assert!(ev.toggle_picker(TodayPickerTarget::EventStart));
+        assert!(ev.select_picker_day(2027, 1, 10));
+        assert_eq!(ev.field(1), Some("2027-01-10 10:00"));
+        assert_eq!(ev.field(2), Some("2027-01-10 10:30"));
+        assert!(ev.set_picker_time(14, 0));
+        assert_eq!(ev.field(1), Some("2027-01-10 14:00"));
+        assert_eq!(ev.field(2), Some("2027-01-10 14:30"));
+        // Moving End before Start clamps to Start + 15m
+        assert!(ev.toggle_picker(TodayPickerTarget::EventEnd));
+        assert!(ev.set_picker_time(9, 0));
+        assert_eq!(ev.field(2), Some("2027-01-10 14:15"));
+
+        // December 2026 starts on Tuesday (offset 1 from Monday)
+        let cells = calendar_cells(2026, 12);
+        assert_eq!(cells[0], (2026, 11, 30, false));
+        assert_eq!(cells[1], (2026, 12, 1, true));
+        assert_eq!(cells[31], (2026, 12, 31, true));
+    }
+}
+
+/// Quick time preset chips shown in the inline Date & Time picker.
+pub const PICKER_TIME_PRESETS: [(u32, u32, &str); 4] = [
+    (9, 0, "09:00"),
+    (14, 0, "14:00"),
+    (18, 0, "18:00"),
+    (23, 59, "23:59"),
+];
+
+/// Returns 42 Monday-first calendar cells `(year, month, day, in_current_month)` for `year`/`month`.
+pub fn calendar_cells(year: i32, month: u32) -> [(i32, u32, u32, bool); 42] {
+    let first = NaiveDate::from_ymd_opt(year, month.clamp(1, 12), 1)
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+    let lead = first.weekday().num_days_from_monday() as i64;
+    let start = first - TimeDelta::days(lead);
+    std::array::from_fn(|i| {
+        let d = start + TimeDelta::days(i as i64);
+        (d.year(), d.month(), d.day(), d.month() == first.month())
+    })
+}
+
+pub fn month_year_label(year: i32, month: u32, indonesian: bool) -> String {
+    let names_en = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let names_id = [
+        "Januari",
+        "Februari",
+        "Maret",
+        "April",
+        "Mei",
+        "Juni",
+        "Juli",
+        "Agustus",
+        "September",
+        "Oktober",
+        "November",
+        "Desember",
+    ];
+    let idx = month.clamp(1, 12) as usize - 1;
+    let name = if indonesian {
+        names_id[idx]
+    } else {
+        names_en[idx]
+    };
+    format!("{name} {year}")
+}
+
+pub fn weekday_headers(indonesian: bool) -> [&'static str; 7] {
+    if indonesian {
+        ["Sn", "Sl", "Rb", "Km", "Jm", "Sb", "Mg"]
+    } else {
+        ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+    }
+}
+
+pub fn chip_date_label(raw: &str, with_year: bool, indonesian: bool) -> String {
+    let Some(dt) = NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%d %H:%M").ok() else {
+        return if indonesian {
+            "Pilih tgl ▾".into()
+        } else {
+            "Pick date ▾".into()
+        };
+    };
+    let months_en = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let months_id = [
+        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+    ];
+    let days_en = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let days_id = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+    let mon = if indonesian {
+        months_id[dt.month0() as usize]
+    } else {
+        months_en[dt.month0() as usize]
+    };
+    if with_year {
+        format!("{} {} {}", dt.day(), mon, dt.year())
+    } else {
+        let wd = dt.weekday().num_days_from_monday() as usize;
+        let day_name = if indonesian { days_id[wd] } else { days_en[wd] };
+        format!("{day_name}, {} {mon}", dt.day())
+    }
+}
+
+pub fn chip_time_label(raw: &str) -> String {
+    NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%d %H:%M")
+        .map(|dt| format!("{:02}:{:02}", dt.hour(), dt.minute()))
+        .unwrap_or_else(|_| "14:00".into())
 }
 
 /// A compact activity can share one secondary slot if focus, music or battery is active.

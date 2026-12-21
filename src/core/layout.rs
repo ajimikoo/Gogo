@@ -42,8 +42,10 @@ pub const TASKS_ALL_DONE_HEIGHT_DIP: f32 = 104.0;
 pub const TASKS_ROW_HEIGHT_DIP: f32 = 37.0;
 pub const TASKS_ACTIVE_HEIGHT_DIP: f32 = 272.0;
 pub const TASKS_BASE_HEIGHT_DIP: f32 = 124.0;
-pub const TODAY_TASK_COMPOSER_HEIGHT_DIP: f32 = 240.0;
-pub const TODAY_EVENT_COMPOSER_HEIGHT_DIP: f32 = 334.0;
+pub const TODAY_TASK_COMPOSER_HEIGHT_DIP: f32 = 236.0;
+pub const TODAY_TASK_PICKER_HEIGHT_DIP: f32 = 414.0;
+pub const TODAY_EVENT_COMPOSER_HEIGHT_DIP: f32 = 346.0;
+pub const TODAY_EVENT_PICKER_HEIGHT_DIP: f32 = 442.0;
 pub const WIDE_LYRICS_WIDTH_DIP: f32 = 624.;
 pub const IDLE_WIDTH_DIP: f32 = 116.;
 pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 190.;
@@ -212,6 +214,15 @@ pub enum HitZone {
     TodayComposerSave,
     TodayComposerCancel,
     TodayComposerDelete,
+    TodayDueToday,
+    TodayDueTomorrow,
+    TodayDueClear,
+    TodayPickerToggle(u8),
+    TodayCalPrevMonth,
+    TodayCalNextMonth,
+    TodayCalDay(u8),
+    TodayTimeStep(i8),
+    TodayTimePreset(u8),
     TaskInput,
     TaskSubmit,
     TaskClearDone,
@@ -456,7 +467,7 @@ pub struct OverlayGeometry {
     pub today: TodayRects,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TodayRects {
     pub body: RectDip,
     pub tabs: [RectDip; 2],
@@ -472,6 +483,47 @@ pub struct TodayRects {
     pub composer_save: RectDip,
     pub composer_cancel: RectDip,
     pub composer_delete: RectDip,
+    pub due_today: RectDip,
+    pub due_tomorrow: RectDip,
+    pub due_clear: RectDip,
+    pub picker_toggles: [RectDip; 6],
+    pub cal_prev: RectDip,
+    pub cal_next: RectDip,
+    pub cal_days: [RectDip; 42],
+    pub time_minus: RectDip,
+    pub time_plus: RectDip,
+    pub time_presets: [RectDip; 4],
+}
+
+impl Default for TodayRects {
+    fn default() -> Self {
+        Self {
+            body: RectDip::default(),
+            tabs: [RectDip::default(); 2],
+            add: RectDip::default(),
+            empty_add: RectDip::default(),
+            refresh: RectDip::default(),
+            join: RectDip::default(),
+            calendar: RectDip::default(),
+            edit_events: [RectDip::default(); 3],
+            edit_tasks: [RectDip::default(); 4],
+            composer_open: false,
+            composer_fields: [RectDip::default(); 5],
+            composer_save: RectDip::default(),
+            composer_cancel: RectDip::default(),
+            composer_delete: RectDip::default(),
+            due_today: RectDip::default(),
+            due_tomorrow: RectDip::default(),
+            due_clear: RectDip::default(),
+            picker_toggles: [RectDip::default(); 6],
+            cal_prev: RectDip::default(),
+            cal_next: RectDip::default(),
+            cal_days: [RectDip::default(); 42],
+            time_minus: RectDip::default(),
+            time_plus: RectDip::default(),
+            time_presets: [RectDip::default(); 4],
+        }
+    }
 }
 
 impl TodayRects {
@@ -487,8 +539,36 @@ impl TodayRects {
             (HitZone::TodayComposerDelete, self.composer_delete),
             (HitZone::TodayComposerCancel, self.composer_cancel),
             (HitZone::TodayComposerSave, self.composer_save),
+            (HitZone::TodayDueToday, self.due_today),
+            (HitZone::TodayDueTomorrow, self.due_tomorrow),
+            (HitZone::TodayDueClear, self.due_clear),
+            (HitZone::TodayCalPrevMonth, self.cal_prev),
+            (HitZone::TodayCalNextMonth, self.cal_next),
+            (HitZone::TodayTimeStep(-1), self.time_minus),
+            (HitZone::TodayTimeStep(1), self.time_plus),
         ]
         .into_iter()
+        .chain(
+            self.picker_toggles
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, rect)| (HitZone::TodayPickerToggle(i as u8), rect)),
+        )
+        .chain(
+            self.cal_days
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, rect)| (HitZone::TodayCalDay(i as u8), rect)),
+        )
+        .chain(
+            self.time_presets
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, rect)| (HitZone::TodayTimePreset(i as u8), rect)),
+        )
         .chain(
             self.edit_events
                 .iter()
@@ -688,7 +768,7 @@ pub fn max_surface_bounds_dip(
     );
     let pad = SHADOW_PADDING_DIP;
     let max_w = (wide_notch.width + wide_notch.shoulder * 2.).min(700.);
-    let max_h = TODAY_EVENT_COMPOSER_HEIGHT_DIP.max(302.) * scale.factor() + wide_caps.top_gap;
+    let max_h = TODAY_EVENT_PICKER_HEIGHT_DIP.max(302.) * scale.factor() + wide_caps.top_gap;
     let total_w = (max_w + pad * 2.0).min(work_area.width.max(160.0));
     let total_h = (max_h + pad).min(work_area.height.max(64.0));
     let max_x = work_area.x + work_area.width - total_w;
@@ -853,6 +933,8 @@ fn geometry_with_status(
         m.height = match today_composer_mode {
             1 => TODAY_TASK_COMPOSER_HEIGHT_DIP,
             2 => TODAY_EVENT_COMPOSER_HEIGHT_DIP,
+            3 => TODAY_TASK_PICKER_HEIGHT_DIP,
+            4 => TODAY_EVENT_PICKER_HEIGHT_DIP,
             _ => 292.,
         } * f;
     }
@@ -1283,9 +1365,17 @@ pub fn compute_geometry_for_state_with_width(
         state.tasks.completed_count(),
         state.tasks.all_done(),
         if state.today_composer.is_task() {
-            1
+            if state.today_composer.is_picker_open() {
+                3
+            } else {
+                1
+            }
         } else if state.today_composer.is_event() {
-            2
+            if state.today_composer.is_picker_open() {
+                4
+            } else {
+                2
+            }
         } else {
             0
         },
@@ -1363,25 +1453,84 @@ pub fn compute_geometry_for_state_with_width(
         g.today.body = body;
         if state.today_composer.is_open() {
             g.today.composer_open = true;
+            let picker_open = state.today_composer.is_picker_open();
+            let place_picker = |today: &mut TodayRects, cal_y: f32, time_y: f32| {
+                today.cal_prev = rect(22. + 10., cal_y + 4., 26., 24.);
+                today.cal_next = rect(22. + 332., cal_y + 4., 26., 24.);
+                for row in 0..6 {
+                    for col in 0..7 {
+                        today.cal_days[row * 7 + col] = rect(
+                            22. + 16. + col as f32 * 48.,
+                            cal_y + 46. + row as f32 * 20.,
+                            44.,
+                            20.,
+                        );
+                    }
+                }
+                today.time_minus = rect(22. + 8., time_y + 7., 24., 24.);
+                today.time_plus = rect(22. + 88., time_y + 7., 24., 24.);
+                for (i, slot) in today.time_presets.iter_mut().enumerate() {
+                    *slot = rect(22. + 148. + i as f32 * 54., time_y + 7., 48., 24.);
+                }
+            };
             if state.today_composer.is_task() {
-                g.today.composer_fields[0] = rect(22., 85., 368., 32.);
-                g.today.composer_fields[1] = rect(22., 139., 368., 32.);
-                if state.today_composer.is_editing() {
-                    g.today.composer_delete = rect(22., 196., 72., 30.);
+                let has_due = !state
+                    .today_composer
+                    .field(1)
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty();
+                if picker_open {
+                    g.today.composer_fields[0] = rect(22., 66., 368., 30.);
+                    g.today.picker_toggles[0] = rect(22., 106., 136., 28.);
+                    g.today.picker_toggles[1] = rect(164., 106., 68., 28.);
+                    g.today.due_clear = rect(310., 106., 80., 28.);
+                    place_picker(&mut g.today, 144., 320.);
+                    if state.today_composer.is_editing() {
+                        g.today.composer_delete = rect(22., 370., 72., 30.);
+                    }
+                    g.today.composer_cancel = rect(236., 370., 70., 30.);
+                    g.today.composer_save = rect(314., 370., 76., 30.);
+                } else {
+                    g.today.composer_fields[0] = rect(22., 82., 368., 32.);
+                    g.today.due_today = rect(22., 138., 58., 30.);
+                    g.today.due_tomorrow = rect(86., 138., 76., 30.);
+                    g.today.picker_toggles[0] = rect(168., 138., 116., 30.);
+                    g.today.picker_toggles[1] = rect(290., 138., 74., 30.);
+                    if has_due {
+                        g.today.due_clear = rect(366., 138., 26., 30.);
+                    }
+                    if state.today_composer.is_editing() {
+                        g.today.composer_delete = rect(22., 190., 72., 30.);
+                    }
+                    g.today.composer_cancel = rect(236., 190., 70., 30.);
+                    g.today.composer_save = rect(314., 190., 76., 30.);
                 }
-                g.today.composer_cancel = rect(236., 196., 70., 30.);
-                g.today.composer_save = rect(314., 196., 76., 30.);
+            } else if picker_open {
+                g.today.composer_fields[0] = rect(22., 66., 368., 30.);
+                g.today.picker_toggles[2] = rect(168., 104., 130., 28.);
+                g.today.picker_toggles[3] = rect(304., 104., 86., 28.);
+                g.today.picker_toggles[4] = rect(168., 138., 130., 28.);
+                g.today.picker_toggles[5] = rect(304., 138., 86., 28.);
+                place_picker(&mut g.today, 174., 350.);
+                if state.today_composer.is_editing() {
+                    g.today.composer_delete = rect(22., 398., 72., 30.);
+                }
+                g.today.composer_cancel = rect(236., 398., 70., 30.);
+                g.today.composer_save = rect(314., 398., 76., 30.);
             } else {
-                g.today.composer_fields[0] = rect(22., 83., 368., 30.);
-                g.today.composer_fields[1] = rect(22., 134., 178., 30.);
-                g.today.composer_fields[2] = rect(212., 134., 178., 30.);
-                g.today.composer_fields[3] = rect(22., 185., 368., 30.);
-                g.today.composer_fields[4] = rect(22., 236., 368., 30.);
+                g.today.composer_fields[0] = rect(22., 82., 368., 30.);
+                g.today.picker_toggles[2] = rect(168., 122., 130., 30.);
+                g.today.picker_toggles[3] = rect(304., 122., 86., 30.);
+                g.today.picker_toggles[4] = rect(168., 160., 130., 30.);
+                g.today.picker_toggles[5] = rect(304., 160., 86., 30.);
+                g.today.composer_fields[3] = rect(22., 215., 368., 30.);
+                g.today.composer_fields[4] = rect(22., 267., 368., 30.);
                 if state.today_composer.is_editing() {
-                    g.today.composer_delete = rect(22., 290., 72., 30.);
+                    g.today.composer_delete = rect(22., 304., 72., 30.);
                 }
-                g.today.composer_cancel = rect(236., 290., 70., 30.);
-                g.today.composer_save = rect(314., 290., 76., 30.);
+                g.today.composer_cancel = rect(236., 304., 70., 30.);
+                g.today.composer_save = rect(314., 304., 76., 30.);
             }
         } else {
             g.today.tabs = [rect(22., 44., 102., 30.), rect(124., 44., 102., 30.)];
@@ -2067,19 +2216,35 @@ mod tests {
             };
             state.config.scale = scale;
 
-            // New task composer
+            // New task composer (title field + quick chips + date/time toggles)
             state.today_composer = TodayComposer::open_task(None, String::new(), None);
             let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
             assert!((g.local_body.height - TODAY_TASK_COMPOSER_HEIGHT_DIP * f).abs() < 0.01);
             assert!(g.surface_dip.height >= g.local_body.bottom() + SHADOW_PADDING_DIP - 0.01);
             assert_eq!(g.today.composer_delete.width, 0.);
-            for i in 0..2 {
-                let r = g.today.composer_fields[i];
-                assert_eq!(
-                    hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Tasks),
-                    HitZone::TodayComposerField(i as u8)
-                );
-            }
+            let r = g.today.composer_fields[0];
+            assert_eq!(
+                hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Tasks),
+                HitZone::TodayComposerField(0)
+            );
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.due_today.center_x(),
+                    g.today.due_today.center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayDueToday
+            );
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.picker_toggles[0].center_x(),
+                    g.today.picker_toggles[0].center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayPickerToggle(0)
+            );
             assert_eq!(
                 hit_test_local_dip(
                     &g,
@@ -2100,7 +2265,33 @@ mod tests {
             );
             assert_eq!(g.today.tabs[0].width, 0.);
 
-            // Edit event composer (5 fields + Delete)
+            // Task composer with inline calendar & time picker open
+            state
+                .today_composer
+                .toggle_picker(crate::core::today::TodayPickerTarget::TaskDue);
+            let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
+            assert!((g.local_body.height - TODAY_TASK_PICKER_HEIGHT_DIP * f).abs() < 0.01);
+            assert!(g.surface_dip.height >= g.local_body.bottom() + SHADOW_PADDING_DIP - 0.01);
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.cal_days[10].center_x(),
+                    g.today.cal_days[10].center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayCalDay(10)
+            );
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.time_presets[1].center_x(),
+                    g.today.time_presets[1].center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayTimePreset(1)
+            );
+
+            // Edit event composer (text fields 0, 3, 4 + Start/End chips + Delete)
             state.today_composer = TodayComposer::Event {
                 uid: "manual:1".into(),
                 editing: true,
@@ -2113,11 +2304,12 @@ mod tests {
                 caret: 4,
                 all_selected: false,
                 error: None,
+                picker: None,
             };
             let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
             assert!((g.local_body.height - TODAY_EVENT_COMPOSER_HEIGHT_DIP * f).abs() < 0.01);
             assert!(g.surface_dip.height >= g.local_body.bottom() + SHADOW_PADDING_DIP - 0.01);
-            for i in 0..5 {
+            for i in [0usize, 3, 4] {
                 let r = g.today.composer_fields[i];
                 assert!(r.right() <= g.local_body.right());
                 assert_eq!(
@@ -2125,7 +2317,13 @@ mod tests {
                     HitZone::TodayComposerField(i as u8)
                 );
             }
-            assert!(g.today.composer_fields[1].right() < g.today.composer_fields[2].x);
+            for i in 2..=5 {
+                let r = g.today.picker_toggles[i];
+                assert_eq!(
+                    hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Tasks),
+                    HitZone::TodayPickerToggle(i as u8)
+                );
+            }
             assert_eq!(
                 hit_test_local_dip(
                     &g,

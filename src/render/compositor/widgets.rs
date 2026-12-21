@@ -3649,7 +3649,7 @@ mod tests {
             u.skin = skin;
             u.indonesian = indonesian;
             u.body_w = 412.;
-            u.body_h = 240.;
+            u.body_h = 236.;
             u.today_composer = TodayComposer::Task {
                 id: Some(1),
                 title: "Ship inline composer".into(),
@@ -3658,20 +3658,20 @@ mod tests {
                 caret: 20,
                 all_selected: false,
                 error: Some(crate::core::today::TodayComposerError::InvalidInput),
+                picker: None,
             };
             let scene = build_full_scene(&u);
             assert!(scene
                 .iter()
                 .any(|i| i.id == ElementId::TodayComposerValue(0)));
-            assert!(scene
-                .iter()
-                .any(|i| i.id == ElementId::TodayComposerValue(1)));
+            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(52))); // date chip
+            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(53))); // time chip
             assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(46))); // inline error
             assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(47))); // delete
             assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(48))); // cancel
             assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(49))); // save
 
-            u.body_h = 334.;
+            u.body_h = 346.;
             u.today_composer = TodayComposer::Event {
                 uid: "manual:1".into(),
                 editing: false,
@@ -3680,17 +3680,20 @@ mod tests {
                 end: "2026-12-21 10:30".into(),
                 location: "Room A".into(),
                 link: String::new(),
-                active_field: 2,
-                caret: 16,
+                active_field: 0,
+                caret: 13,
                 all_selected: false,
                 error: None,
+                picker: None,
             };
             let scene = build_full_scene(&u);
-            for i in 0..5 {
+            for i in [0u8, 3, 4] {
                 assert!(scene
                     .iter()
                     .any(|item| item.id == ElementId::TodayComposerValue(i)));
             }
+            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(51))); // start date chip
+            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(54))); // end date chip
             assert!(!scene.iter().any(|i| i.id == ElementId::TodayLabel(46))); // no error
             assert!(!scene.iter().any(|i| i.id == ElementId::TodayLabel(47))); // no delete for new
         }

@@ -170,10 +170,15 @@ impl App {
             return;
         }
         self.pending_high_surrogate = None;
+        let closed_picker = self.sm.state_mut().today_composer.close_picker();
         self.sm.state_mut().today_composer.set_active_field(index);
         self.focus = HitZone::Outside;
         self.today.composer_focused = self.focus_today_composer();
-        self.redraw_today();
+        if closed_picker {
+            self.refresh_today();
+        } else {
+            self.redraw_today();
+        }
     }
 
     pub(super) fn submit_today_composer(&mut self) -> bool {
@@ -280,7 +285,11 @@ impl App {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         match key {
             VK_ESCAPE => {
-                self.close_today_composer(true);
+                if self.sm.state_mut().today_composer.close_picker() {
+                    self.refresh_today();
+                } else {
+                    self.close_today_composer(true);
+                }
             }
             VK_RETURN => {
                 self.submit_today_composer();
@@ -401,6 +410,83 @@ impl App {
             }
             HitZone::TodayComposerDelete => {
                 self.delete_today_composer();
+                return true;
+            }
+            HitZone::TodayDueToday => {
+                if self.sm.state_mut().today_composer.set_task_due_preset(0) {
+                    self.refresh_today();
+                }
+                return true;
+            }
+            HitZone::TodayDueTomorrow => {
+                if self.sm.state_mut().today_composer.set_task_due_preset(1) {
+                    self.refresh_today();
+                }
+                return true;
+            }
+            HitZone::TodayDueClear => {
+                if self.sm.state_mut().today_composer.clear_task_due() {
+                    self.refresh_today();
+                }
+                return true;
+            }
+            HitZone::TodayPickerToggle(idx) => {
+                let target = match idx {
+                    0 | 1 => today::TodayPickerTarget::TaskDue,
+                    2 | 3 => today::TodayPickerTarget::EventStart,
+                    4 | 5 => today::TodayPickerTarget::EventEnd,
+                    _ => return true,
+                };
+                if self.sm.state_mut().today_composer.toggle_picker(target) {
+                    self.refresh_today();
+                }
+                return true;
+            }
+            HitZone::TodayCalPrevMonth => {
+                if self.sm.state_mut().today_composer.step_picker_month(-1) {
+                    self.redraw_today();
+                }
+                return true;
+            }
+            HitZone::TodayCalNextMonth => {
+                if self.sm.state_mut().today_composer.step_picker_month(1) {
+                    self.redraw_today();
+                }
+                return true;
+            }
+            HitZone::TodayCalDay(idx) => {
+                if let Some(p) = self.sm.state().today_composer.picker() {
+                    let cells = today::calendar_cells(p.view_year, p.view_month);
+                    if let Some(&(y, m, d, _)) = cells.get(idx as usize) {
+                        if self
+                            .sm
+                            .state_mut()
+                            .today_composer
+                            .select_picker_day(y, m, d)
+                        {
+                            self.redraw_today();
+                        }
+                    }
+                }
+                return true;
+            }
+            HitZone::TodayTimeStep(delta) => {
+                if self
+                    .sm
+                    .state_mut()
+                    .today_composer
+                    .step_picker_minutes(i32::from(delta) * 15)
+                {
+                    self.redraw_today();
+                }
+                return true;
+            }
+            HitZone::TodayTimePreset(idx) => {
+                if let Some(&(h, m, _)) = today::PICKER_TIME_PRESETS.get(idx as usize) {
+                    if self.sm.state_mut().today_composer.set_picker_time(h, m) {
+                        self.redraw_today();
+                    }
+                }
                 return true;
             }
             HitZone::TodayAgenda | HitZone::TodayTasks => {
