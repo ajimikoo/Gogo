@@ -25,5 +25,5 @@ Replaces the retired C++ `release_tool.exe`:
 ## GitHub Actions Workflows
 
 - `.github/workflows/ci.yml`: Validates workflows (`actionlint`), checks `VERSION`/`Cargo.toml` sync, runs `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, builds Release + portable package, verifies `--renderer` rejection, and uploads `GogoIsland.exe`, `GogoIsland.zip`, and `SHA256SUMS.txt`.
-- `.github/workflows/prepare-version.yml`: Manual `main`-only version preparation PR workflow.
-- `.github/workflows/release.yml`: Automated `0.x` pre-release and manual stable publishing with draft-upload-verify-publish checksum gates.
+- `.github/workflows/release-please.yml`: Automated Release Please workflow on `main` that reads Conventional Commits (`feat:`, `fix:`, `perf:`, `revert:`), maintains a single living Release PR updating `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, and `.release-please-manifest.json`, and synchronizes `VERSION` onto the Release PR branch.
+- `.github/workflows/release.yml`: Automated `0.x` pre-release (triggered when `VERSION` updates on `main` via merging the Release PR) and manual stable publishing with draft-upload-verify-publish checksum gates.

@@ -40,6 +40,12 @@ cargo run --example click_receiver -- .\build\GogoIsland.exe --motion
 
 ## Pull Requests & Versioning
 
-- Keep commits focused and logical.
-- Do not manually edit `VERSION` or create Git tags in feature PRs.
-- Feature PRs do not bump versions; versions and `CHANGELOG.md` are prepared at release time via `.github/workflows/prepare-version.yml` (`workflow_dispatch` on `main`).
+- Keep commits focused and use [Conventional Commits](https://www.conventionalcommits.org/) prefixes for PR titles and squash commits:
+  - `feat:` — new feature (minor bump pre-1.0, listed under **Added**)
+  - `fix:` — bug fix (patch bump, listed under **Fixed**)
+  - `perf:` — performance improvement (patch bump, listed under **Changed**)
+  - `revert:` — revert previous change (listed under **Removed**)
+  - `docs:`, `chore:`, `ci:`, `test:`, `refactor:` — internal changes (hidden from user-facing changelog)
+- Do not manually edit `VERSION`, `Cargo.toml` version, `Cargo.lock` version, or create Git tags in feature PRs.
+- Versions and `CHANGELOG.md` are maintained automatically via **Release Please** (`.github/workflows/release-please.yml`), which accumulates merged changes into a single living Release PR on `main` (and keeps `VERSION` synchronized with `Cargo.toml`).
+- Merging the living Release PR updates `VERSION` on `main`, which triggers `.github/workflows/release.yml` to create the `vX.Y.Z` tag, build release artifacts, and publish the GitHub Release.
