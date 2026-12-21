@@ -9,19 +9,29 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
     let f = u.layout.ui_scale;
     let light = u.skin.is_light();
     let fg = if light {
-        (25, 25, 31, 255)
+        (24, 24, 31, 255)
     } else {
-        (250, 250, 250, 255)
+        (255, 255, 255, 255)
     };
     let muted = if light {
-        (94, 94, 102, 255)
+        (83, 83, 94, 255)
     } else {
-        (169, 169, 179, 255)
+        (170, 170, 181, 255)
     };
     let plate = if light {
         (25, 25, 31, 12)
     } else {
         (28, 28, 32, 255)
+    };
+    let cta_bg = if light {
+        (25, 25, 31, 255)
+    } else {
+        (255, 255, 255, 255)
+    };
+    let cta_fg = if light {
+        (255, 255, 255, 255)
+    } else {
+        (12, 12, 14, 255)
     };
     let blue = if light {
         (0, 81, 160, 255)
@@ -60,16 +70,8 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
     } else {
         (70, 70, 75, 255)
     };
-    let seg_fg = if light {
-        (24, 24, 31, 255)
-    } else {
-        (255, 255, 255, 255)
-    };
-    let seg_muted = if light {
-        (83, 83, 94, 255)
-    } else {
-        (170, 170, 181, 255)
-    };
+    let seg_fg = fg;
+    let seg_muted = muted;
     let tabs = [local(u.today.tabs[0]), local(u.today.tabs[1])];
     let seg_corner = 9. * f;
     let seg_inset = 3. * f;
@@ -125,12 +127,12 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         b.pill(
             ElementId::TodayPlate(2),
             add,
-            plate,
+            cta_bg,
             10. * f,
             None,
             RevealGroup::Controls,
         );
-        label(
+        label_w(
             b,
             19,
             add,
@@ -140,23 +142,25 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
                 tr("+ Quick event", "+ Acara cepat")
             },
             13. * f,
-            fg,
+            600,
+            cta_fg,
             TextAlign::Center,
         );
     }
 
     if tasks {
         if u.tasks.items.is_empty() {
-            label(
+            label_w(
                 b,
                 5,
                 rect(22., 124., 368., 24.),
                 tr("No tasks yet", "Belum ada tugas"),
                 16. * f,
+                600,
                 fg,
                 TextAlign::Center,
             );
-            label(
+            label_w(
                 b,
                 6,
                 rect(22., 153., 368., 22.),
@@ -165,6 +169,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
                     "Catat tugas sekarang. Atur tenggat nanti.",
                 ),
                 13. * f,
+                400,
                 muted,
                 TextAlign::Center,
             );
@@ -192,9 +197,9 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
                     ElementId::TaskRowCheck(row),
                     r,
                     (0, 0, 0, 0),
-                    4. * f,
+                    8. * f,
                     Some(muted),
-                    1.,
+                    1.25,
                     RevealGroup::Controls,
                 );
             }
@@ -249,26 +254,33 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
                 RevealGroup::Controls,
             );
         }
-        label(
+        label_w(
             b,
             5,
-            rect(25., 241., 195., 35.),
+            rect(25., 250., 195., 26.),
             if u.indonesian {
                 format!("{completed} dari {total} selesai")
             } else {
                 format!("{completed} of {total} done")
             },
-            13. * f,
+            11. * f,
+            400,
             muted,
             TextAlign::Left,
         );
         if completed > 0 {
-            label(
+            let clear_r = if u.layout.task_clear_done.w > 0. {
+                u.layout.task_clear_done
+            } else {
+                rect(225., 248., 165., 30.)
+            };
+            label_w(
                 b,
                 6,
-                u.layout.task_clear_done,
+                clear_r,
                 tr("Clear completed", "Hapus yang selesai"),
-                13. * f,
+                12. * f,
+                400,
                 blue,
                 TextAlign::Right,
             );
@@ -321,12 +333,13 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             blue,
             TextAlign::Left,
         );
-        label(
+        label_w(
             b,
             31,
             rect(34., 113., 344., 26.),
             &next.title,
             16. * f,
+            600,
             fg,
             TextAlign::Left,
         );
@@ -363,12 +376,13 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
                 None,
                 RevealGroup::Controls,
             );
-            label(
+            label_w(
                 b,
                 8,
                 r,
                 tr("Join ↗", "Gabung ↗"),
                 13. * f,
+                600,
                 if light {
                     (255, 255, 255, 255)
                 } else {
@@ -407,16 +421,17 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             muted,
             RevealGroup::Primary,
         );
-        label(
+        label_w(
             b,
             5,
             rect(22., 134., 368., 24.),
             tr("No upcoming events", "Tidak ada acara mendatang"),
             16. * f,
+            600,
             fg,
             TextAlign::Center,
         );
-        label(
+        label_w(
             b,
             6,
             rect(22., 164., 368., 22.),
@@ -425,6 +440,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
                 "Hubungkan kalender atau tambahkan acara.",
             ),
             13. * f,
+            400,
             muted,
             TextAlign::Center,
         );
@@ -459,12 +475,13 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         })
     };
     if let Some(status) = status {
-        label(
+        label_w(
             b,
             18,
-            rect(25., 253., 362., 22.),
+            rect(25., 250., 362., 26.),
             status,
-            12. * f,
+            11. * f,
+            400,
             muted,
             TextAlign::Left,
         );
@@ -779,13 +796,27 @@ fn label(
     color: Rgba,
     align: TextAlign,
 ) {
+    label_w(b, id, rect, value, size, 500, color, align);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn label_w(
+    b: &mut SceneBuilder,
+    id: u8,
+    rect: UiRect,
+    value: impl AsRef<str>,
+    size: f32,
+    weight: u16,
+    color: Rgba,
+    align: TextAlign,
+) {
     if rect.w > 0. {
         b.text(
             ElementId::TodayLabel(id),
             rect,
             value.as_ref(),
             size,
-            500,
+            weight,
             color,
             align,
             false,

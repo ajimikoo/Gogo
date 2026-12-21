@@ -32,7 +32,6 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
     let tabs = layout.tabs.map(|tab| {
         let r = rel(tab);
         UiRect {
-            y: r.y + f,
             h: r.h - 2. * f,
             ..r
         }

@@ -1887,13 +1887,13 @@ pub enum CompactToday {
 impl CompactToday {
     pub fn width(self) -> f32 {
         match self {
-            Self::TimerAgenda | Self::AgendaMusic => 168.,
-            Self::AgendaBattery => 174.,
-            Self::Join => 150.,
-            Self::Agenda | Self::Due => 142.,
-            Self::Tasks => 122.,
-            Self::TasksMusic => 148.,
-            Self::Done => 130.,
+            Self::TimerAgenda => 190.,
+            Self::AgendaMusic => 208.,
+            Self::AgendaBattery => 216.,
+            Self::Join => 196.,
+            Self::Agenda => 186.,
+            Self::Due => 200.,
+            Self::Tasks | Self::TasksMusic | Self::Done => 174.,
         }
     }
 }

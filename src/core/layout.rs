@@ -1313,20 +1313,20 @@ pub fn compute_geometry_for_state_with_width(
             width: w * f,
             height: h * f,
         };
-        let content = (width - 40.).max(1.);
-        let tab = (content * 0.55).min(204.) / 2.;
+        let content = (width - 44.).max(1.);
+        let tab = (content * 0.56).min(204.) / 2.;
         let action_w = (content * 0.42).min(104.);
         let enable_w = content.min(130.);
         let clipboard = state.notes.tab == NotesTab::Clipboard;
         let history_enabled = state.notes.history.enabled;
         let visible_rows = state.notes.history.visible().count();
         let mut notes = NotesRects {
-            tabs: [rect(20., 44., tab, 32.), rect(20. + tab, 44., tab, 32.)],
-            action: rect(width - 20. - action_w, 44., action_w, 32.),
-            card: rect(20., 88., content, if clipboard { 128. } else { 116. }),
-            text: rect(35., 100., (content - 33.).max(1.), 92.),
-            status: rect(24., 212., (content - action_w - 8.).max(1.), 28.),
-            footer: rect(width - 20. - action_w, 212., action_w, 28.),
+            tabs: [rect(22., 44., tab, 32.), rect(22. + tab, 44., tab, 32.)],
+            action: rect(width - 22. - action_w, 44., action_w, 32.),
+            card: rect(22., 88., content, if clipboard { 128. } else { 116. }),
+            text: rect(37., 100., (content - 33.).max(1.), 92.),
+            status: rect(26., 212., (content - action_w - 8.).max(1.), 28.),
+            footer: rect(width - 22. - action_w, 212., action_w, 28.),
             enable: rect((width - enable_w) * 0.5, 187., enable_w, 34.),
             clipboard,
             history_enabled,
@@ -1341,8 +1341,8 @@ pub fn compute_geometry_for_state_with_width(
         if clipboard && history_enabled {
             for i in 0..visible_rows {
                 let y = 88. + i as f32 * 42.;
-                notes.rows[i] = rect(20., y, content, 40.);
-                notes.deletes[i] = rect(width - 79., y + 4., 28., 32.);
+                notes.rows[i] = rect(22., y, content, 40.);
+                notes.deletes[i] = rect(width - 81., y + 4., 28., 32.);
             }
         }
         g.notes = notes;
@@ -1384,7 +1384,7 @@ pub fn compute_geometry_for_state_with_width(
                 g.today.composer_save = rect(314., 290., 76., 30.);
             }
         } else {
-            g.today.tabs = [rect(22., 44., 103., 30.), rect(125., 44., 103., 30.)];
+            g.today.tabs = [rect(22., 44., 102., 30.), rect(124., 44., 102., 30.)];
             g.today.add = rect(356., 44., 34., 30.);
             if state.today_tab == TodayTab::Agenda {
                 if !state.calendar_syncing {
@@ -1425,7 +1425,7 @@ pub fn compute_geometry_for_state_with_width(
                     g.today.edit_tasks[i] = rect(54., y, 336., 37.);
                 }
                 if state.tasks.completed_count() > 0 {
-                    g.task_clear_done = rect(225., 241., 165., 35.);
+                    g.task_clear_done = rect(225., 248., 165., 30.);
                 }
             }
         }
@@ -2001,6 +2001,28 @@ mod tests {
             g.local_body.x + 1.0,
             g.local_body.bottom() - 1.0
         ));
+    }
+
+    #[test]
+    fn compact_today_widths_are_not_silently_clamped() {
+        use super::super::today::CompactToday::*;
+        for activity in [
+            TimerAgenda,
+            Join,
+            Agenda,
+            AgendaMusic,
+            AgendaBattery,
+            Due,
+            Tasks,
+            TasksMusic,
+            Done,
+        ] {
+            let w = activity.width();
+            assert!(
+                (COMPACT_LYRICS_MIN_WIDTH_DIP..=COMPACT_LYRICS_MAX_WIDTH_DIP).contains(&w),
+                "{activity:?} width {w} outside [{COMPACT_LYRICS_MIN_WIDTH_DIP}, {COMPACT_LYRICS_MAX_WIDTH_DIP}]"
+            );
+        }
     }
 
     #[test]

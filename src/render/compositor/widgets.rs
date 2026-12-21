@@ -260,27 +260,31 @@ fn build_compact_today(
             )
         }
     };
-    let s = 16. * f;
+    let icon_s = 17. * f;
     b.glyph(
         ElementId::TodayIcon(1),
         UiRect {
-            x: 12. * f,
-            y: (u.body_h - s) * 0.5,
-            w: s,
-            h: s,
+            x: 26. * f - icon_s * 0.5,
+            y: (u.body_h - icon_s) * 0.5,
+            w: icon_s,
+            h: icon_s,
         },
         icon,
         color,
         RevealGroup::Shared,
     );
-    let leading = 32. * f;
-    let trailing_w = if activity == AgendaBattery {
-        36.
-    } else if trailing.is_empty() {
-        30.
+    let (leading, trailing_w) = match activity {
+        AgendaMusic | TasksMusic => (36. * f, 36. * f),
+        AgendaBattery => (52. * f, 52. * f),
+        TimerAgenda | Tasks | Done => (52. * f, 52. * f),
+        Agenda | Join => (36. * f, 68. * f),
+        Due => (36. * f, 78. * f),
+    };
+    let (text_size, text_weight) = if activity == TimerAgenda {
+        (16.0 * f, 600)
     } else {
-        54.
-    } * f;
+        (13.0 * f, 550)
+    };
     b.text(
         ElementId::TodayLabel(20),
         UiRect {
@@ -290,25 +294,47 @@ fn build_compact_today(
             h: u.body_h,
         },
         text,
-        12. * f,
-        600,
+        text_size,
+        text_weight,
         p.primary,
         TextAlign::Center,
         false,
         RevealGroup::Shared,
     );
-    if !trailing.is_empty() {
+    if activity == AgendaBattery {
+        let pct_col = if light {
+            (18, 105, 61, 255)
+        } else {
+            (68, 217, 143, 255)
+        };
+        b.text(
+            ElementId::TodayLabel(21),
+            UiRect {
+                x: u.body_w - 52. * f,
+                y: 0.,
+                w: 36. * f,
+                h: u.body_h,
+            },
+            format!("{}%", u.battery_pct),
+            12. * f,
+            700,
+            pct_col,
+            TextAlign::Right,
+            false,
+            RevealGroup::Shared,
+        );
+    } else if !trailing.is_empty() {
         b.text(
             ElementId::TodayLabel(21),
             UiRect {
                 x: u.body_w - trailing_w,
                 y: 0.,
-                w: trailing_w - 10. * f,
+                w: (trailing_w - 16. * f).max(1.),
                 h: u.body_h,
             },
             trailing,
-            11. * f,
-            500,
+            12. * f,
+            550,
             trailing_color,
             TextAlign::Right,
             false,
@@ -316,20 +342,7 @@ fn build_compact_today(
         );
     }
     if matches!(activity, AgendaMusic | TasksMusic) {
-        waveform(b, u, u.body_w - 17. * f, u.body_h * 0.5, f * 0.65, 1., true);
-    } else if activity == AgendaBattery {
-        b.glyph(
-            ElementId::TodayIcon(2),
-            UiRect {
-                x: u.body_w - 32. * f,
-                y: (u.body_h - s) * 0.5,
-                w: s,
-                h: s,
-            },
-            GlyphKind::Battery,
-            p.primary,
-            RevealGroup::Shared,
-        );
+        waveform(b, u, u.body_w - 26. * f, u.body_h * 0.5, f, 1.0, true);
     }
 }
 
@@ -3264,6 +3277,334 @@ mod tests {
         assert!(scene
             .iter()
             .any(|item| matches!(&item.ink, Ink::Glyph(GlyphKind::CheckCircle, _))));
+    }
+
+    #[test]
+    fn today_compact_matches_music_lyrics_timer_and_battery_geometry() {
+        use crate::core::model::SurfaceSkin;
+        use crate::core::today::{CompactToday, Occurrence};
+        use crate::shell::geometry::measure_weighted;
+        let near = |a: f32, b: f32, msg: &str| {
+            assert!((a - b).abs() < 0.01, "{msg}: left={a}, right={b}");
+        };
+        let event = Occurrence {
+            uid: "evt-1".into(),
+            title: "Standup".into(),
+            location: String::new(),
+            link: Some("https://meet.google.com/abc-defg-hij".into()),
+            start: 1_700_000_000,
+            end: 1_700_001_800,
+            all_day: false,
+            editable: false,
+        };
+
+        // Reference Compact Music + Lyrics scene at 1x scale.
+        let mut music_ui = base_ui(visual_state::COMPACT_MUSIC);
+        music_ui.body_w = CompactToday::AgendaMusic.width();
+        music_ui.body_h = 36.;
+        music_ui.has_media = true;
+        music_ui.playing = true;
+        music_ui.lyrics_enabled = true;
+        music_ui.lyrics_status = lyric_status::SYNCED;
+        music_ui.lyrics_line = "Sample lyric".into();
+        let music_scene = build_full_scene(&music_ui);
+        let music_bars: Vec<_> = (0..4u8)
+            .map(|i| {
+                music_scene
+                    .iter()
+                    .find(|it| it.id == ElementId::VisualizerBar(i))
+                    .unwrap()
+                    .rect
+            })
+            .collect();
+        let music_lyric = music_scene
+            .iter()
+            .find(|it| it.id == ElementId::CompactLyric)
+            .unwrap();
+        let (lyric_size, lyric_weight) = match &music_lyric.ink {
+            Ink::Text { size, weight, .. } => (*size, *weight),
+            _ => panic!("expected lyric text"),
+        };
+        assert_eq!(lyric_size, 13.0);
+        assert_eq!(lyric_weight, 550);
+
+        // Reference Compact Timer scene.
+        let mut timer_ui = base_ui(visual_state::COMPACT_MUSIC);
+        timer_ui.body_w = CompactToday::TimerAgenda.width();
+        timer_ui.body_h = 36.;
+        timer_ui.timer_running = true;
+        timer_ui.timer_text = "24:08".into();
+        timer_ui.show_battery = true;
+        timer_ui.battery_pct = 82;
+        let timer_scene = build_full_scene(&timer_ui);
+        let timer_ring = timer_scene
+            .iter()
+            .find(|it| it.id == ElementId::MiniRing)
+            .unwrap()
+            .rect;
+        let timer_bat = timer_scene
+            .iter()
+            .find(|it| it.id == ElementId::HudStatus)
+            .unwrap();
+        let timer_disp = timer_scene
+            .iter()
+            .find(|it| it.id == ElementId::TimeMainDisplay)
+            .unwrap();
+        let (timer_size, timer_weight) = match &timer_disp.ink {
+            Ink::Text { size, weight, .. } => (*size, *weight),
+            _ => panic!("expected timer display text"),
+        };
+
+        // Check every CompactToday activity against the reference slots.
+        for activity in [
+            CompactToday::TimerAgenda,
+            CompactToday::Join,
+            CompactToday::Agenda,
+            CompactToday::AgendaMusic,
+            CompactToday::AgendaBattery,
+            CompactToday::Due,
+            CompactToday::Tasks,
+            CompactToday::TasksMusic,
+            CompactToday::Done,
+        ] {
+            let mut u = base_ui(visual_state::COMPACT_MUSIC);
+            u.body_w = activity.width();
+            u.body_h = 36.;
+            u.agenda_now = event.start - 600;
+            u.agenda = vec![event.clone()];
+            u.tasks.save_task(None, "Lab DB", Some(event.start - 100));
+            u.has_media = true;
+            u.playing = matches!(
+                activity,
+                CompactToday::AgendaMusic | CompactToday::TasksMusic
+            );
+            u.timer_running = activity == CompactToday::TimerAgenda;
+            u.timer_text = "24:08".into();
+            u.battery_pct = 82;
+            u.show_battery = activity == CompactToday::AgendaBattery;
+            u.compact_today = Some(activity);
+            if activity == CompactToday::Done {
+                u.tasks.toggle_task(1);
+            }
+            let scene = build_full_scene(&u);
+            let icon = scene
+                .iter()
+                .find(|it| it.id == ElementId::TodayIcon(1))
+                .unwrap()
+                .rect;
+            near(icon.w, timer_ring.w, "left icon size matches MiniRing");
+            near(
+                icon.x + icon.w * 0.5,
+                26.0,
+                "left icon centered at 26.0 DIP",
+            );
+
+            let label = scene
+                .iter()
+                .find(|it| it.id == ElementId::TodayLabel(20))
+                .unwrap();
+            let (sz, wt) = match &label.ink {
+                Ink::Text { size, weight, .. } => (*size, *weight),
+                _ => panic!("expected primary compact label"),
+            };
+            if activity == CompactToday::TimerAgenda {
+                near(sz, timer_size, "TimerAgenda font size matches Timer");
+                assert_eq!(wt, timer_weight, "TimerAgenda weight matches Timer");
+            } else {
+                near(sz, lyric_size, "CompactToday font size matches Lyrics");
+                assert_eq!(wt, lyric_weight, "CompactToday weight matches Lyrics");
+            }
+
+            if matches!(
+                activity,
+                CompactToday::AgendaMusic | CompactToday::TasksMusic
+            ) {
+                let offset = u.body_w - music_ui.body_w;
+                for (i, ref_bar) in music_bars.iter().enumerate() {
+                    let bar = scene
+                        .iter()
+                        .find(|it| it.id == ElementId::VisualizerBar(i as u8))
+                        .unwrap()
+                        .rect;
+                    near(bar.w, ref_bar.w, "waveform bar width matches Music");
+                    near(bar.h, ref_bar.h, "waveform bar height matches Music");
+                    near(bar.y, ref_bar.y, "waveform bar y matches Music");
+                    near(
+                        bar.x - offset,
+                        ref_bar.x,
+                        "waveform bar x anchored at body_w - 26",
+                    );
+                }
+                near(label.rect.x, 36.0, "music-paired text left inset");
+                near(
+                    u.body_w - (label.rect.x + label.rect.w),
+                    36.0,
+                    "music-paired text right inset",
+                );
+            }
+
+            if activity == CompactToday::AgendaBattery {
+                let bat = scene
+                    .iter()
+                    .find(|it| it.id == ElementId::TodayLabel(21))
+                    .unwrap();
+                near(
+                    bat.rect.x - (u.body_w - timer_ui.body_w),
+                    timer_bat.rect.x,
+                    "AgendaBattery readout x matches HudStatus",
+                );
+                near(bat.rect.w, timer_bat.rect.w, "AgendaBattery readout width");
+                assert!(bat.ink == timer_bat.ink, "AgendaBattery ink matches Music");
+                assert!(!scene.iter().any(|it| it.id == ElementId::TodayIcon(2)));
+
+                // Verify light skin matches too.
+                u.skin = SurfaceSkin::WarmPaper;
+                let light_scene = build_full_scene(&u);
+                let light_bat = light_scene
+                    .iter()
+                    .find(|it| it.id == ElementId::TodayLabel(21))
+                    .unwrap();
+                assert!(matches!(
+                    light_bat.ink,
+                    Ink::Text {
+                        size: 12.0,
+                        weight: 700,
+                        color: (18, 105, 61, 255),
+                        ..
+                    }
+                ));
+            }
+        }
+
+        // Verify trailing and paired labels fit comfortably in both languages.
+        for (text, size, weight, max_w) in [
+            ("Terlambat", 12.0, 550, 62.0),
+            ("Overdue", 12.0, 550, 62.0),
+            ("Seharian", 12.0, 550, 52.0),
+            ("All day", 12.0, 550, 52.0),
+            ("18 mnt", 12.0, 550, 52.0),
+            ("12/20", 12.0, 550, 36.0),
+            ("100%", 12.0, 700, 36.0),
+            ("12/20 tugas", 13.0, 550, 102.0),
+            ("09:30 · 18 mnt", 13.0, 550, 136.0),
+            ("14:00 · Seharian", 13.0, 550, 112.0),
+            ("24:08", 16.0, 600, 86.0),
+        ] {
+            let w = measure_weighted(text, size, weight).unwrap();
+            assert!(
+                w <= max_w,
+                "label {text:?} ({w:.2} DIP) overflows slot {max_w:.2} DIP"
+            );
+        }
+    }
+
+    #[test]
+    fn expanded_today_matches_notes_segment_and_hig_tokens() {
+        use crate::app::widgets::snapshot_with_target;
+        use crate::core::{
+            layout::{compute_geometry_for_state, WorkAreaDip},
+            model::{
+                AppConfig, AppState, PanelMode, PanelScale, PanelTab, SurfaceSkin, VisualState,
+            },
+            today::TodayTab,
+        };
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} != {b}");
+
+        let notes_state = AppState {
+            config: AppConfig {
+                scale: PanelScale::Standard,
+                ..Default::default()
+            },
+            active_mode: PanelMode::Notes,
+            active_tab: PanelTab::Notes,
+            visual_state: VisualState::Expanded,
+            panel_open: true,
+            ..Default::default()
+        };
+        let ng = compute_geometry_for_state(&notes_state, WorkAreaDip::default(), 1.0);
+        let n_scene = build_full_scene(&snapshot_with_target(&notes_state, &ng, &ng, 0));
+        let n_track = n_scene
+            .iter()
+            .find(|i| i.id == ElementId::NotesTabs)
+            .unwrap()
+            .rect;
+
+        let mut today_state = AppState {
+            config: AppConfig {
+                scale: PanelScale::Standard,
+                ..Default::default()
+            },
+            active_mode: PanelMode::Today,
+            active_tab: PanelTab::Tasks,
+            visual_state: VisualState::Expanded,
+            panel_open: true,
+            ..Default::default()
+        };
+        let tg = compute_geometry_for_state(&today_state, WorkAreaDip::default(), 1.0);
+        let t_scene = build_full_scene(&snapshot_with_target(&today_state, &tg, &tg, 0));
+        let t_track = t_scene
+            .iter()
+            .find(|i| i.id == ElementId::TodayPlate(0))
+            .unwrap()
+            .rect;
+        near(t_track.x, n_track.x);
+        near(t_track.y, n_track.y);
+        near(t_track.w, n_track.w);
+        near(t_track.h, n_track.h);
+
+        // Empty Agenda primary CTA is high-contrast white/black on OLED.
+        let cta = t_scene
+            .iter()
+            .find(|i| i.id == ElementId::TodayPlate(2))
+            .unwrap();
+        assert!(matches!(
+            cta.ink,
+            Ink::Pill {
+                fill: (255, 255, 255, 255),
+                ..
+            }
+        ));
+        let empty_title = t_scene
+            .iter()
+            .find(|i| i.id == ElementId::TodayLabel(5))
+            .unwrap();
+        assert!(matches!(
+            empty_title.ink,
+            Ink::Text {
+                size: 16.0,
+                weight: 600,
+                ..
+            }
+        ));
+
+        // Warm Paper empty CTA uses dark fill + white label, and unchecked task ring is circular.
+        today_state.config.surface_skin = SurfaceSkin::WarmPaper;
+        today_state.today_tab = TodayTab::Tasks;
+        today_state.tasks.add_task("Buy milk");
+        let tg = compute_geometry_for_state(&today_state, WorkAreaDip::default(), 1.0);
+        let t_scene = build_full_scene(&snapshot_with_target(&today_state, &tg, &tg, 0));
+        let check = t_scene
+            .iter()
+            .find(|i| i.id == ElementId::TaskRowCheck(0))
+            .unwrap();
+        assert!(matches!(
+            check.ink,
+            Ink::Pill { radius, .. } if (radius - 8.0).abs() < 0.01
+        ));
+        today_state.tasks.items.clear();
+        let tg = compute_geometry_for_state(&today_state, WorkAreaDip::default(), 1.0);
+        let t_scene = build_full_scene(&snapshot_with_target(&today_state, &tg, &tg, 0));
+        let cta = t_scene
+            .iter()
+            .find(|i| i.id == ElementId::TodayPlate(2))
+            .unwrap();
+        assert!(matches!(
+            cta.ink,
+            Ink::Pill {
+                fill: (25, 25, 31, 255),
+                ..
+            }
+        ));
     }
 
     #[test]
