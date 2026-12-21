@@ -286,7 +286,7 @@ pub(crate) fn notes_strings(lang: Language) -> &'static NotesStrings {
             copy_failed: "Could not copy",
             consent_title: "Enable clipboard history?",
             consent_detail:
-                "Keep the last 10 texts you copy on this device until you close the app.",
+                "Keep the last 10 texts you copy in memory until you close the app. Your choice stays saved until you disable it.",
             enable: "Enable",
             listen_failed: "Could not enable clipboard history",
             history_empty: "Copied text will appear here.",
@@ -310,7 +310,7 @@ pub(crate) fn notes_strings(lang: Language) -> &'static NotesStrings {
             copy_failed: "Gagal menyalin",
             consent_title: "Aktifkan riwayat clipboard?",
             consent_detail:
-                "Simpan 10 teks terakhir yang kamu salin di perangkat ini sampai aplikasi ditutup.",
+                "Simpan 10 teks terakhir yang kamu salin di memori sampai aplikasi ditutup. Tetap aktif sampai dimatikan.",
             enable: "Aktifkan",
             listen_failed: "Gagal mengaktifkan riwayat clipboard",
             history_empty: "Teks yang disalin akan muncul di sini.",

@@ -4,15 +4,20 @@ mod anim;
 mod paint;
 mod preview;
 mod reset;
+mod theme;
 use anim::{Channel, ControlAnimState, HOVER_DURATION, SELECT_DURATION, TOGGLE_DURATION};
 use paint::Renderer;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
+use theme::{rgb_to_colorref, SettingsPalette};
 
 use crate::core::changelog::{applicable_changelog_releases, ChangelogRelease, EMBEDDED_CHANGELOG};
-use crate::core::model::{FullscreenStyle, IslandOpenMode, PanelTab, HOVER_DELAY_PRESETS_MS};
+use crate::core::model::{
+    FullscreenStyle, IslandOpenMode, PanelMode, PanelTab, DEFAULT_PICKER_ORDER,
+    HOVER_DELAY_PRESETS_MS,
+};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM,
@@ -46,14 +51,14 @@ const SETTINGS_STYLE: WINDOW_STYLE = WINDOW_STYLE(
 const SETTINGS_CLASS: PCWSTR = w!("GogoIslandSettings");
 const SETTINGS_TITLE: PCWSTR = w!("Gogo Settings");
 
-// Logical DIP layout (matching the Laguna redesign mockup proportions cleanly).
+// Logical DIP layout (matching the Settings v2 canonical mockup in Gogo.figcraft).
 const LOGICAL_WIDTH: f32 = 850.0;
 const LOGICAL_HEIGHT: f32 = 720.0;
-const SIDEBAR_WIDTH: f32 = 185.0;
-const CONTENT_PAD_X: f32 = 27.0;
+const SIDEBAR_WIDTH: f32 = 198.0;
+const CONTENT_PAD_X: f32 = 26.0;
 const CONTENT_X: f32 = SIDEBAR_WIDTH + CONTENT_PAD_X;
 const CONTENT_W: f32 = LOGICAL_WIDTH - CONTENT_X - CONTENT_PAD_X;
-const CARD_PAD_X: f32 = 15.0;
+const CARD_PAD_X: f32 = 14.0;
 const INNER_X: f32 = CONTENT_X + CARD_PAD_X;
 const INNER_W: f32 = CONTENT_W - CARD_PAD_X * 2.0;
 
@@ -84,9 +89,21 @@ const ID_LANG_EN: i32 = 3210;
 const ID_CHK_REDUCED: i32 = 3211;
 
 // Tab 1: Widgets
-
+const ID_WROW_0_UP: i32 = 3301;
 const ID_WROW_0_DN: i32 = 3302;
 const ID_WROW_1_UP: i32 = 3303;
+const ID_WROW_1_DN: i32 = 3304;
+const ID_WROW_2_UP: i32 = 3305;
+const ID_WROW_2_DN: i32 = 3306;
+const ID_WROW_3_UP: i32 = 3307;
+const ID_WROW_3_DN: i32 = 3308;
+const ID_WROW_0_TOG: i32 = 3320;
+const ID_WROW_1_TOG: i32 = 3321;
+const ID_WROW_2_TOG: i32 = 3322;
+const ID_WROW_3_TOG: i32 = 3323;
+const WROW_UP_IDS: [i32; 4] = [ID_WROW_0_UP, ID_WROW_1_UP, ID_WROW_2_UP, ID_WROW_3_UP];
+const WROW_DN_IDS: [i32; 4] = [ID_WROW_0_DN, ID_WROW_1_DN, ID_WROW_2_DN, ID_WROW_3_DN];
+const WROW_TOG_IDS: [i32; 4] = [ID_WROW_0_TOG, ID_WROW_1_TOG, ID_WROW_2_TOG, ID_WROW_3_TOG];
 
 const ID_CHK_LYRICS: i32 = 3310;
 const ID_CHK_LYRICS_ONLINE: i32 = 3311;
@@ -205,6 +222,8 @@ pub enum SettingsAction {
     SetShape(i32),
     SetSkin(i32),
     SetWidgetOrder([PanelTab; 3]),
+    MoveWidgetOrder(usize, usize),
+    SetWidgetEnabled(PanelMode, bool),
     SetScale(i32),
     SetLanguage(i32),
     SetHideWhenIdle(bool),
@@ -518,6 +537,8 @@ pub struct SettingsState {
     pub shape: i32,
     pub skin: i32,
     pub widget_order: [PanelTab; 3],
+    pub picker_order: [PanelMode; 4],
+    pub disabled_widgets: Vec<PanelMode>,
     pub scale: i32,
     pub language: i32,
     pub hide_when_idle: bool,
@@ -554,6 +575,8 @@ impl Default for SettingsState {
             shape: 0,
             skin: 0,
             widget_order: [PanelTab::Music, PanelTab::Time, PanelTab::Device],
+            picker_order: DEFAULT_PICKER_ORDER,
+            disabled_widgets: Vec::new(),
             scale: 2,
             language: 0,
             hide_when_idle: false,
@@ -711,8 +734,8 @@ fn compute_about_layout(
     expanded_mask: &[bool; CHANGELOG_MAX_RELEASES],
     update_preview_text: Option<&str>,
 ) -> AboutLayout {
-    let whats_new_sec_y = 328.0;
-    let card_top = whats_new_sec_y + 28.0;
+    let whats_new_sec_y = 304.0;
+    let card_top = whats_new_sec_y + 22.0;
     let mut y = card_top;
 
     let (preview_top, preview_bottom) = if let Some(text) = update_preview_text {
@@ -729,25 +752,25 @@ fn compute_about_layout(
     let mut release_layouts = Vec::with_capacity(releases.len());
     for (idx, rel) in releases.iter().enumerate().take(CHANGELOG_MAX_RELEASES) {
         let header_y = y;
-        let header_h = 46.0;
+        let header_h = 42.0;
         y += header_h;
         let expanded = expanded_mask[idx];
         let body_top = y;
         let mut entries = Vec::new();
         if expanded {
-            y += 8.0;
+            y += 6.0;
             let count = rel.entries.len();
             for (eidx, entry) in rel.entries.iter().enumerate() {
                 let lines = estimate_wrapped_lines(&entry.text, 78);
-                let eh = (lines as f32 * 17.5 + 2.0).max(20.0);
+                let eh = (lines as f32 * 16.5 + 1.5).max(18.0);
                 entries.push(AboutEntryLayout { y, h: eh });
-                y += eh + if eidx + 1 < count { 7.0 } else { 0.0 };
+                y += eh + if eidx + 1 < count { 5.0 } else { 0.0 };
             }
             if count == 0 {
-                entries.push(AboutEntryLayout { y, h: 20.0 });
-                y += 20.0;
+                entries.push(AboutEntryLayout { y, h: 18.0 });
+                y += 18.0;
             }
-            y += 12.0;
+            y += 10.0;
         }
         release_layouts.push(AboutReleaseLayout {
             header_y,
@@ -760,14 +783,14 @@ fn compute_about_layout(
     }
 
     let link_row_y = y;
-    let link_btn_y = y + 4.0;
-    let card_bottom = y + 44.0;
+    let link_btn_y = y + 3.0;
+    let card_bottom = y + 40.0;
 
-    let project_sec_y = card_bottom + 18.0;
-    let project_card_top = project_sec_y + 24.0;
-    let project_card_bottom = project_card_top + 52.0;
-    let btn_repo_y = project_card_top + 12.0;
-    let content_height = project_card_bottom + 20.0;
+    let project_sec_y = card_bottom + 28.0;
+    let project_card_top = project_sec_y + 22.0;
+    let project_card_bottom = project_card_top + 88.0;
+    let btn_repo_y = project_card_top + 8.0;
+    let content_height = project_card_bottom + 24.0;
 
     AboutLayout {
         whats_new_sec_y,
@@ -817,8 +840,18 @@ const PAGES: [&[i32]; 5] = [
         ID_CHK_REDUCED,
     ],
     &[
+        ID_WROW_0_UP,
         ID_WROW_0_DN,
+        ID_WROW_0_TOG,
         ID_WROW_1_UP,
+        ID_WROW_1_DN,
+        ID_WROW_1_TOG,
+        ID_WROW_2_UP,
+        ID_WROW_2_DN,
+        ID_WROW_2_TOG,
+        ID_WROW_3_UP,
+        ID_WROW_3_DN,
+        ID_WROW_3_TOG,
         ID_CHK_LYRICS,
         ID_CHK_LYRICS_ONLINE,
     ],
@@ -864,12 +897,13 @@ fn fixed(id: i32) -> bool {
     NAV.contains(&id) || id == ID_BTN_RESET
 }
 fn segment(id: i32) -> Option<(usize, usize, f32, f32)> {
+    // Returns (segment_index, count, row_center_y, button_width).
     for (ids, y, w) in [
-        (&[ID_CARD_NOTCH, ID_CARD_CAPSULE][..], 400., 102.),
-        (&SCALE_IDS[..], 453., 56.),
-        (&[ID_LANG_ID, ID_LANG_EN], 606., 92.),
-        (&[ID_OPEN_HOVER, ID_OPEN_CLICK], 133., 76.),
-        (&[ID_FS_SMART_PEEK, ID_FS_TOTAL_HIDE], 459., 108.),
+        (&[ID_CARD_NOTCH, ID_CARD_CAPSULE][..], 406., 82.),
+        (&SCALE_IDS[..], 450., 50.),
+        (&[ID_LANG_ID, ID_LANG_EN], 584., 82.),
+        (&[ID_OPEN_HOVER, ID_OPEN_CLICK], 120., 73.),
+        (&[ID_FS_SMART_PEEK, ID_FS_TOTAL_HIDE], 392., 89.),
     ] {
         if let Some(i) = ids.iter().position(|v| *v == id) {
             return Some((i, ids.len(), y, w));
@@ -877,45 +911,67 @@ fn segment(id: i32) -> Option<(usize, usize, f32, f32)> {
     }
     None
 }
+const SEG_GAP: f32 = 2.0;
+const SEG_PAD: f32 = 2.0;
+const SEG_H: f32 = 22.0;
 const RIGHT: f32 = INNER_X + INNER_W;
+fn segment_track_rect(n: usize, y: f32, w: f32) -> LayoutRect {
+    let total_w = SEG_PAD * 2.0 + n as f32 * w + (n.saturating_sub(1)) as f32 * SEG_GAP;
+    LayoutRect::new(RIGHT - total_w, y - 13.0, total_w, 26.0)
+}
 fn control_rect_dip(id: i32) -> Option<LayoutRect> {
     let r = LayoutRect::new;
     if let Some(i) = NAV.iter().position(|v| *v == id) {
-        return Some(r(12., 102. + 45. * i as f32, 161., 40.));
+        return Some(r(12., 96. + 36. * i as f32, 174., 32.));
     }
     if let Some(i) = SKIN_SLOTS.iter().position(|v| v.0 == id) {
-        let gap = 12.;
-        let w = (CONTENT_W - gap) / 2.;
-        return Some(r(CONTENT_X + i as f32 * (w + gap), 274., w, 66.));
+        // Button includes 4px padding around the 292x72 desktop crop for the 2px active ring + 3px gap.
+        return Some(r(220. + i as f32 * 308., 244., 300., 106.));
     }
     if let Some((i, n, y, w)) = segment(id) {
-        return Some(r(RIGHT - (n - i) as f32 * (w + 3.), y - 14., w, 28.));
+        let track = segment_track_rect(n, y, w);
+        return Some(r(
+            track.x + SEG_PAD + i as f32 * (w + SEG_GAP),
+            track.y + SEG_PAD,
+            w,
+            SEG_H,
+        ));
     }
-    let toggle = |y: f32| r(RIGHT - 42., y - 15., 42., 30.);
+    if let Some(i) = WROW_UP_IDS.iter().position(|v| *v == id) {
+        let row_y = 98. + i as f32 * 54.;
+        return Some(r(RIGHT - 96., row_y + 15., 22., 24.));
+    }
+    if let Some(i) = WROW_DN_IDS.iter().position(|v| *v == id) {
+        let row_y = 98. + i as f32 * 54.;
+        return Some(r(RIGHT - 70., row_y + 15., 22., 24.));
+    }
+    if let Some(i) = WROW_TOG_IDS.iter().position(|v| *v == id) {
+        let row_y = 98. + i as f32 * 54.;
+        return Some(r(RIGHT - 40., row_y + 16., 40., 22.));
+    }
+    let toggle = |cy: f32| r(RIGHT - 40., cy - 11., 40., 22.);
     Some(match id {
-        ID_BTN_RESET => r(12., LOGICAL_HEIGHT - 65., 161., 40.),
-        ID_BTN_MONITOR => r(RIGHT - 240., 538., 240., 30.),
-        ID_CHK_REDUCED => toggle(659.),
-        ID_WROW_0_DN => r(RIGHT - 36., 116., 36., 32.),
-        ID_WROW_1_UP => r(RIGHT - 36., 170., 36., 32.),
-        ID_CHK_LYRICS => toggle(288.),
-        ID_CHK_LYRICS_ONLINE => toggle(344.),
-        ID_CAL_URL_EDIT => r(INNER_X + 14., 154., INNER_W - 162., 20.),
-        ID_CAL_SYNC_NOW => r(RIGHT - 124., 146., 124., 36.),
-        ID_CAL_SAVE_URL => r(INNER_X, 190., 112., 28.),
-        ID_CAL_REMOVE_URL => r(INNER_X + 120., 190., 116., 28.),
-        ID_CAL_AUTO_REFRESH => r(RIGHT - 156., 243., 156., 32.),
-        ID_CAL_IMPORT => r(INNER_X, 300., 128., 32.),
-        ID_CAL_CLEAR_IMPORTED => r(RIGHT - 180., 300., 180., 32.),
-        ID_CHK_HOTKEY => toggle(189.),
-        ID_CHK_HIDE_IDLE => toggle(297.),
-        ID_CHK_AUTO_HIDE_MAX => toggle(351.),
-        ID_CHK_AUTO_HIDE_FS => toggle(405.),
-        ID_CHK_QUIET_FOCUS => toggle(562.),
-        ID_CHK_STARTUP => toggle(616.),
-        ID_BTN_RELEASE => r(RIGHT - 182., 181., 182., 30.),
-        ID_BTN_CHECK_UPDATE => r(RIGHT - 182., 229., 182., 30.),
-        ID_CHK_AUTO_UPDATE => toggle(291.),
+        ID_BTN_RESET => r(12., LOGICAL_HEIGHT - 50., 174., 34.),
+        ID_BTN_MONITOR => r(RIGHT - 186., 527., 186., 26.),
+        ID_CHK_REDUCED => toggle(628.),
+        ID_CHK_LYRICS => toggle(407.),
+        ID_CHK_LYRICS_ONLINE => toggle(455.),
+        ID_CAL_URL_EDIT => r(INNER_X + 10., 138., 456., 18.),
+        ID_CAL_SYNC_NOW => r(724., 132., 86., 30.),
+        ID_CAL_SAVE_URL => r(INNER_X, 167., 74., 24.),
+        ID_CAL_REMOVE_URL => r(INNER_X + 80., 167., 88., 24.),
+        ID_CAL_AUTO_REFRESH => r(670., 205., 140., 26.),
+        ID_CAL_CLEAR_IMPORTED => r(644., 329., 60., 28.),
+        ID_CAL_IMPORT => r(714., 329., 96., 28.),
+        ID_CHK_HOTKEY => toggle(166.),
+        ID_CHK_HIDE_IDLE => toggle(260.),
+        ID_CHK_AUTO_HIDE_MAX => toggle(304.),
+        ID_CHK_AUTO_HIDE_FS => toggle(348.),
+        ID_CHK_QUIET_FOCUS => toggle(506.),
+        ID_CHK_STARTUP => toggle(550.),
+        ID_BTN_RELEASE => r(538., 196., 132., 28.),
+        ID_BTN_CHECK_UPDATE => r(678., 196., 132., 28.),
+        ID_CHK_AUTO_UPDATE => toggle(254.),
         _ => return None,
     })
 }
@@ -945,6 +1001,7 @@ struct WindowHost {
     edit_font: Cell<HFONT>,
     edit_focused: Cell<bool>,
     edit_has_text: Cell<bool>,
+    light_theme: Cell<bool>,
     state: RefCell<SettingsState>,
     changelog_releases: Vec<ChangelogRelease>,
     changelog_expanded: RefCell<[bool; CHANGELOG_MAX_RELEASES]>,
@@ -981,12 +1038,39 @@ impl WindowHost {
         compute_about_layout(&self.changelog_releases, &expanded, preview)
     }
 
+    fn palette(&self) -> &'static SettingsPalette {
+        SettingsPalette::for_light(self.light_theme.get())
+    }
+
+    fn apply_theme(&self, hwnd: HWND, light: bool) {
+        self.light_theme.set(light);
+        let pal = SettingsPalette::for_light(light);
+        let new_brush = unsafe { CreateSolidBrush(COLORREF(rgb_to_colorref(pal.input))) };
+        if !new_brush.0.is_null() {
+            let old = self.edit_brush.replace(new_brush);
+            if !old.0.is_null() {
+                unsafe {
+                    let _ = DeleteObject(old.into());
+                }
+            }
+        }
+        let dark = i32::from(!light);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+
     fn max_scroll_for_tab(&self, tab: SettingsTab) -> f32 {
         let h = match tab {
-            SettingsTab::Appearance => 711.,
-            SettingsTab::Widget => 400.,
-            SettingsTab::Today => 440.,
-            SettingsTab::Behavior => 667.,
+            SettingsTab::Appearance => 692.,
+            SettingsTab::Widget => 502.,
+            SettingsTab::Today => 400.,
+            SettingsTab::Behavior => 596.,
             SettingsTab::About => self.about_layout().content_height,
         };
         (h - self.height.get()).max(0.)
@@ -998,28 +1082,33 @@ impl WindowHost {
                 let layout = self.about_layout();
                 let rel = layout.releases.get(idx)?;
                 Some(LayoutRect::new(
-                    CONTENT_X + 5.0,
+                    CONTENT_X + 4.0,
                     rel.header_y + 1.0,
-                    CONTENT_W - 10.0,
+                    CONTENT_W - 8.0,
                     rel.header_h - 2.0,
                 ))
             }
             ID_BTN_CHANGELOG => {
                 let layout = self.about_layout();
                 Some(LayoutRect::new(
-                    CONTENT_X + 5.0,
+                    CONTENT_X + 4.0,
                     layout.link_btn_y,
-                    CONTENT_W - 10.0,
-                    36.0,
+                    CONTENT_W - 8.0,
+                    34.0,
                 ))
             }
             ID_BTN_REPO => {
                 let layout = self.about_layout();
-                let bw = 240.0;
-                Some(LayoutRect::new(INNER_X, layout.btn_repo_y, bw, 28.0))
+                Some(LayoutRect::new(
+                    RIGHT - 110.0,
+                    layout.btn_repo_y,
+                    110.0,
+                    28.0,
+                ))
             }
-            ID_BTN_RESET => Some(LayoutRect::new(12., self.height.get() - 65., 161., 40.)),
+            ID_BTN_RESET => Some(LayoutRect::new(12., self.height.get() - 50., 174., 34.)),
             ID_BTN_RELEASE if !self.state.borrow().sidebar_update_enabled => None,
+            ID_WROW_0_UP | ID_WROW_3_DN => None,
             _ => control_rect_dip(id),
         }
     }
@@ -1175,6 +1264,10 @@ impl WindowHost {
     }
 
     fn control_toggle(state: &SettingsState, id: i32) -> Option<bool> {
+        if let Some(i) = WROW_TOG_IDS.iter().position(|v| *v == id) {
+            let mode = state.picker_order.get(i).copied()?;
+            return Some(!state.disabled_widgets.contains(&mode));
+        }
         Some(match id {
             ID_CHK_REDUCED => state.reduced_motion,
             ID_CHK_LYRICS => state.lyrics_enabled,
@@ -1453,6 +1546,12 @@ impl WindowHost {
         let l = &state.labels;
         set_text(hwnd, &l.title_text);
 
+        let enabled_widget_count = state
+            .picker_order
+            .iter()
+            .filter(|m| !state.disabled_widgets.contains(m))
+            .count();
+        let music_enabled = !state.disabled_widgets.contains(&PanelMode::Music);
         for id in controls() {
             if id == ID_CAL_URL_EDIT {
                 continue;
@@ -1464,6 +1563,15 @@ impl WindowHost {
                 ID_FS_SMART_PEEK | ID_FS_TOTAL_HIDE => {
                     state.auto_hide_fullscreen || state.auto_hide_maximized
                 }
+                ID_CHK_LYRICS | ID_CHK_LYRICS_ONLINE => music_enabled,
+                id if WROW_TOG_IDS.contains(&id) => {
+                    let i = WROW_TOG_IDS.iter().position(|v| *v == id).unwrap();
+                    let mode = state.picker_order[i];
+                    let is_on = !state.disabled_widgets.contains(&mode);
+                    !(is_on && enabled_widget_count <= 1)
+                }
+                id if WROW_UP_IDS.contains(&id) => id != ID_WROW_0_UP,
+                id if WROW_DN_IDS.contains(&id) => id != ID_WROW_3_DN,
                 ID_CAL_SAVE_URL => self.edit_has_text.get() && !state.calendar.is_busy(),
                 ID_CAL_REMOVE_URL | ID_CAL_SYNC_NOW | ID_CAL_AUTO_REFRESH => {
                     state.calendar.configured && !state.calendar.is_busy()
@@ -1706,6 +1814,8 @@ impl SettingsHost {
         let app_icon_title_lg = load_app_icon(hinst, cx_lg);
         let app_icon_title_sm = load_app_icon(hinst, cx_sm);
 
+        let light_theme = theme::detect_windows_light_theme();
+        let initial_pal = SettingsPalette::for_light(light_theme);
         let host = Rc::new(WindowHost {
             on_action: Box::new(on_action),
             dpi_scale: Cell::new(dpi_scale),
@@ -1729,10 +1839,13 @@ impl SettingsHost {
             keyboard_focus: Cell::new(false),
             hovered_id: Cell::new(0),
             suppress_events: Cell::new(false),
-            edit_brush: Cell::new(unsafe { CreateSolidBrush(COLORREF(0x0018_1515)) }),
+            edit_brush: Cell::new(unsafe {
+                CreateSolidBrush(COLORREF(rgb_to_colorref(initial_pal.input)))
+            }),
             edit_font: Cell::new(HFONT::default()),
             edit_focused: Cell::new(false),
             edit_has_text: Cell::new(false),
+            light_theme: Cell::new(light_theme),
             state: RefCell::new(SettingsState::default()),
             changelog_releases: applicable_changelog_releases(
                 EMBEDDED_CHANGELOG,
@@ -1762,7 +1875,7 @@ impl SettingsHost {
         .map_err(|e| format!("CreateWindowExW(settings) failed: {e}"))?;
         PENDING_HOST.with(|p| p.set(0));
 
-        let dark: i32 = 1;
+        let dark: i32 = i32::from(!light_theme);
         unsafe {
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -2050,9 +2163,9 @@ unsafe extern "system" fn edit_subclass_proc(
                 host.edit_focused.set(msg == WM_SETFOCUS);
                 let field_rc = RECT {
                     left: host.s(INNER_X - 2.),
-                    top: host.s(144. - host.scroll_y.get()),
-                    right: host.s(RIGHT - 130.),
-                    bottom: host.s(186. - host.scroll_y.get()),
+                    top: host.s(130. - host.scroll_y.get()),
+                    right: host.s(INNER_X + 478.),
+                    bottom: host.s(164. - host.scroll_y.get()),
                 };
                 let _ = InvalidateRect(Some(parent), Some(&field_rc), false);
             }
@@ -2114,7 +2227,8 @@ unsafe extern "system" fn edit_subclass_proc(
                             None
                         };
                         let _ = SetBkMode(hdc, TRANSPARENT);
-                        let _ = SetTextColor(hdc, COLORREF(0x008b_8484));
+                        let pal = host.palette();
+                        let _ = SetTextColor(hdc, COLORREF(rgb_to_colorref(pal.text_secondary)));
                         let _ = DrawTextW(
                             hdc,
                             &mut wide,
@@ -2284,8 +2398,9 @@ unsafe extern "system" fn settings_wnd_proc(
         ),
         WM_CTLCOLOREDIT => {
             let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            let _ = SetTextColor(hdc, COLORREF(0x00f6_f3f3));
-            let _ = SetBkColor(hdc, COLORREF(0x0018_1515));
+            let pal = host.palette();
+            let _ = SetTextColor(hdc, COLORREF(rgb_to_colorref(pal.text_primary)));
+            let _ = SetBkColor(hdc, COLORREF(rgb_to_colorref(pal.input)));
             LRESULT(host.edit_brush.get().0 as isize)
         }
         WM_LBUTTONDOWN if lparam.0 as i16 as i32 >= host.s(LOGICAL_WIDTH - 16.) => {
@@ -2324,6 +2439,21 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
             if let Ok(mut renderer) = host.renderer.try_borrow_mut() {
                 renderer.take();
+            }
+            if msg == WM_SETTINGCHANGE {
+                let is_color_set = if lparam.0 != 0 {
+                    PCWSTR(lparam.0 as *const u16)
+                        .to_string()
+                        .is_ok_and(|s| s == "ImmersiveColorSet")
+                } else {
+                    false
+                };
+                if is_color_set || wparam.0 == 0 {
+                    let next_light = theme::detect_windows_light_theme();
+                    if next_light != host.light_theme.get() {
+                        host.apply_theme(hwnd, next_light);
+                    }
+                }
             }
             if msg == WM_DISPLAYCHANGE
                 || wparam.0 == 0
@@ -2428,18 +2558,33 @@ unsafe extern "system" fn settings_wnd_proc(
                         let next = !host.state.borrow().reduced_motion;
                         host.emit(SettingsAction::SetReducedMotion(next));
                     }
-                    ID_WROW_1_UP => {
-                        let idx = 1;
-                        let cur = host.state.borrow().widget_order;
-                        if let Some(next) = swap_widget_order(cur, idx, true) {
-                            host.emit(SettingsAction::SetWidgetOrder(next));
+                    id if WROW_UP_IDS.contains(&id) => {
+                        let idx = WROW_UP_IDS.iter().position(|v| *v == id).unwrap();
+                        if idx > 0 {
+                            host.emit(SettingsAction::MoveWidgetOrder(idx, idx - 1));
                         }
                     }
-                    ID_WROW_0_DN => {
-                        let idx = 0;
-                        let cur = host.state.borrow().widget_order;
-                        if let Some(next) = swap_widget_order(cur, idx, false) {
-                            host.emit(SettingsAction::SetWidgetOrder(next));
+                    id if WROW_DN_IDS.contains(&id) => {
+                        let idx = WROW_DN_IDS.iter().position(|v| *v == id).unwrap();
+                        if idx + 1 < 4 {
+                            host.emit(SettingsAction::MoveWidgetOrder(idx, idx + 1));
+                        }
+                    }
+                    id if WROW_TOG_IDS.contains(&id) => {
+                        let idx = WROW_TOG_IDS.iter().position(|v| *v == id).unwrap();
+                        let (mode, next_enabled, enabled_count) = {
+                            let st = host.state.borrow();
+                            let mode = st.picker_order[idx];
+                            let currently_on = !st.disabled_widgets.contains(&mode);
+                            let count = st
+                                .picker_order
+                                .iter()
+                                .filter(|m| !st.disabled_widgets.contains(m))
+                                .count();
+                            (mode, !currently_on, count)
+                        };
+                        if next_enabled || enabled_count > 1 {
+                            host.emit(SettingsAction::SetWidgetEnabled(mode, next_enabled));
                         }
                     }
                     ID_CHK_LYRICS => {
@@ -2684,8 +2829,9 @@ mod tests {
         let oled = control_rect_dip(ID_SKIN_OLED).unwrap();
         let paper = control_rect_dip(ID_SKIN_PAPER).unwrap();
         assert!((oled.w - paper.w).abs() < 0.01);
-        assert!((oled.x - CONTENT_X).abs() < 0.01);
-        assert!((paper.x + paper.w - (CONTENT_X + CONTENT_W)).abs() < 0.01);
+        // Inner 292x72 crop sits 4px inside the padded 300x106 button rect.
+        assert!((oled.x + 4.0 - CONTENT_X).abs() < 0.01);
+        assert!((paper.x + paper.w - 4.0 - (CONTENT_X + CONTENT_W)).abs() < 0.01);
     }
 
     #[test]
@@ -2877,22 +3023,34 @@ mod tests {
                 SettingsTab::Behavior,
                 SettingsTab::About,
             ] {
+                let pal = h.palette();
                 h.set_active_tab(settings.hwnd, tab);
                 paint::draw(h, dc, rc, None);
                 assert!(h.renderer.borrow().is_some());
-                assert_eq!(GetPixel(dc, 10, 10), COLORREF(0x201c1c));
-                assert_eq!(GetPixel(dc, 200, 10), COLORREF(0x181515));
-                // Sample the blue mascot above its eyes and the white stem of the first g.
+                assert_eq!(GetPixel(dc, 10, 10), COLORREF(rgb_to_colorref(pal.sidebar)));
+                assert_eq!(GetPixel(dc, 210, 10), COLORREF(rgb_to_colorref(pal.canvas)));
+                // Sample the blue mascot above its eyes.
                 let mark = GetPixel(dc, 35, 30).0;
                 assert!(mark & 0xff < 0x30 && (mark >> 16) & 0xff > 0xd0);
-                assert_eq!(GetPixel(dc, 57, 37), COLORREF(0xffffff));
+                let wordmark_expected = if pal.is_light { 0x141110 } else { 0xffffff };
+                assert_eq!(GetPixel(dc, 57, 37), COLORREF(wordmark_expected));
                 if tab == SettingsTab::Today {
-                    // Verify dark Calendars card surface and inset URL field background.
-                    assert_eq!(GetPixel(dc, CONTENT_X as i32 + 10, 82), COLORREF(0x262222));
-                    assert_eq!(GetPixel(dc, INNER_X as i32 + 20, 164), COLORREF(0x181515));
+                    // Verify tonal Calendar subscription card and inset URL field background.
+                    assert_eq!(
+                        GetPixel(dc, CONTENT_X as i32 + 10, 108),
+                        COLORREF(rgb_to_colorref(pal.card))
+                    );
+                    assert_eq!(
+                        GetPixel(dc, INNER_X as i32 + 20, 146),
+                        COLORREF(rgb_to_colorref(pal.input))
+                    );
                 }
                 if tab == SettingsTab::About {
-                    assert_eq!(GetPixel(dc, INNER_X as i32 + 39, 108), COLORREF(0xffffff));
+                    // Scaled equivalent of sidebar (57, 37) -> solid stem of first 'g' in 136px logo.
+                    assert_eq!(
+                        GetPixel(dc, CONTENT_X as i32 + 48, 94),
+                        COLORREF(wordmark_expected)
+                    );
                 }
             }
             SelectObject(dc, old);
@@ -3062,7 +3220,7 @@ mod tests {
         assert_eq!(releases.len(), 3);
 
         let collapsed = compute_about_layout(&releases, &[false, false, false], None);
-        assert!(collapsed.whats_new_sec_y >= 328.0);
+        assert!(collapsed.whats_new_sec_y >= 300.0);
         assert!(collapsed.card_top > collapsed.whats_new_sec_y);
         assert!(collapsed.card_bottom > collapsed.link_row_y);
         assert!(collapsed.project_sec_y > collapsed.card_bottom);
@@ -3339,12 +3497,13 @@ mod tests {
             syncing: true,
             ..Default::default()
         };
+        let dark = SettingsPalette::for_light(false);
         assert_eq!(
-            paint::calendar_status_line(&busy, now, true).0,
+            paint::calendar_status_line(&busy, now, true, dark).0,
             "Syncing calendar…"
         );
         assert_eq!(
-            paint::calendar_status_line(&busy, now, false).0,
+            paint::calendar_status_line(&busy, now, false, dark).0,
             "Menyinkronkan kalender…"
         );
 
@@ -3352,8 +3511,11 @@ mod tests {
             feedback: CalendarFeedback::InvalidUrl,
             ..Default::default()
         };
-        assert_eq!(paint::calendar_status_line(&err, now, true).1, 0xff8989);
-        assert!(paint::calendar_status_line(&err, now, false)
+        assert_eq!(
+            paint::calendar_status_line(&err, now, true, dark).1,
+            dark.danger
+        );
+        assert!(paint::calendar_status_line(&err, now, false, dark)
             .0
             .contains("HTTPS"));
 
@@ -3364,11 +3526,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            paint::calendar_status_line(&imported, now, true).0,
+            paint::calendar_status_line(&imported, now, true, dark).0,
             "Last synced 5 min ago · 2 imported"
         );
         assert_eq!(
-            paint::calendar_status_line(&imported, now, false).0,
+            paint::calendar_status_line(&imported, now, false, dark).0,
             "Terakhir disinkronkan 5 mnt lalu · 2 acara impor"
         );
 
@@ -3378,7 +3540,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            paint::calendar_status_line(&synced_recent, now, true).0,
+            paint::calendar_status_line(&synced_recent, now, true, dark).0,
             "Calendar synced just now."
         );
         let synced_stale = CalendarSettingsState {
@@ -3387,13 +3549,111 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            paint::calendar_status_line(&synced_stale, now, true).0,
+            paint::calendar_status_line(&synced_stale, now, true, dark).0,
             "Last synced 2 min ago"
         );
         assert_eq!(
-            paint::calendar_status_line(&synced_stale, now, false).0,
+            paint::calendar_status_line(&synced_stale, now, false, dark).0,
             "Terakhir disinkronkan 2 mnt lalu"
         );
+    }
+
+    #[test]
+    fn widgets_tab_toggles_reorders_and_dims_lyrics_when_music_off() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let out = actions.clone();
+        let mut settings = SettingsHost::new(move |a| out.borrow_mut().push(a)).unwrap();
+        let h = Rc::clone(&settings.host);
+        let shown =
+            |id| unsafe { GetWindowLongPtrW(h.button(id), GWL_STYLE) as u32 & WS_VISIBLE.0 != 0 };
+        let enabled = |id| unsafe { IsWindowEnabled(h.button(id)).as_bool() };
+        let press = |id| unsafe {
+            let _ = SendMessageW(
+                h.button(id),
+                WM_KEYDOWN,
+                Some(WPARAM(VK_RETURN.0 as usize)),
+                None,
+            );
+        };
+
+        settings.show_tab(SettingsTab::Widget);
+        // Row 0 hides Up, Row 3 hides Down.
+        assert!(!shown(ID_WROW_0_UP));
+        assert!(shown(ID_WROW_0_DN));
+        assert!(shown(ID_WROW_3_UP));
+        assert!(!shown(ID_WROW_3_DN));
+        assert!(enabled(ID_CHK_LYRICS));
+        assert!(enabled(ID_CHK_LYRICS_ONLINE));
+
+        press(ID_WROW_0_DN);
+        press(ID_WROW_2_UP);
+        press(ID_WROW_0_TOG);
+        assert_eq!(
+            *actions.borrow(),
+            [
+                SettingsAction::MoveWidgetOrder(0, 1),
+                SettingsAction::MoveWidgetOrder(2, 1),
+                SettingsAction::SetWidgetEnabled(PanelMode::Music, false),
+            ]
+        );
+
+        // When Music is disabled, both lyrics toggles are disabled.
+        settings.apply(&SettingsState {
+            disabled_widgets: vec![PanelMode::Music],
+            ..Default::default()
+        });
+        assert!(!enabled(ID_CHK_LYRICS));
+        assert!(!enabled(ID_CHK_LYRICS_ONLINE));
+
+        // When only Focus remains enabled, Focus toggle is disabled so last widget cannot turn off.
+        settings.apply(&SettingsState {
+            disabled_widgets: vec![PanelMode::Music, PanelMode::Today, PanelMode::Notes],
+            ..Default::default()
+        });
+        assert!(!enabled(ID_WROW_1_TOG));
+        assert!(enabled(ID_WROW_0_TOG));
+        assert!(enabled(ID_WROW_2_TOG));
+        assert!(enabled(ID_WROW_3_TOG));
+    }
+
+    #[test]
+    fn dark_and_light_theme_palettes_paint_distinct_surfaces() {
+        use windows::Win32::Graphics::Gdi::{
+            CreateBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetPixel, SelectObject,
+        };
+        let settings = SettingsHost::new(|_| {}).unwrap();
+        let h = &settings.host;
+        h.dpi_scale.set(1.0);
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let bitmap = CreateBitmap(850, 720, 1, 32, None);
+            let old = SelectObject(dc, bitmap.into());
+            let rc = RECT {
+                left: 0,
+                top: 0,
+                right: 850,
+                bottom: 720,
+            };
+            h.set_active_tab(settings.hwnd, SettingsTab::Appearance);
+            for light in [false, true] {
+                h.apply_theme(settings.hwnd, light);
+                let pal = SettingsPalette::for_light(light);
+                paint::draw(h, dc, rc, None);
+                assert_eq!(GetPixel(dc, 10, 10), COLORREF(rgb_to_colorref(pal.sidebar)));
+                assert_eq!(GetPixel(dc, 210, 10), COLORREF(rgb_to_colorref(pal.canvas)));
+                assert_eq!(
+                    GetPixel(dc, CONTENT_X as i32 + 10, 396),
+                    COLORREF(rgb_to_colorref(pal.card))
+                );
+                let wordmark_expected = if light { 0x141110 } else { 0xffffff };
+                assert_eq!(GetPixel(dc, 57, 37), COLORREF(wordmark_expected));
+            }
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+        }
     }
 
     #[test]

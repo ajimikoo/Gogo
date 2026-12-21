@@ -1404,14 +1404,13 @@ pub fn compute_geometry_for_state_with_width(
             height: h * f,
         };
         let content = (width - 44.).max(1.);
-        let tab = (content * 0.56).min(204.) / 2.;
         let action_w = (content * 0.42).min(104.);
         let enable_w = content.min(130.);
         let clipboard = state.notes.tab == NotesTab::Clipboard;
         let history_enabled = state.notes.history.enabled;
         let visible_rows = state.notes.history.visible().count();
         let mut notes = NotesRects {
-            tabs: [rect(22., 44., tab, 32.), rect(22. + tab, 44., tab, 32.)],
+            tabs: [rect(20., 40., 68., 32.), rect(88., 40., 84., 32.)],
             action: rect(width - 22. - action_w, 44., action_w, 32.),
             card: rect(22., 88., content, if clipboard { 128. } else { 116. }),
             text: rect(37., 100., (content - 33.).max(1.), 92.),
@@ -1533,7 +1532,7 @@ pub fn compute_geometry_for_state_with_width(
                 g.today.composer_save = rect(314., 304., 76., 30.);
             }
         } else {
-            g.today.tabs = [rect(22., 44., 102., 30.), rect(124., 44., 102., 30.)];
+            g.today.tabs = [rect(20., 40., 66., 32.), rect(86., 40., 60., 32.)];
             g.today.add = rect(356., 44., 34., 30.);
             if state.today_tab == TodayTab::Agenda {
                 if !state.calendar_syncing {
@@ -2201,6 +2200,9 @@ mod tests {
             HitZone::TodayEdit(3)
         );
         assert!(interactive_controls(&g, &state).contains(&(HitZone::TodayTasks, g.today.tabs[1])));
+        assert!((g.today.tabs[0].height - 32. * g.ui_scale).abs() < 0.001);
+        assert!((g.today.tabs[1].height - 32. * g.ui_scale).abs() < 0.001);
+        assert!((g.today.tabs[0].right() - g.today.tabs[1].x).abs() < 0.001);
     }
 
     #[test]

@@ -16,6 +16,25 @@ pub(super) struct NotesHost {
 }
 
 impl App {
+    pub(super) fn resume_clipboard(&mut self) {
+        if self.services.is_none() || !self.sm.state().config.clipboard_enabled {
+            return;
+        }
+        if self.notes_host.listener.is_none() {
+            self.notes_host.listener = clipboard::ClipboardListener::start(self.hwnd);
+        }
+        let notes = &mut self.sm.state_mut().notes;
+        notes.history.enabled = self.notes_host.listener.is_some();
+        notes.clipboard_error = !notes.history.enabled;
+    }
+
+    fn persist_clipboard_enabled(&mut self, enabled: bool) {
+        self.sm.state_mut().config.clipboard_enabled = enabled;
+        if let Some(sys) = &mut self.services {
+            sys.writer.request_save(&self.sm.state().config);
+        }
+    }
+
     pub(super) fn redraw_notes(&mut self) {
         if self.sm.state().notes_visible() {
             self.ui_content_dirty = true;
@@ -153,9 +172,13 @@ impl App {
             ClipboardEnable => {
                 if self.notes_host.listener.is_none() && self.services.is_some() {
                     self.notes_host.listener = clipboard::ClipboardListener::start(self.hwnd);
-                    let notes = &mut self.sm.state_mut().notes;
-                    notes.history.enabled = self.notes_host.listener.is_some();
-                    notes.clipboard_error = !notes.history.enabled;
+                }
+                let enabled = self.notes_host.listener.is_some();
+                let notes = &mut self.sm.state_mut().notes;
+                notes.history.enabled = enabled;
+                notes.clipboard_error = !enabled;
+                if enabled {
+                    self.persist_clipboard_enabled(true);
                 }
             }
             ClipboardDisable => {
@@ -164,6 +187,7 @@ impl App {
                 notes.history.disable();
                 notes.clipboard_error = false;
                 self.focus = Outside;
+                self.persist_clipboard_enabled(false);
             }
             ClipboardClear => {
                 if let Some(listener) = &mut self.notes_host.listener {

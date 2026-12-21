@@ -12,6 +12,7 @@ struct Template {
 
 struct Prompt<'a> {
     renderer: Renderer,
+    light: bool,
     title: &'a str,
     detail: &'a str,
     cancel: &'a str,
@@ -60,6 +61,7 @@ unsafe fn run_dialog(
     };
     let prompt = Prompt {
         renderer,
+        light: theme::detect_windows_light_theme(),
         title,
         detail,
         cancel,
@@ -121,7 +123,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     if msg == WM_INITDIALOG {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp.0);
         let p = &*(lp.0 as *const Prompt);
-        let dark = 1i32;
+        let dark = i32::from(!p.light);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -189,23 +191,30 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 BeginPaint(hwnd, &mut ps)
             };
             let r = &p.renderer;
+            let pal = theme::SettingsPalette::for_light(p.light);
             let dpi = GetDpiForWindow(hwnd) as f32;
             let ok = r.dc.BindDC(dc, &rc).is_ok() && {
                 r.dc.SetDpi(dpi, dpi);
                 r.dc.BeginDraw();
-                r.dc.Clear(Some(&color(0x1c1c20)));
+                r.dc.Clear(Some(&color(pal.canvas)));
                 if let Some(d) = item {
                     let reset = d.CtlID == IDYES.0 as u32;
                     let down = d.itemState.0 & ODS_SELECTED.0 != 0;
                     let bounds = rect(1., 1., 94., 32.);
                     r.fill(
                         bounds,
-                        8.,
+                        7.,
                         match (reset, down) {
-                            (true, false) => 0xb63240,
-                            (true, true) => 0x912633,
-                            (false, false) => 0x3b3b41,
-                            _ => 0x52525b,
+                            (true, false) => pal.danger,
+                            (true, true) => {
+                                if p.light {
+                                    0xb00010
+                                } else {
+                                    0xd94840
+                                }
+                            }
+                            (false, false) => pal.btn_neutral_solid(),
+                            _ => pal.btn_neutral_down_solid(),
                         },
                     );
                     r.text(
@@ -213,13 +222,13 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         if reset { p.confirm } else { p.cancel },
                         13.,
                         true,
-                        0xffffff,
+                        if reset { 0xffffff } else { pal.text_primary },
                         true,
                     );
                     if d.itemState.0 & ODS_FOCUS.0 != 0
                         && SendMessageW(hwnd, WM_QUERYUISTATE, None, None).0 & 1 == 0
                     {
-                        r.outline(bounds, 8., 0xabd2ff);
+                        r.outline(bounds, 7., pal.accent);
                     }
                 } else {
                     r.text(
@@ -227,10 +236,10 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         p.title,
                         18.,
                         true,
-                        0xf3f3f6,
+                        pal.text_strong,
                         false,
                     );
-                    r.body_top(rect(22., 46., 336., 40.), p.detail, 0xc3c3cb);
+                    r.body_top(rect(22., 46., 336., 40.), p.detail, pal.text_secondary);
                 }
                 r.dc.EndDraw(None, None).is_ok()
             };

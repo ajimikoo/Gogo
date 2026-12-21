@@ -50,6 +50,7 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
                     | ElementId::TodayIcon(_)
                     | ElementId::TodayLabel(_)
                     | ElementId::TodayPlate(_)
+                    | ElementId::TodayTabSelected
                     | ElementId::ModeGridTile(_)
                     | ElementId::ModeGridIcon(_)
                     | ElementId::ModeGridLabel(_)
@@ -911,11 +912,17 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
             u.sessions_done,
             u.daily_focus_sessions,
         );
+        let lit = u.daily_focus_sessions.min(4) as u8;
+        let ring_green = if light {
+            (29, 122, 67, 255)
+        } else {
+            (48, 209, 88, 255)
+        };
         b.glyph(
             HudIcon,
-            rect(23., 10.5, 37., 37.),
-            GlyphKind::Complete,
-            POSITIVE,
+            rect(22., 10., 38., 38.),
+            GlyphKind::ClosingRing(lit),
+            ring_green,
             Chrome,
         );
         b.text(
@@ -2902,7 +2909,7 @@ mod tests {
                 (23, 26),
                 (23, 26),
                 (23, 26),
-                (23, 37),
+                (22, 38),
                 (42, 38),
                 (28, 17),
                 (23, 26)
@@ -3523,9 +3530,14 @@ mod tests {
         };
         let ng = compute_geometry_for_state(&notes_state, WorkAreaDip::default(), 1.0);
         let n_scene = build_full_scene(&snapshot_with_target(&notes_state, &ng, &ng, 0));
-        let n_track = n_scene
+        let n_tab0 = n_scene
             .iter()
-            .find(|i| i.id == ElementId::NotesTabs)
+            .find(|i| i.id == ElementId::NotesTabLabel(0))
+            .unwrap()
+            .rect;
+        let n_ind = n_scene
+            .iter()
+            .find(|i| i.id == ElementId::NotesTabSelected)
             .unwrap()
             .rect;
 
@@ -3542,15 +3554,53 @@ mod tests {
         };
         let tg = compute_geometry_for_state(&today_state, WorkAreaDip::default(), 1.0);
         let t_scene = build_full_scene(&snapshot_with_target(&today_state, &tg, &tg, 0));
-        let t_track = t_scene
+        let t_tab0 = t_scene
             .iter()
-            .find(|i| i.id == ElementId::TodayPlate(0))
+            .find(|i| i.id == ElementId::TodayLabel(0))
             .unwrap()
             .rect;
-        near(t_track.x, n_track.x);
-        near(t_track.y, n_track.y);
-        near(t_track.w, n_track.w);
-        near(t_track.h, n_track.h);
+        let t_ind = t_scene
+            .iter()
+            .find(|i| i.id == ElementId::TodayTabSelected)
+            .unwrap()
+            .rect;
+        assert!(!t_scene.iter().any(|i| i.id == ElementId::TodayPlate(0)));
+        assert!(!t_scene.iter().any(|i| i.id == ElementId::TodayPlate(1)));
+        near(t_tab0.x, n_tab0.x);
+        near(t_tab0.y, n_tab0.y);
+        near(t_tab0.h, n_tab0.h);
+        near(t_ind.y, n_ind.y);
+        near(t_ind.w, 18.0);
+        near(t_ind.h, 2.5);
+        near(n_ind.w, 18.0);
+        near(n_ind.h, 2.5);
+        near(t_ind.x, t_tab0.x + (t_tab0.w - 18.0) * 0.5);
+        assert!(matches!(
+            t_scene
+                .iter()
+                .find(|i| i.id == ElementId::TodayTabSelected)
+                .unwrap()
+                .ink,
+            Ink::Pill {
+                fill: (255, 255, 255, 255),
+                radius,
+                border: None,
+                ..
+            } if (radius - 1.25).abs() < 0.01
+        ));
+        assert!(matches!(
+            t_scene
+                .iter()
+                .find(|i| i.id == ElementId::TodayLabel(1))
+                .unwrap()
+                .ink,
+            Ink::Text {
+                size: 14.0,
+                weight: 400,
+                color: (110, 110, 115, 255),
+                ..
+            }
+        ));
 
         // Empty Agenda primary CTA is high-contrast white/black on OLED.
         let cta = t_scene
@@ -3605,6 +3655,71 @@ mod tests {
                 ..
             }
         ));
+        // Warm Paper active/inactive typographic tab colors.
+        assert!(matches!(
+            t_scene
+                .iter()
+                .find(|i| i.id == ElementId::TodayLabel(1))
+                .unwrap()
+                .ink,
+            Ink::Text {
+                size: 14.0,
+                weight: 600,
+                color: (24, 24, 31, 255),
+                ..
+            }
+        ));
+        assert!(matches!(
+            t_scene
+                .iter()
+                .find(|i| i.id == ElementId::TodayLabel(0))
+                .unwrap()
+                .ink,
+            Ink::Text {
+                size: 14.0,
+                weight: 400,
+                color: (142, 142, 147, 255),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn pomodoro_done_hud_uses_closing_ring_and_clamps_sessions() {
+        use crate::core::model::{HudKind, SurfaceSkin};
+        use crate::ui::view_model::HudView;
+        for (skin, expected_green) in [
+            (SurfaceSkin::AppleOled, (48, 209, 88, 255)),
+            (SurfaceSkin::WarmPaper, (29, 122, 67, 255)),
+        ] {
+            for (sessions, expected_lit) in [(0u32, 0u8), (1, 1), (3, 3), (4, 4), (7, 4)] {
+                let mut u = base_ui(visual_state::HUD);
+                u.visible = true;
+                u.skin = skin;
+                u.body_w = 284.;
+                u.body_h = 94.;
+                u.daily_focus_sessions = sessions;
+                u.hud = Some(HudView {
+                    kind: HudKind::PomodoroDone,
+                    value_pct: 0,
+                    flag: false,
+                });
+                let scene = build_full_scene(&u);
+                let icon = scene
+                    .iter()
+                    .find(|i| i.id == ElementId::HudIcon)
+                    .expect("PomodoroDone closing ring icon");
+                assert!((icon.rect.x - 22.).abs() < 0.01);
+                assert!((icon.rect.y - 10.).abs() < 0.01);
+                assert!((icon.rect.w - 38.).abs() < 0.01);
+                assert!((icon.rect.h - 38.).abs() < 0.01);
+                assert!(matches!(
+                    icon.ink,
+                    Ink::Glyph(GlyphKind::ClosingRing(lit), col)
+                        if lit == expected_lit && col == expected_green
+                ));
+            }
+        }
     }
 
     #[test]

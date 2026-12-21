@@ -129,8 +129,8 @@ pub(super) unsafe fn create_bitmap_from_pixels(
     )
 }
 
-const TOP: f32 = 78.;
-const HEIGHT: f32 = 156.;
+const TOP: f32 = 72.;
+const HEIGHT: f32 = 132.;
 const BARS: [f32; 4] = [13., 17., 15., 10.];
 pub(super) struct Wave {
     _target: DesktopWindowTarget,
@@ -195,8 +195,8 @@ fn wallpaper_transform(width: f32, height: f32) -> Matrix3x2 {
 fn preview_frame() -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT {
         rect: rect(CONTENT_X, TOP, CONTENT_W, HEIGHT),
-        radiusX: 13.,
-        radiusY: 13.,
+        radiusX: 12.,
+        radiusY: 12.,
     }
 }
 
@@ -242,8 +242,8 @@ unsafe fn backdrop(r: &Renderer, image: Option<&ID2D1Bitmap>) -> Result<()> {
     )?;
     r.dc.FillRoundedRectangle(&frame, &brush);
     r.fill(
-        rect(CONTENT_X + CONTENT_W * 0.68 - 16., TOP + 61., 32., 32.),
-        16.,
+        rect(CONTENT_X + CONTENT_W * 0.68 - 15., TOP + 50., 30., 30.),
+        15.,
         0xfff3c6,
     );
     let mask = r.factory.CreateRoundedRectangleGeometry(&frame)?;
@@ -342,16 +342,16 @@ unsafe fn mountains(r: &Renderer) -> Result<()> {
         for side in [false, true] {
             let path = r.factory.CreatePathGeometry()?;
             let sink = path.Open()?;
-            let point = |(x, y)| Vector2 {
-                x: CONTENT_X + x,
-                y: TOP + y,
+            let point = |(x, y): (f32, f32)| Vector2 {
+                x: CONTENT_X + x * (CONTENT_W / 611.),
+                y: TOP + y * (HEIGHT / 156.),
             };
             let line = if side { &points[5..] } else { &points[..5] };
             sink.BeginFigure(point(line[0]), D2D1_FIGURE_BEGIN_FILLED);
             for &p in &line[1..] {
                 sink.AddLine(point(p));
             }
-            let y = if c == 0x16182f { HEIGHT } else { points[4].1 };
+            let y = if c == 0x16182f { 156. } else { points[4].1 };
             sink.AddLine(point((line[4].0, y)));
             sink.AddLine(point((line[0].0, y)));
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
@@ -362,8 +362,8 @@ unsafe fn mountains(r: &Renderer) -> Result<()> {
     for (i, width) in [48., 28., 39., 17., 24., 12.].into_iter().enumerate() {
         r.fill(
             rect(
-                CONTENT_X + 415. - width / 2.,
-                TOP + 107. + i as f32 * 3.,
+                CONTENT_X + 415. * (CONTENT_W / 611.) - width / 2.,
+                TOP + (107. + i as f32 * 3.) * (HEIGHT / 156.),
                 width,
                 1.4,
             ),

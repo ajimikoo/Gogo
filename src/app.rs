@@ -500,6 +500,7 @@ pub fn run() -> Result<(), String> {
     app.sync_tray();
     app.hotkey();
     app.resume_today();
+    app.resume_clipboard();
     app.schedule();
     let result = if let Some(path) = recording {
         audit::record(&mut app, &path)

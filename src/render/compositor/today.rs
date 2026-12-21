@@ -64,59 +64,52 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
     };
     let local = |rect| UiRect::from_body_rel(rect, body);
     let tr = |en, id| if u.indonesian { id } else { en };
-    let seg_track = if light {
-        (132, 129, 121, 36)
+    let tab_active = fg;
+    let tab_inactive = if light {
+        (142, 142, 147, 255)
     } else {
-        (30, 30, 34, 235)
+        (110, 110, 115, 255)
     };
-    let seg_selected = if light {
-        (255, 255, 255, 255)
-    } else {
-        (70, 70, 75, 255)
-    };
-    let seg_fg = fg;
-    let seg_muted = muted;
-    let tabs = [local(u.today.tabs[0]), local(u.today.tabs[1])];
-    let seg_corner = 9. * f;
-    let seg_inset = 3. * f;
-    b.pill(
-        ElementId::TodayPlate(0),
-        UiRect {
-            w: tabs[0].w + tabs[1].w,
-            ..tabs[0]
-        },
-        seg_track,
-        seg_corner,
-        None,
-        RevealGroup::Controls,
-    );
     let tasks = u.today_tab == TodayTab::Tasks;
-    let segments = std::array::from_fn::<_, 2, _>(|i| UiRect {
-        x: tabs[i].x + if i == 0 { seg_inset } else { 0. },
-        y: tabs[i].y + seg_inset,
-        w: tabs[i].w - seg_inset,
-        h: tabs[i].h - 2. * seg_inset,
-    });
     let active_idx = usize::from(tasks);
-    b.pill(
-        ElementId::TodayPlate(1),
-        segments[active_idx],
-        seg_selected,
-        seg_corner - seg_inset,
-        None,
-        RevealGroup::Controls,
-    );
-    for (i, title) in ["Agenda", tr("Tasks", "Tugas")].into_iter().enumerate() {
-        label(
+    let tab_titles = ["Agenda", tr("Tasks", "Tugas")];
+    let spans = crate::shell::geometry::typographic_tab_spans(tab_titles);
+    let tab_rects: [UiRect; 2] = std::array::from_fn(|i| {
+        let (x, w) = spans[i];
+        UiRect {
+            x: x * f,
+            y: 44. * f,
+            w: w * f,
+            h: 20. * f,
+        }
+    });
+    for (i, title) in tab_titles.into_iter().enumerate() {
+        let active = active_idx == i;
+        label_w(
             b,
             i as u8,
-            segments[i],
+            tab_rects[i],
             title,
-            12. * f,
-            if active_idx == i { seg_fg } else { seg_muted },
+            14. * f,
+            if active { 600 } else { 400 },
+            if active { tab_active } else { tab_inactive },
             TextAlign::Center,
         );
     }
+    let active_tab = tab_rects[active_idx];
+    b.pill(
+        ElementId::TodayTabSelected,
+        UiRect {
+            x: active_tab.x + (active_tab.w - 18. * f) * 0.5,
+            y: 68. * f,
+            w: 18. * f,
+            h: 2.5 * f,
+        },
+        tab_active,
+        1.25 * f,
+        None,
+        RevealGroup::Controls,
+    );
     label(
         b,
         2,

@@ -463,6 +463,11 @@ pub fn settings_with_state(
         shape: c.shape as i32,
         skin: c.surface_skin.normalize_supported() as i32,
         widget_order: c.widget_order,
+        picker_order: c.picker_modes(),
+        disabled_widgets: AppConfig::sanitize_disabled_widgets(
+            &c.disabled_widgets,
+            c.picker_modes(),
+        ),
         scale: c.scale as i32,
         language: c.language as i32,
         hide_when_idle: c.hide_when_idle,
@@ -508,6 +513,8 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
             .normalize_supported(),
         ),
         A::SetWidgetOrder(order) => SetWidgetOrder(order),
+        A::MoveWidgetOrder(from, to) => MoveWidgetOrder(from, to),
+        A::SetWidgetEnabled(mode, enabled) => SetWidgetEnabled(mode, enabled),
         A::SetShape(v) => SetShape(if v == 1 {
             OverlayShape::Capsule
         } else {
