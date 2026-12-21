@@ -59,6 +59,7 @@ struct PickerDrag {
     tilt: f32,
     dragging: bool,
 }
+mod today;
 pub(crate) mod widgets;
 
 const MEDIA: u32 = WM_APP + 22;
@@ -67,6 +68,7 @@ const LYRICS: u32 = WM_APP + 24;
 const FOREGROUND: u32 = WM_APP + 20;
 const SETTINGS: u32 = WM_APP + 25;
 const UPDATE: u32 = WM_APP + 26;
+const TODAY: u32 = WM_APP + 29;
 const OUTSIDE_CLICK: u32 = WM_APP + 27;
 const FOREGROUND_ACTIVATED: u32 = WM_APP + 28;
 const SCHEDULER_TIMER: usize = SCHEDULER_TIMER_ID;
@@ -184,6 +186,7 @@ struct App {
     last_update_attempt_sec: u64,
     settings: Option<SettingsHost>,
     notes_host: notes::NotesHost,
+    today: today::Host,
     overlay: crate::render::Backend,
     previous: HWND,
     picker_drag: Option<PickerDrag>,
@@ -214,6 +217,7 @@ struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        crate::ui::today_dialog::close();
         self.flush_note();
         self.notes_host.listener = None;
         self.uninstall_outside_click_hook();
@@ -376,6 +380,7 @@ pub fn run() -> Result<(), String> {
                     id: t.id,
                     title: t.title,
                     done: t.done,
+                    due: t.due,
                 })
                 .collect(),
         );
@@ -408,6 +413,8 @@ pub fn run() -> Result<(), String> {
         s.system_reduced_motion = is_system_reduced_motion_active();
         s.high_contrast = high_contrast();
     }
+    let today = today::Host::new(!headless);
+    today.project(&mut s);
     let mut simulate = click_test;
     for arg in &args {
         match arg.to_str() {
@@ -461,6 +468,7 @@ pub fn run() -> Result<(), String> {
         previous: HWND::default(),
         settings: None,
         notes_host,
+        today,
         picker_drag: None,
         caps_on: unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 },
         caps_down: false,
@@ -492,6 +500,7 @@ pub fn run() -> Result<(), String> {
     app.position()?;
     app.sync_tray();
     app.hotkey();
+    app.resume_today();
     app.schedule();
     let result = if let Some(path) = recording {
         audit::record(&mut app, &path)
@@ -625,6 +634,9 @@ unsafe fn pump(hwnd: HWND) -> Result<(), String> {
                 0 => break Ok(()),
                 _ => {}
             }
+        }
+        if crate::ui::today_dialog::translate(&msg) {
+            continue;
         }
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
@@ -897,6 +909,16 @@ impl App {
                 None => self.scheduler.cancel(guard_key),
             };
         }
+        for (id, deadline) in [
+            (ShellTaskId::TodayBoundary, self.today_deadline(t)),
+            (ShellTaskId::CalendarSync, self.calendar_sync_deadline()),
+        ] {
+            let key = TaskKey::Shell(id);
+            changed |= match deadline {
+                Some(at) => self.scheduler.schedule(key, at, shell_task_priority(id)),
+                None => self.scheduler.cancel(key),
+            };
+        }
         if changed {
             self.rearm_scheduler(false);
         }
@@ -1070,6 +1092,7 @@ impl App {
                         id: t.id,
                         title: t.title.clone(),
                         done: t.done,
+                        due: t.due,
                     })
                     .collect();
                 let _ = crate::platform::tasks_store::save_tasks(&items);

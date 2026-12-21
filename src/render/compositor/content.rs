@@ -484,14 +484,7 @@ fn should_spatial_reveal(
     }
     if matches!(
         id,
-        ElementId::HoverPill(_)
-            | ElementId::FocusRing
-            | ElementId::TimeMainDisplay
-            | ElementId::TaskInputCaret
-            | ElementId::TaskRowBg(_)
-            | ElementId::TaskRowDivider(_)
-            | ElementId::TaskRowStrike(_)
-            | ElementId::TaskScrollThumb
+        ElementId::HoverPill(_) | ElementId::FocusRing | ElementId::TimeMainDisplay
     ) {
         return false;
     }
@@ -691,8 +684,12 @@ fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> 
         TimeModePill(1) | TimeBtnLabel(1) => Z::BreakMode,
         TimeToggleBg | TimeBtnLabel(2) => Z::TimerToggle,
         TimePreset(i) | TimePresetText(i) => Z::FocusPreset(i),
-        TaskSubmitBg | TaskSubmitIcon => Z::TaskSubmit,
-        TaskClearDone => Z::TaskClearDone,
+        TodayLabel(0) => Z::TodayAgenda,
+        TodayLabel(1) => Z::TodayTasks,
+        TodayLabel(2) => Z::TodayAdd,
+        TodayLabel(3) => Z::TodayRefresh,
+        TodayLabel(8) => Z::TodayJoin,
+        TodayLabel(19) => Z::TodayEmptyAdd,
         TaskRowCheck(i) => Z::TaskRow(i),
         SeekThumb => Z::SeekBar,
         MusicVolThumb => Z::MusicVolumeTrack,

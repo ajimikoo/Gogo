@@ -84,6 +84,7 @@ const ID_WROW_0_DN: i32 = 3302;
 const ID_WROW_1_UP: i32 = 3303;
 
 const ID_CHK_LYRICS: i32 = 3310;
+const ID_TODAY_CALENDARS: i32 = 3312;
 const ID_CHK_LYRICS_ONLINE: i32 = 3311;
 
 // Tab 2: Behavior
@@ -160,6 +161,7 @@ pub enum SettingsAction {
     SetQuietFocusMode(bool),
     SetReducedMotion(bool),
     SetHotkeyEnabled(bool),
+    OpenTodayCalendars,
     SetLyricsEnabled(bool),
     SetLyricsOnlineEnabled(bool),
     SetMonitorDevice(String),
@@ -758,6 +760,7 @@ const PAGES: [&[i32]; 4] = [
         ID_WROW_1_UP,
         ID_CHK_LYRICS,
         ID_CHK_LYRICS_ONLINE,
+        ID_TODAY_CALENDARS,
     ],
     &[
         ID_OPEN_HOVER,
@@ -828,6 +831,7 @@ fn control_rect_dip(id: i32) -> Option<LayoutRect> {
         ID_WROW_1_UP => r(RIGHT - 36., 170., 36., 32.),
         ID_CHK_LYRICS => toggle(288.),
         ID_CHK_LYRICS_ONLINE => toggle(344.),
+        ID_TODAY_CALENDARS => r(RIGHT - 178., 417., 178., 32.),
         ID_CHK_HOTKEY => toggle(189.),
         ID_CHK_HIDE_IDLE => toggle(297.),
         ID_CHK_AUTO_HIDE_MAX => toggle(351.),
@@ -901,7 +905,7 @@ impl WindowHost {
     fn max_scroll_for_tab(&self, tab: SettingsTab) -> f32 {
         let h = match tab {
             SettingsTab::Appearance => 711.,
-            SettingsTab::Widget => 400.,
+            SettingsTab::Widget => 476.,
             SettingsTab::Behavior => 667.,
             SettingsTab::About => self.about_layout().content_height,
         };
@@ -1397,6 +1401,10 @@ pub struct SettingsHost {
 }
 
 impl SettingsHost {
+    pub(crate) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     pub fn new(on_action: impl Fn(SettingsAction) + 'static) -> Result<Self, String> {
         ensure_class_registered()?;
         let hinst = module_hinstance();
@@ -1973,6 +1981,7 @@ unsafe extern "system" fn settings_wnd_proc(
                         let next = !host.state.borrow().lyrics_enabled;
                         host.emit(SettingsAction::SetLyricsEnabled(next));
                     }
+                    ID_TODAY_CALENDARS => host.emit(SettingsAction::OpenTodayCalendars),
                     ID_CHK_LYRICS_ONLINE => {
                         let next = !host.state.borrow().lyrics_online_enabled;
                         host.emit(SettingsAction::SetLyricsOnlineEnabled(next));

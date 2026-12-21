@@ -81,7 +81,7 @@ pub const PRODUCTION_WIDGETS: WidgetRegistry<4> = WidgetRegistry::new([
         true,
         true,
     ),
-    WidgetDescriptor::new("tasks", PanelMode::Today, "Tasks", &[], true, true),
+    WidgetDescriptor::new("today", PanelMode::Today, "Today", &[], true, true),
     WidgetDescriptor::new("notes", PanelMode::Notes, "Notes", &[], false, true),
 ]);
 pub const DEVICE_SOURCE: WidgetDescriptor = WidgetDescriptor::new(

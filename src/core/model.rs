@@ -822,6 +822,12 @@ pub struct AppState {
     pub timer: TimerState,
     pub stopwatch: StopwatchState,
     pub time_subtab_stopwatch: bool,
+    pub today_tab: super::today::TodayTab,
+    pub agenda: Vec<super::today::Occurrence>,
+    pub agenda_now: i64,
+    pub calendar_syncing: bool,
+    pub calendar_status: Option<bool>,
+    pub calendar_synced_at: Option<i64>,
     pub tasks: crate::core::tasks::TaskListState,
     pub notes: crate::core::notes::NotesState,
 }
@@ -877,6 +883,12 @@ impl Default for AppState {
             timer: TimerState::default(),
             stopwatch: StopwatchState::default(),
             time_subtab_stopwatch: false,
+            today_tab: Default::default(),
+            agenda: Vec::new(),
+            agenda_now: 0,
+            calendar_syncing: false,
+            calendar_status: None,
+            calendar_synced_at: None,
             tasks: crate::core::tasks::TaskListState::default(),
             notes: Default::default(),
         }
@@ -1019,6 +1031,7 @@ pub enum AppEvent {
     StopwatchReset,
     TimeSelectStopwatch(bool),
     // Quick Tasks / Mini Checklist
+    TaskSave(Option<u64>, String, Option<i64>),
     TaskAdd(String),
     TaskToggle(u64),
     TaskDelete(u64),
@@ -1136,6 +1149,54 @@ impl AppState {
             && (self.charge_until.is_some()
                 || (!self.device.charging && (0..=15).contains(&self.device.battery_pct)))
     }
+    pub fn compact_today(&self) -> Option<super::today::CompactToday> {
+        use super::today::CompactToday::*;
+        if self.caller.is_some() || self.incoming.is_some() {
+            return None;
+        }
+        let next = self
+            .agenda
+            .first()
+            .filter(|event| event.start - self.agenda_now <= 86400);
+        if self.timer.running {
+            return next.map(|_| TimerAgenda);
+        }
+        if next.is_some_and(|event| event.can_join(self.agenda_now)) {
+            return Some(Join);
+        }
+        let playing = self.media.as_ref().is_some_and(|media| media.playing);
+        if next.is_some() {
+            return Some(if playing {
+                AgendaMusic
+            } else if self.power_visible() {
+                AgendaBattery
+            } else {
+                Agenda
+            });
+        }
+        if playing {
+            return (self.tasks.remaining_count() > 0).then_some(TasksMusic);
+        }
+        if self.power_visible() {
+            return None;
+        }
+        if self.tasks.items.iter().any(|task| {
+            !task.done
+                && task
+                    .due
+                    .is_some_and(|due| due.saturating_sub(self.agenda_now) <= 86400)
+        }) {
+            return Some(Due);
+        }
+        if self.tasks.remaining_count() > 0 {
+            Some(Tasks)
+        } else if self.tasks.all_done() && self.active_mode == PanelMode::Today {
+            Some(Done)
+        } else {
+            None
+        }
+    }
+
     pub fn signal(&self) -> Signal {
         Signal::resolve(
             self.timer.running,

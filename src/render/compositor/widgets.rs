@@ -26,7 +26,7 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
             } else if u.active_tab == 1 {
                 build_expanded_time(&mut b, u);
             } else if u.active_tab == 3 {
-                build_expanded_tasks(&mut b, u);
+                super::today::build(&mut b, u);
             } else if u.active_tab == crate::core::model::PanelTab::Notes as i32 {
                 super::notes::build(&mut b, u);
             } else {
@@ -46,29 +46,10 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
                 ElementId::TimeBtnLabel(2)
                     | ElementId::DoneLabel(_)
                     | ElementId::HudAvatarContent
-                    | ElementId::TaskCompactRing
-                    | ElementId::TaskCompactCount
-                    | ElementId::TaskHeaderTitle
-                    | ElementId::TaskHeaderCount
-                    | ElementId::TaskClearDone
-                    | ElementId::TaskInputBg
-                    | ElementId::TaskInputPlus
-                    | ElementId::TaskInputText
-                    | ElementId::TaskInputCaret
-                    | ElementId::TaskSubmitBg
-                    | ElementId::TaskSubmitIcon
-                    | ElementId::TaskEmptyTitle
-                    | ElementId::TaskEmptySubtitle
-                    | ElementId::TaskAllDoneIcon
-                    | ElementId::TaskAllDoneTitle
-                    | ElementId::TaskAllDoneSubtitle
-                    | ElementId::TaskRowBg(_)
                     | ElementId::TaskRowCheck(_)
-                    | ElementId::TaskRowTitle(_)
-                    | ElementId::TaskRowStrike(_)
-                    | ElementId::TaskRowDivider(_)
-                    | ElementId::TaskRowDelete(_)
-                    | ElementId::TaskScrollThumb
+                    | ElementId::TodayIcon(_)
+                    | ElementId::TodayLabel(_)
+                    | ElementId::TodayPlate(_)
                     | ElementId::ModeGridTile(_)
                     | ElementId::ModeGridIcon(_)
                     | ElementId::ModeGridLabel(_)
@@ -132,6 +113,180 @@ pub(super) fn mood(u: &UiState) -> Mood {
     }
 }
 
+fn build_compact_today(
+    b: &mut SceneBuilder,
+    u: &UiState,
+    activity: crate::core::today::CompactToday,
+) {
+    use crate::core::today::{local_label, CompactToday::*};
+    let f = u.layout.ui_scale;
+    let p = WidgetPalette::for_skin(u.skin.is_light());
+    let tr = |en, id| if u.indonesian { id } else { en };
+    let next = u.agenda.first();
+    let progress = (u.tasks.progress_ratio() * 100.).round() as u8;
+    let task_count = format!("{}/{}", u.tasks.completed_count(), u.tasks.total_count());
+    let remaining = |secs: i64| {
+        if secs <= 0 {
+            tr("Now", "Kini").into()
+        } else if secs <= 3600 {
+            format!("{}{}", (secs + 59) / 60, tr("m", " mnt"))
+        } else if secs <= 86400 {
+            format!("{}{}", (secs + 3599) / 3600, tr("h", " j"))
+        } else {
+            format!("{}{}", (secs + 86399) / 86400, tr("d", " hr"))
+        }
+    };
+    let (icon, color, text, trailing) = match activity {
+        TimerAgenda => (
+            GlyphKind::Ring(u.timer_progress),
+            if u.break_mode { POMO_GREEN } else { POMO_AMBER },
+            u.timer_text.clone(),
+            next.map(|e| local_label(e.start, "%H:%M"))
+                .unwrap_or_default(),
+        ),
+        Join | Agenda | AgendaMusic | AgendaBattery => {
+            let Some(event) = next else { return };
+            let started = event.start <= u.agenda_now;
+            let when = if event.all_day {
+                tr("All day", "Seharian").into()
+            } else if started {
+                remaining(event.end - u.agenda_now)
+            } else {
+                remaining(event.start - u.agenda_now)
+            };
+            let content = if activity == Join || started {
+                event.title.clone()
+            } else {
+                local_label(event.start, "%H:%M")
+            };
+            let paired = matches!(activity, AgendaMusic | AgendaBattery);
+            (
+                if activity == Join {
+                    GlyphKind::MeetingCamera
+                } else {
+                    GlyphKind::Calendar
+                },
+                if started { p.green } else { p.primary },
+                if paired {
+                    format!("{content} ? {when}")
+                } else {
+                    content
+                },
+                if paired { String::new() } else { when },
+            )
+        }
+        Due => {
+            let Some(task) = u
+                .tasks
+                .items
+                .iter()
+                .filter(|t| !t.done && t.due.is_some())
+                .min_by_key(|t| t.due)
+            else {
+                return;
+            };
+            (
+                GlyphKind::Flag,
+                p.primary,
+                task.title.clone(),
+                remaining(task.due.unwrap_or_default().saturating_sub(u.agenda_now)),
+            )
+        }
+        Tasks | TasksMusic | Done => {
+            let icon = if activity == Done {
+                GlyphKind::CheckCircle
+            } else {
+                GlyphKind::TaskRing {
+                    pct: progress,
+                    track_alpha: p.compact_track_alpha,
+                }
+            };
+            let label = if activity == Done {
+                tr("Done", "Selesai").into()
+            } else if activity == TasksMusic {
+                format!("{task_count} {}", tr("tasks", "tugas"))
+            } else {
+                tr("Tasks", "Tugas").into()
+            };
+            (
+                icon,
+                if activity == Done { p.green } else { p.primary },
+                label,
+                if activity == TasksMusic {
+                    String::new()
+                } else {
+                    task_count
+                },
+            )
+        }
+    };
+    let s = 16. * f;
+    b.glyph(
+        ElementId::TodayIcon(1),
+        UiRect {
+            x: 12. * f,
+            y: (u.body_h - s) * 0.5,
+            w: s,
+            h: s,
+        },
+        icon,
+        color,
+        RevealGroup::Shared,
+    );
+    let leading = 32. * f;
+    let trailing_w = if trailing.is_empty() { 30. } else { 42. } * f;
+    b.text(
+        ElementId::TodayLabel(20),
+        UiRect {
+            x: leading,
+            y: 0.,
+            w: (u.body_w - leading - trailing_w).max(1.),
+            h: u.body_h,
+        },
+        text,
+        12. * f,
+        600,
+        p.primary,
+        TextAlign::Center,
+        false,
+        RevealGroup::Shared,
+    );
+    if !trailing.is_empty() {
+        b.text(
+            ElementId::TodayLabel(21),
+            UiRect {
+                x: u.body_w - trailing_w,
+                y: 0.,
+                w: trailing_w - 10. * f,
+                h: u.body_h,
+            },
+            trailing,
+            11. * f,
+            500,
+            p.secondary,
+            TextAlign::Right,
+            false,
+            RevealGroup::Shared,
+        );
+    }
+    if matches!(activity, AgendaMusic | TasksMusic) {
+        waveform(b, u, u.body_w - 17. * f, u.body_h * 0.5, f * 0.65, 1., true);
+    } else if activity == AgendaBattery {
+        b.glyph(
+            ElementId::TodayIcon(2),
+            UiRect {
+                x: u.body_w - 32. * f,
+                y: (u.body_h - s) * 0.5,
+                w: s,
+                h: s,
+            },
+            GlyphKind::Battery,
+            p.primary,
+            RevealGroup::Shared,
+        );
+    }
+}
+
 fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
     let f = u.layout.ui_scale;
     let light = matches!(
@@ -145,15 +300,11 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         u.has_media || u.playing,
         u.playing,
     );
-    let tasks_total = u.tasks.total_count();
-    let tasks_remaining = u.tasks.remaining_count();
-    let show_compact_tasks = u.caller.is_none()
-        && tasks_total > 0
-        && u.body_w >= 160.0 * f
-        && ((u.active_tab == 3 && matches!(signal, Signal::Idle | Signal::Pause))
-            || (tasks_remaining > 0 && signal == Signal::Idle));
-    let lyric = !show_compact_tasks
-        && u.caller.is_none()
+    if let Some(activity) = u.compact_today {
+        build_compact_today(b, u, activity);
+        return;
+    }
+    let lyric = u.caller.is_none()
         && signal.lyrics(u.playing)
         && u.lyrics_enabled
         && matches!(
@@ -163,7 +314,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         && !u.lyrics_line.trim().is_empty();
 
     // Center slot: clock, countdown, or single-line lyric
-    if show_compact_tasks || (!lyric && !u.timer_running) {
+    if !lyric && !u.timer_running {
         let (hh, mm) = u.clock_text.split_once(':').unwrap_or(("00", "00"));
         for (id, dx, w, text) in [
             (ElementId::ClockDigits(true), -24.5, 22., hh),
@@ -231,60 +382,6 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
             GlyphKind::Handset,
             (255, 86, 86, 255),
             RevealGroup::Shared,
-        );
-        return;
-    }
-
-    if show_compact_tasks {
-        let p = TaskPalette::for_skin(u.skin.is_light());
-        if u.tasks.all_done() {
-            let sz = 18. * f;
-            b.glyph(
-                ElementId::TaskCompactRing,
-                UiRect {
-                    x: 26. * f - sz * 0.5,
-                    y: (u.body_h - sz) * 0.5,
-                    w: sz,
-                    h: sz,
-                },
-                GlyphKind::CheckCircle,
-                p.green,
-                RevealGroup::Chrome,
-            );
-        } else {
-            let sz = 21. * f;
-            let pct = (u.tasks.progress_ratio() * 100.0).round().clamp(0.0, 100.0) as u8;
-            b.glyph(
-                ElementId::TaskCompactRing,
-                UiRect {
-                    x: 26. * f - sz * 0.5,
-                    y: (u.body_h - sz) * 0.5,
-                    w: sz,
-                    h: sz,
-                },
-                GlyphKind::TaskRing {
-                    pct,
-                    track_alpha: p.compact_track_alpha,
-                },
-                p.primary,
-                RevealGroup::Chrome,
-            );
-        }
-        b.text(
-            ElementId::TaskCompactCount,
-            UiRect {
-                x: u.body_w - 52. * f,
-                y: 0.,
-                w: 36. * f,
-                h: u.body_h,
-            },
-            format!("{}/{}", u.tasks.completed_count(), tasks_total),
-            12. * f,
-            600,
-            p.secondary,
-            TextAlign::Right,
-            false,
-            RevealGroup::Chrome,
         );
         return;
     }
@@ -971,29 +1068,19 @@ fn build_hud(b: &mut SceneBuilder, u: &UiState) {
 
 fn widget_icon(kind: i32) -> GlyphKind {
     match kind {
-        0 => GlyphKind::MusicNote,
-        1 => GlyphKind::Clock,
-        2 => GlyphKind::Tasks,
-        n if n == crate::core::model::PanelMode::Notes as i32 => GlyphKind::Notes,
+        0 => GlyphKind::PickerMusic,
+        1 => GlyphKind::PickerFocus,
+        2 => GlyphKind::Calendar,
+        n if n == crate::core::model::PanelMode::Notes as i32 => GlyphKind::PickerNotes,
         _ => GlyphKind::Device,
     }
 }
 
 #[derive(Clone, Copy)]
-struct TaskPalette {
+struct WidgetPalette {
     primary: super::d2d::Rgba,
     secondary: super::d2d::Rgba,
-    tertiary: super::d2d::Rgba,
     green: super::d2d::Rgba,
-    input_bg: super::d2d::Rgba,
-    input_focus_bg: super::d2d::Rgba,
-    input_focus_border: Option<super::d2d::Rgba>,
-    submit_bg: super::d2d::Rgba,
-    submit_fg: super::d2d::Rgba,
-    row_hover: super::d2d::Rgba,
-    ring_unchecked: super::d2d::Rgba,
-    divider: super::d2d::Rgba,
-    scroll_thumb: super::d2d::Rgba,
     compact_track_alpha: u8,
     picker_inactive: super::d2d::Rgba,
     picker_hover: super::d2d::Rgba,
@@ -1002,25 +1089,15 @@ struct TaskPalette {
     picker_focus_border: Option<super::d2d::Rgba>,
 }
 
-impl TaskPalette {
+impl WidgetPalette {
     fn for_skin(light: bool) -> Self {
         if light {
             Self {
-                primary: (25, 25, 31, 255),     // #19191F
-                secondary: (94, 94, 102, 255),  // #5E5E66
-                tertiary: (140, 140, 148, 255), // #8C8C94
-                green: (18, 119, 75, 255),      // #12774B
-                input_bg: (25, 25, 31, 8),      // #19191F08
-                input_focus_bg: (255, 255, 255, 255),
-                input_focus_border: Some((25, 25, 31, 28)), // #19191F1C
-                submit_bg: (25, 25, 31, 255),               // #19191F
-                submit_fg: (245, 243, 238, 255),            // #F5F3EE
-                row_hover: (25, 25, 31, 9),                 // #19191F09
-                ring_unchecked: (25, 25, 31, 56),           // #19191F38
-                divider: (25, 25, 31, 16),                  // #19191F10
-                scroll_thumb: (25, 25, 31, 32),             // #19191F20
-                compact_track_alpha: 28,                    // #19191F1C
-                picker_inactive: (25, 25, 31, 8),           // #19191F08
+                primary: (25, 25, 31, 255),       // #19191F
+                secondary: (94, 94, 102, 255),    // #5E5E66
+                green: (18, 119, 75, 255),        // #12774B
+                compact_track_alpha: 28,          // #19191F1C
+                picker_inactive: (25, 25, 31, 8), // #19191F08
                 picker_hover: (25, 25, 31, 14),
                 picker_active: (255, 255, 255, 255),
                 picker_active_border: Some((25, 25, 31, 24)), // #19191F18
@@ -1028,23 +1105,13 @@ impl TaskPalette {
             }
         } else {
             Self {
-                primary: (255, 255, 255, 255),       // #FFFFFF
-                secondary: (154, 154, 162, 255),     // #9A9AA2
-                tertiary: (104, 104, 112, 255),      // #686870
-                green: (48, 209, 88, 255),           // #30D158
-                input_bg: (255, 255, 255, 12),       // #FFFFFF0C
-                input_focus_bg: (255, 255, 255, 24), // #FFFFFF18
-                input_focus_border: None,
-                submit_bg: (255, 255, 255, 255),      // #FFFFFF
-                submit_fg: (0, 0, 0, 255),            // #000000
-                row_hover: (255, 255, 255, 13),       // #FFFFFF0D
-                ring_unchecked: (255, 255, 255, 61),  // #FFFFFF3D
-                divider: (255, 255, 255, 18),         // #FFFFFF12
-                scroll_thumb: (255, 255, 255, 36),    // #FFFFFF24
-                compact_track_alpha: 32,              // #FFFFFF20
-                picker_inactive: (255, 255, 255, 12), // #FFFFFF0C
-                picker_hover: (255, 255, 255, 20),
-                picker_active: (255, 255, 255, 24), // #FFFFFF18
+                primary: (255, 255, 255, 255),   // #FFFFFF
+                secondary: (154, 154, 162, 255), // #9A9AA2
+                green: (48, 209, 88, 255),       // #30D158
+                compact_track_alpha: 32,         // #FFFFFF20
+                picker_inactive: (18, 18, 20, 255),
+                picker_hover: (28, 28, 31, 255),
+                picker_active: (41, 41, 45, 255),
                 picker_active_border: Some((255, 255, 255, 36)), // #FFFFFF24
                 picker_focus_border: Some((255, 255, 255, 64)),
             }
@@ -1068,20 +1135,32 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
             RevealGroup::Shared,
         );
     }
-    b.push(
-        ElementId::HeaderPinIcon,
-        centered(l.header_pin, 15. * f),
-        Ink::Glyph(
-            GlyphKind::Lock(u.pinned),
-            if u.pinned || pin_hover {
-                WHITE
-            } else {
-                FG_SECONDARY
-            },
-        ),
-        if u.pinned || pin_hover { 1.0 } else { 0.76 },
-        RevealGroup::Shared,
-    );
+    if u.mode_grid_open {
+        b.pill_bw(
+            ElementId::HeaderPinIcon,
+            centered(l.header_pin, 4. * f),
+            if u.pinned { WHITE } else { (0, 0, 0, 0) },
+            2. * f,
+            Some((169, 169, 179, 255)),
+            0.8,
+            RevealGroup::Shared,
+        );
+    } else {
+        b.push(
+            ElementId::HeaderPinIcon,
+            centered(l.header_pin, 15. * f),
+            Ink::Glyph(
+                GlyphKind::Lock(u.pinned),
+                if u.pinned || pin_hover {
+                    WHITE
+                } else {
+                    FG_SECONDARY
+                },
+            ),
+            if u.pinned || pin_hover { 1.0 } else { 0.76 },
+            RevealGroup::Shared,
+        );
+    }
     if settings_hover {
         b.pill(
             ElementId::HoverPill(2),
@@ -1094,9 +1173,16 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
     }
     b.push(
         ElementId::HeaderSettingsIcon,
-        centered(l.header_settings, 17. * f),
+        centered(
+            l.header_settings,
+            if u.mode_grid_open { 13. } else { 17. } * f,
+        ),
         Ink::Glyph(
-            GlyphKind::Settings,
+            if u.mode_grid_open {
+                GlyphKind::Gear
+            } else {
+                GlyphKind::Settings
+            },
             if settings_hover { WHITE } else { FG_SECONDARY },
         ),
         if settings_hover { 1.0 } else { 0.76 },
@@ -1134,8 +1220,12 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
             },
             date,
             12. * f,
-            500,
-            if mode_hover { WHITE } else { FG_SECONDARY },
+            if u.mode_grid_open { 600 } else { 500 },
+            if mode_hover || u.mode_grid_open {
+                WHITE
+            } else {
+                FG_SECONDARY
+            },
             TextAlign::Center,
             false,
             RevealGroup::Shared,
@@ -1150,7 +1240,7 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
         ElementId::HeaderClock,
         clock,
         time,
-        13.12 * f,
+        if u.mode_grid_open { 12. } else { 13.12 } * f,
         600,
         WHITE,
         TextAlign::Center,
@@ -1197,13 +1287,12 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
 }
 fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
     let f = u.layout.ui_scale;
-    let p = TaskPalette::for_skin(u.skin.is_light());
-    let lang = if u.indonesian {
-        crate::core::model::Language::Id
+    let p = WidgetPalette::for_skin(u.skin.is_light());
+    let fg = if u.skin.is_light() {
+        p.primary
     } else {
-        crate::core::model::Language::En
+        (250, 250, 250, 255)
     };
-    let strings = crate::core::i18n::ui_strings(lang);
     for (i, item) in u.grid_items.iter().enumerate() {
         let idx = item.kind as u8;
         let r = item.rect;
@@ -1243,45 +1332,35 @@ fn build_mode_grid(b: &mut SceneBuilder, u: &UiState) {
             ElementId::ModeGridTile(idx),
             r,
             fill,
-            22. * f,
+            18. * f,
             border,
             bw,
             RevealGroup::Primary,
         );
-        let icon_size = 28. * f;
-        let gap = 8. * f;
-        let label_height = 16. * f;
-        let top = r.y + (r.h - icon_size - gap - label_height) * 0.5;
+        let icon_size = 22. * f;
         b.glyph(
             ElementId::ModeGridIcon(idx),
             UiRect {
                 x: r.x + (r.w - icon_size) * 0.5,
-                y: top,
+                y: r.y + 17. * f,
                 w: icon_size,
                 h: icon_size,
             },
             widget_icon(item.kind),
-            p.primary,
+            fg,
             RevealGroup::Primary,
         );
-        let label = match item.kind {
-            0 => strings.tab_music,
-            1 => strings.focus_mode,
-            2 => strings.tasks_title,
-            _ => item.name.as_str(),
-        };
         b.text(
             ElementId::ModeGridLabel(idx),
             UiRect {
-                x: r.x + 6. * f,
-                y: top + icon_size + gap,
-                w: (r.w - 12. * f).max(16. * f),
-                h: 16. * f,
+                y: r.y + 51. * f,
+                h: 20. * f,
+                ..r
             },
-            label,
-            12.5 * f,
+            &item.name,
+            13. * f,
             600,
-            p.primary,
+            fg,
             TextAlign::Center,
             false,
             RevealGroup::Primary,
@@ -2128,506 +2207,6 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
         RevealGroup::Controls,
     );
 }
-fn measure_draft_width(draft: &str, size: f32, weight: i32) -> f32 {
-    if draft.is_empty() {
-        return 0.0;
-    }
-    let trimmed = draft.trim_end_matches(' ');
-    let trailing_spaces = draft.chars().rev().take_while(|c| *c == ' ').count();
-    let base = if trimmed.is_empty() {
-        0.0
-    } else {
-        crate::shell::geometry::measure_weighted(trimmed, size, weight).unwrap_or(0.0)
-    };
-    if trailing_spaces == 0 {
-        return base;
-    }
-    let space_w = crate::shell::geometry::measure_weighted("a a", size, weight)
-        .ok()
-        .zip(crate::shell::geometry::measure_weighted("aa", size, weight).ok())
-        .map(|(w1, w2)| (w1 - w2).max(0.0))
-        .unwrap_or(size * 0.28);
-    base + trailing_spaces as f32 * space_w
-}
-
-fn draw_task_input(b: &mut SceneBuilder, u: &UiState, p: &TaskPalette, placeholder: &str) {
-    use crate::core::layout::HitZone;
-    let f = u.layout.ui_scale;
-    let input = u.layout.task_input;
-    if input.w <= 0.1 || input.h <= 0.1 {
-        return;
-    }
-    let submit = u.layout.task_submit;
-    let has_draft = !u.tasks.draft.is_empty();
-    let focused = u.tasks.input_focused;
-
-    let (fill, border, bw) = if focused {
-        (p.input_focus_bg, p.input_focus_border, 1.0)
-    } else {
-        (p.input_bg, None, 0.0)
-    };
-    b.pill_bw(
-        ElementId::TaskInputBg,
-        input,
-        fill,
-        10. * f,
-        border,
-        bw,
-        RevealGroup::Controls,
-    );
-
-    let plus_sz = 13. * f;
-    b.glyph(
-        ElementId::TaskInputPlus,
-        UiRect {
-            x: input.x + 11. * f,
-            y: input.y + (input.h - plus_sz) * 0.5,
-            w: plus_sz,
-            h: plus_sz,
-        },
-        GlyphKind::Plus,
-        if focused || has_draft {
-            p.primary
-        } else {
-            p.secondary
-        },
-        RevealGroup::Controls,
-    );
-
-    let text_x = input.x + 30. * f;
-    let text_right = if has_draft && submit.w > 0.1 {
-        submit.x - 8. * f
-    } else {
-        input.x + input.w - 12. * f
-    };
-    let text_w = (text_right - text_x).max(20. * f);
-
-    b.text(
-        ElementId::TaskInputText,
-        UiRect {
-            x: text_x,
-            y: input.y,
-            w: text_w,
-            h: input.h,
-        },
-        if has_draft {
-            u.tasks.draft.as_str()
-        } else {
-            placeholder
-        },
-        13. * f,
-        400,
-        if has_draft { p.primary } else { p.tertiary },
-        TextAlign::Left,
-        false,
-        RevealGroup::Controls,
-    );
-
-    if focused {
-        let caret_h = 15. * f;
-        let caret_w = 1.5 * f;
-        let advance = measure_draft_width(&u.tasks.draft, 13.0, 400) * f;
-        let caret_x = (text_x + advance).min(text_right - caret_w);
-        b.solid(
-            ElementId::TaskInputCaret,
-            UiRect {
-                x: caret_x,
-                y: input.y + (input.h - caret_h) * 0.5,
-                w: caret_w,
-                h: caret_h,
-            },
-            p.primary,
-            RevealGroup::Controls,
-        );
-    }
-
-    if has_draft && submit.w > 0.1 && submit.h > 0.1 {
-        let submit_op = if u.hovered_zone == HitZone::TaskSubmit {
-            0.88
-        } else {
-            1.0
-        };
-        b.push(
-            ElementId::TaskSubmitBg,
-            submit,
-            Ink::Pill {
-                fill: p.submit_bg,
-                radius: 7. * f,
-                border: None,
-                border_width: 0.0,
-            },
-            submit_op,
-            RevealGroup::Controls,
-        );
-        b.glyph(
-            ElementId::TaskSubmitIcon,
-            centered(submit, 13. * f),
-            GlyphKind::ReturnArrow,
-            p.submit_fg,
-            RevealGroup::Controls,
-        );
-    }
-}
-
-fn build_expanded_tasks(b: &mut SceneBuilder, u: &UiState) {
-    use crate::core::layout::HitZone;
-    use crate::core::tasks::VISIBLE_TASK_ROWS;
-
-    let f = u.layout.ui_scale;
-    let p = TaskPalette::for_skin(u.skin.is_light());
-    let lang = if u.indonesian {
-        crate::core::model::Language::Id
-    } else {
-        crate::core::model::Language::En
-    };
-    let strings = crate::core::i18n::ui_strings(lang);
-    let pad_x = 20. * f;
-    let content_w = (u.body_w - pad_x * 2.).max(80. * f);
-
-    if u.tasks.items.is_empty() {
-        draw_task_input(b, u, &p, strings.tasks_placeholder);
-        let below_y = if u.layout.task_input.h > 0.1 {
-            u.layout.task_input.y + u.layout.task_input.h
-        } else {
-            78. * f
-        };
-        b.text(
-            ElementId::TaskEmptyTitle,
-            UiRect {
-                x: pad_x,
-                y: below_y + 20. * f,
-                w: content_w,
-                h: 20. * f,
-            },
-            strings.tasks_empty_title,
-            13.5 * f,
-            600,
-            p.primary,
-            TextAlign::Center,
-            false,
-            RevealGroup::Primary,
-        );
-        b.text(
-            ElementId::TaskEmptySubtitle,
-            UiRect {
-                x: pad_x,
-                y: below_y + 42. * f,
-                w: content_w,
-                h: 18. * f,
-            },
-            strings.tasks_empty_subtitle,
-            11.5 * f,
-            400,
-            p.secondary,
-            TextAlign::Center,
-            false,
-            RevealGroup::Primary,
-        );
-        return;
-    }
-
-    if u.tasks.all_done() {
-        let icon_sz = 22. * f;
-        let row_cy = 61. * f;
-        b.glyph(
-            ElementId::TaskAllDoneIcon,
-            UiRect {
-                x: pad_x,
-                y: row_cy - icon_sz * 0.5,
-                w: icon_sz,
-                h: icon_sz,
-            },
-            GlyphKind::CheckCircle,
-            p.green,
-            RevealGroup::Primary,
-        );
-        let text_x = pad_x + 34. * f;
-        let clear_rect = u.layout.task_clear_done;
-        let text_right = if clear_rect.w > 0.1 {
-            clear_rect.x - 10. * f
-        } else {
-            u.body_w - pad_x
-        };
-        let text_w = (text_right - text_x).max(40. * f);
-        b.text(
-            ElementId::TaskAllDoneTitle,
-            UiRect {
-                x: text_x,
-                y: 42. * f,
-                w: text_w,
-                h: 20. * f,
-            },
-            strings.tasks_all_done_title,
-            14. * f,
-            600,
-            p.primary,
-            TextAlign::Left,
-            false,
-            RevealGroup::Primary,
-        );
-        b.text(
-            ElementId::TaskAllDoneSubtitle,
-            UiRect {
-                x: text_x,
-                y: 62. * f,
-                w: text_w,
-                h: 17. * f,
-            },
-            format!(
-                "{} {}",
-                u.tasks.total_count(),
-                strings.tasks_completed_suffix
-            ),
-            11.5 * f,
-            400,
-            p.secondary,
-            TextAlign::Left,
-            false,
-            RevealGroup::Primary,
-        );
-        if clear_rect.w > 0.1 && clear_rect.h > 0.1 {
-            let clear_hovered = u.hovered_zone == HitZone::TaskClearDone;
-            b.text(
-                ElementId::TaskClearDone,
-                clear_rect,
-                strings.tasks_clear_action,
-                12. * f,
-                500,
-                if clear_hovered {
-                    p.primary
-                } else {
-                    p.secondary
-                },
-                TextAlign::Right,
-                false,
-                RevealGroup::Controls,
-            );
-        }
-        return;
-    }
-
-    // Active list state
-    let header_y = 42. * f;
-    let header_h = 22. * f;
-    let title_w = crate::shell::geometry::measure_weighted(strings.tasks_title, 15.5, 600)
-        .unwrap_or(44.0)
-        .ceil()
-        * f
-        + 2. * f;
-    b.text(
-        ElementId::TaskHeaderTitle,
-        UiRect {
-            x: pad_x,
-            y: header_y,
-            w: title_w,
-            h: header_h,
-        },
-        strings.tasks_title,
-        15.5 * f,
-        600,
-        p.primary,
-        TextAlign::Left,
-        false,
-        RevealGroup::Primary,
-    );
-    let count_x = pad_x + title_w + 6. * f;
-    let clear_rect = u.layout.task_clear_done;
-    let show_clear = u.tasks.completed_count() > 0 && clear_rect.w > 0.1 && clear_rect.h > 0.1;
-    let count_right = if show_clear {
-        clear_rect.x - 8. * f
-    } else {
-        u.body_w - pad_x
-    };
-    b.text(
-        ElementId::TaskHeaderCount,
-        UiRect {
-            x: count_x,
-            y: header_y + 1. * f,
-            w: (count_right - count_x).max(20. * f),
-            h: header_h,
-        },
-        format!(
-            "{} {}",
-            u.tasks.remaining_count(),
-            strings.tasks_left_suffix
-        ),
-        12. * f,
-        400,
-        p.secondary,
-        TextAlign::Left,
-        false,
-        RevealGroup::Primary,
-    );
-    if show_clear {
-        let clear_hovered = u.hovered_zone == HitZone::TaskClearDone;
-        b.text(
-            ElementId::TaskClearDone,
-            clear_rect,
-            strings.tasks_clear_completed,
-            12. * f,
-            500,
-            if clear_hovered {
-                p.primary
-            } else {
-                p.secondary
-            },
-            TextAlign::Right,
-            false,
-            RevealGroup::Controls,
-        );
-    }
-
-    draw_task_input(b, u, &p, strings.tasks_placeholder);
-
-    let visible = u.tasks.visible_slice();
-    for (i, item) in visible.iter().enumerate() {
-        let row = u.layout.task_rows[i];
-        if row.w <= 0.1 || row.h <= 0.1 {
-            continue;
-        }
-        let del = u.layout.task_deletes[i];
-        let hovered_row = u.hovered_zone == HitZone::TaskRow(i as u8)
-            || u.hovered_zone == HitZone::TaskDelete(i as u8);
-        let hovered_delete = u.hovered_zone == HitZone::TaskDelete(i as u8);
-
-        if hovered_row {
-            b.pill_bw(
-                ElementId::TaskRowBg(i as u8),
-                row,
-                p.row_hover,
-                8. * f,
-                None,
-                0.0,
-                RevealGroup::Shared,
-            );
-        }
-
-        let check_sz = 17. * f;
-        let check_rect = UiRect {
-            x: row.x + 2. * f,
-            y: row.y + (row.h - check_sz) * 0.5,
-            w: check_sz,
-            h: check_sz,
-        };
-        if item.done {
-            b.glyph(
-                ElementId::TaskRowCheck(i as u8),
-                check_rect,
-                GlyphKind::CheckCircle,
-                p.green,
-                RevealGroup::Primary,
-            );
-        } else {
-            b.pill_bw(
-                ElementId::TaskRowCheck(i as u8),
-                check_rect,
-                (0, 0, 0, 0),
-                check_sz * 0.5,
-                Some(p.ring_unchecked),
-                1.4,
-                RevealGroup::Primary,
-            );
-        }
-
-        let title_x = row.x + 28. * f;
-        let title_right = if hovered_row && del.w > 0.1 {
-            del.x - 6. * f
-        } else {
-            row.x + row.w - 10. * f
-        };
-        let title_w = (title_right - title_x).max(20. * f);
-        b.text(
-            ElementId::TaskRowTitle(i as u8),
-            UiRect {
-                x: title_x,
-                y: row.y,
-                w: title_w,
-                h: row.h,
-            },
-            item.title.as_str(),
-            13.5 * f,
-            500,
-            if item.done { p.tertiary } else { p.primary },
-            TextAlign::Left,
-            false,
-            RevealGroup::Primary,
-        );
-        if item.done {
-            let strike_w = crate::shell::geometry::measure_weighted(&item.title, 13.5, 500)
-                .unwrap_or(title_w / f)
-                * f;
-            b.solid(
-                ElementId::TaskRowStrike(i as u8),
-                UiRect {
-                    x: title_x,
-                    y: row.y + row.h * 0.5 + 0.5 * f,
-                    w: strike_w.min(title_w),
-                    h: (1.0 * f).max(0.75),
-                },
-                p.tertiary,
-                RevealGroup::Primary,
-            );
-        }
-
-        if hovered_row && del.w > 0.1 && del.h > 0.1 {
-            b.glyph(
-                ElementId::TaskRowDelete(i as u8),
-                centered(del, 11. * f),
-                GlyphKind::Close,
-                if hovered_delete {
-                    p.primary
-                } else {
-                    p.tertiary
-                },
-                RevealGroup::Shared,
-            );
-        }
-
-        if !hovered_row && i + 1 < visible.len() {
-            b.solid(
-                ElementId::TaskRowDivider(i as u8),
-                UiRect {
-                    x: title_x,
-                    y: row.y + row.h - 0.75 * f,
-                    w: (row.x + row.w - 6. * f - title_x).max(10. * f),
-                    h: 0.75 * f,
-                },
-                p.divider,
-                RevealGroup::Primary,
-            );
-        }
-    }
-
-    // Quiet 2px scroll-thumb indicator along the right edge when list overflows 4 rows
-    let total = u.tasks.items.len();
-    if total > VISIBLE_TASK_ROWS {
-        let first = u.layout.task_rows[0];
-        let last = u.layout.task_rows[VISIBLE_TASK_ROWS - 1];
-        if first.h > 0.1 && last.h > 0.1 {
-            let track_y = first.y + 4. * f;
-            let track_h = (last.y + last.h - 4. * f - track_y).max(20. * f);
-            let thumb_h = (track_h * (VISIBLE_TASK_ROWS as f32 / total as f32)).max(16. * f);
-            let max_scroll = (total - VISIBLE_TASK_ROWS) as f32;
-            let frac = (u.tasks.scroll_offset as f32 / max_scroll).clamp(0.0, 1.0);
-            let thumb_y = track_y + (track_h - thumb_h) * frac;
-            b.pill_bw(
-                ElementId::TaskScrollThumb,
-                UiRect {
-                    x: u.body_w - 8. * f,
-                    y: thumb_y,
-                    w: 2. * f,
-                    h: thumb_h,
-                },
-                p.scroll_thumb,
-                1. * f,
-                None,
-                0.0,
-                RevealGroup::Controls,
-            );
-        }
-    }
-}
-
 fn build_focus_ring(b: &mut SceneBuilder, u: &UiState) {
     if u.focus.width > 1.0 && u.focus.height > 1.0 {
         let f = u.layout.ui_scale;
@@ -3608,222 +3187,61 @@ mod tests {
     }
 
     #[test]
-    fn compact_tasks_renders_ring_or_check_circle_with_clock_and_fraction() {
-        use crate::core::model::SurfaceSkin;
-        let has = |items: &[SceneItem], id| items.iter().any(|i| i.id == id);
-
-        let mut u = base_ui(visual_state::IDLE);
-        u.body_w = 190.0;
-        u.body_h = 36.0;
-        u.active_tab = 3; // PanelTab::Tasks
-        u.skin = SurfaceSkin::AppleOled;
+    fn today_compact_tasks_can_share_the_island_with_music() {
+        use crate::core::today::CompactToday;
+        let mut u = base_ui(visual_state::COMPACT_MUSIC);
+        u.indonesian = false;
+        u.body_w = CompactToday::TasksMusic.width();
+        u.body_h = 36.;
         u.tasks.add_task("Task A");
         u.tasks.add_task("Task B");
-        u.tasks.toggle_task(1); // 1/2 done
-
+        u.tasks.toggle_task(1);
+        u.has_media = true;
+        u.playing = true;
+        u.compact_today = Some(CompactToday::TasksMusic);
         let scene = build_full_scene(&u);
-        assert!(has(&scene, ElementId::ClockDigits(true)));
-        assert!(has(&scene, ElementId::CompactColon));
-        assert!(has(&scene, ElementId::ClockDigits(false)));
-        let ring = scene
+        assert!(scene
             .iter()
-            .find(|i| i.id == ElementId::TaskCompactRing)
-            .expect("compact tasks ring");
-        assert_eq!((ring.rect.w, ring.rect.h), (21.0, 21.0));
-        assert!(matches!(
-            ring.ink,
-            Ink::Glyph(
-                GlyphKind::TaskRing {
-                    pct: 50,
-                    track_alpha: 32
-                },
-                (255, 255, 255, 255)
-            )
-        ));
-        let count = scene
+            .any(|item| matches!(&item.ink, Ink::Text { text, .. } if text == "1/2 tasks")));
+        assert!(scene.iter().any(|item| matches!(
+            &item.ink,
+            Ink::Glyph(GlyphKind::TaskRing { pct: 50, .. }, _)
+        )));
+        u.compact_today = Some(CompactToday::Done);
+        u.tasks.toggle_task(2);
+        let scene = build_full_scene(&u);
+        assert!(scene
             .iter()
-            .find(|i| i.id == ElementId::TaskCompactCount)
-            .expect("compact tasks fraction");
-        assert!(matches!(&count.ink, Ink::Text { text, .. } if text == "1/2"));
-
-        // Warm Paper all-done switches to 18 DIP #12774B check circle with zero glow
-        u.skin = SurfaceSkin::WarmPaper;
-        u.tasks.toggle_task(2); // 2/2 done
-        let done_scene = build_full_scene(&u);
-        let check = done_scene
-            .iter()
-            .find(|i| i.id == ElementId::TaskCompactRing)
-            .expect("compact all-done check");
-        assert_eq!((check.rect.w, check.rect.h), (18.0, 18.0));
-        assert!(matches!(
-            check.ink,
-            Ink::Glyph(GlyphKind::CheckCircle, (18, 119, 75, 255))
-        ));
-        let done_count = done_scene
-            .iter()
-            .find(|i| i.id == ElementId::TaskCompactCount)
-            .unwrap();
-        assert!(matches!(&done_count.ink, Ink::Text { text, .. } if text == "2/2"));
-
-        // Active synced lyrics / playing music must win over Tasks in compact mode.
-        let mut playing_ui = base_ui(visual_state::IDLE);
-        playing_ui.body_w = 190.0;
-        playing_ui.body_h = 36.0;
-        playing_ui.active_tab = 3;
-        playing_ui.playing = true;
-        playing_ui.has_media = true;
-        playing_ui.lyrics_enabled = true;
-        playing_ui.lyrics_status = lyric_status::SYNCED;
-        playing_ui.lyrics_line = "Synced line".into();
-        playing_ui.tasks.add_task("Task A");
-        let playing_scene = build_full_scene(&playing_ui);
-        assert!(
-            !has(&playing_scene, ElementId::TaskCompactRing),
-            "compact tasks ring must not override active playing music/lyrics"
-        );
-        assert!(
-            has(&playing_scene, ElementId::CompactLyric),
-            "synced lyric must render when music is playing even on Tasks tab"
-        );
+            .any(|item| matches!(&item.ink, Ink::Glyph(GlyphKind::CheckCircle, _))));
     }
 
     #[test]
-    fn expanded_tasks_covers_empty_all_done_and_active_states_zero_glow() {
-        use crate::core::layout::HitZone;
-        use crate::core::model::SurfaceSkin;
-
-        let make_tasks_ui = |skin: SurfaceSkin, items: &[(&str, bool)]| {
-            let mut u = base_ui(visual_state::EXPANDED);
-            u.active_tab = 3;
-            u.indonesian = false;
-            u.skin = skin;
-            u.body_w = 412.0;
-            u.body_h = 264.0;
-            for &(title, done) in items.iter().rev() {
-                u.tasks.add_task(title);
-                if done {
-                    let id = u.tasks.items[0].id;
-                    u.tasks.toggle_task(id);
-                }
-            }
-            u.layout.task_input = UiRect {
-                x: 20.0,
-                y: if items.is_empty() { 44.0 } else { 70.0 },
-                w: 372.0,
-                h: 34.0,
-            };
-            u.layout.task_submit = UiRect {
-                x: 361.0,
-                y: if items.is_empty() { 47.0 } else { 73.0 },
-                w: 28.0,
-                h: 28.0,
-            };
-            u.layout.task_clear_done = UiRect {
-                x: 288.0,
-                y: if items.iter().all(|(_, d)| *d) && !items.is_empty() {
-                    46.0
-                } else {
-                    42.0
-                },
-                w: 104.0,
-                h: 22.0,
-            };
-            for i in 0..4 {
-                u.layout.task_rows[i] = UiRect {
-                    x: 20.0,
-                    y: 110.0 + i as f32 * 37.0,
-                    w: 372.0,
-                    h: 37.0,
-                };
-                u.layout.task_deletes[i] = UiRect {
-                    x: 364.0,
-                    y: 114.5 + i as f32 * 37.0,
-                    w: 28.0,
-                    h: 28.0,
-                };
-            }
-            u
-        };
-
-        // 1. Empty state (OLED, focused, with draft)
-        let mut empty = make_tasks_ui(SurfaceSkin::AppleOled, &[]);
-        empty.tasks.input_focused = true;
-        let scene = build_full_scene(&empty);
-        assert!(scene.iter().any(|i| i.id == ElementId::TaskInputCaret));
-        assert!(!scene.iter().any(|i| i.id == ElementId::TaskSubmitBg));
-        assert!(scene.iter().any(|i| i.id == ElementId::TaskEmptyTitle));
-        assert!(scene.iter().any(|i| i.id == ElementId::TaskEmptySubtitle));
-        let input_bg = scene
-            .iter()
-            .find(|i| i.id == ElementId::TaskInputBg)
-            .unwrap();
-        assert!(matches!(
-            input_bg.ink,
-            Ink::Pill {
-                fill: (255, 255, 255, 24),
-                border: None,
-                ..
-            }
-        ));
-
-        empty.tasks.set_draft("Ship it".into());
-        let with_draft = build_full_scene(&empty);
-        assert!(with_draft.iter().any(|i| i.id == ElementId::TaskSubmitBg));
-        assert!(with_draft.iter().any(|i| i.id == ElementId::TaskSubmitIcon));
-
-        // 2. All-done state (Paper)
-        let all_done = make_tasks_ui(SurfaceSkin::WarmPaper, &[("First", true), ("Second", true)]);
-        let done_scene = build_full_scene(&all_done);
-        let done_icon = done_scene
-            .iter()
-            .find(|i| i.id == ElementId::TaskAllDoneIcon)
-            .unwrap();
-        assert_eq!((done_icon.rect.w, done_icon.rect.h), (22.0, 22.0));
-        assert!(matches!(
-            done_icon.ink,
-            Ink::Glyph(GlyphKind::CheckCircle, (18, 119, 75, 255))
-        ));
-        assert!(done_scene.iter().any(|i| i.id == ElementId::TaskClearDone));
-
-        // 3. Active list (>4 items, hover row 1, item 0 done)
-        let mut active = make_tasks_ui(
-            SurfaceSkin::AppleOled,
-            &[
-                ("Done item", true),
-                ("Hovered item", false),
-                ("Third", false),
-                ("Fourth", false),
-                ("Fifth", false),
-            ],
+    fn today_tasks_orders_due_rows_and_keeps_completed_tasks_visible() {
+        use crate::core::today::TodayTab;
+        let mut u = base_ui(visual_state::EXPANDED);
+        u.active_tab = 3;
+        u.today_tab = TodayTab::Tasks;
+        u.body_w = 412.;
+        u.body_h = 292.;
+        let empty = build_full_scene(&u);
+        assert!(empty.iter().any(|i| i.id == ElementId::TodayLabel(5)));
+        u.tasks.save_task(None, "Dated", Some(2000));
+        u.tasks.save_task(None, "Undated", None);
+        u.tasks.save_task(None, "Earlier", Some(1000));
+        u.tasks.save_task(None, "Complete", None);
+        u.tasks.toggle_task(4);
+        let scene = build_full_scene(&u);
+        let ink = |id| &scene.iter().find(|item| item.id == id).unwrap().ink;
+        assert!(
+            matches!(ink(ElementId::TodayLabel(10)), Ink::Text { text, .. } if text == "Earlier")
         );
-        active.hovered_zone = HitZone::TaskRow(1);
-        let active_scene = build_full_scene(&active);
-        assert!(active_scene
-            .iter()
-            .any(|i| i.id == ElementId::TaskHeaderTitle));
-        assert!(active_scene
-            .iter()
-            .any(|i| i.id == ElementId::TaskClearDone));
-        assert!(active_scene
-            .iter()
-            .any(|i| i.id == ElementId::TaskRowStrike(0)));
-        assert!(active_scene.iter().any(|i| i.id == ElementId::TaskRowBg(1)));
-        assert!(active_scene
-            .iter()
-            .any(|i| i.id == ElementId::TaskRowDelete(1)));
-        // Divider appears below row 0 (not hovered), skipped below row 1 (hovered) & row 3 (last)
-        assert!(active_scene
-            .iter()
-            .any(|i| i.id == ElementId::TaskRowDivider(0)));
-        assert!(!active_scene
-            .iter()
-            .any(|i| i.id == ElementId::TaskRowDivider(1)));
-        assert!(!active_scene
-            .iter()
-            .any(|i| i.id == ElementId::TaskRowDivider(3)));
-        assert!(active_scene
-            .iter()
-            .any(|i| i.id == ElementId::TaskScrollThumb));
+        assert!(
+            matches!(ink(ElementId::TodayLabel(12)), Ink::Text { text, .. } if text == "Undated")
+        );
+        assert!(matches!(
+            ink(ElementId::TaskRowCheck(3)),
+            Ink::Glyph(GlyphKind::CheckCircle, _)
+        ));
     }
 
     #[test]
@@ -3838,8 +3256,8 @@ mod tests {
             u.grid_items = [
                 (0, "Music", false),
                 (1, "Focus", false),
-                (2, "Tasks", true),
-                (3, "Notes", false),
+                (2, "Today", true),
+                (8, "Notes", false),
             ]
             .into_iter()
             .enumerate()
@@ -3850,10 +3268,10 @@ mod tests {
                 selected,
                 focused: false,
                 rect: UiRect {
-                    x: 16.0 + i as f32 * 128.0,
-                    y: 42.0,
-                    w: 118.0,
-                    h: 93.0,
+                    x: 22.0 + i as f32 * 94.0,
+                    y: 48.0,
+                    w: 86.0,
+                    h: 84.0,
                 },
             })
             .collect();
@@ -3868,7 +3286,7 @@ mod tests {
             i,
             SceneItem {
                 id: ElementId::ModeGridIcon(2),
-                ink: Ink::Glyph(GlyphKind::Tasks, (255, 255, 255, 255)),
+                ink: Ink::Glyph(GlyphKind::Calendar, (250, 250, 250, 255)),
                 ..
             }
         )));
@@ -3879,18 +3297,21 @@ mod tests {
         assert!(matches!(
             active_tile.ink,
             Ink::Pill {
-                fill: (255, 255, 255, 24),
+                fill: (41, 41, 45, 255),
                 border: Some((255, 255, 255, 36)),
                 border_width,
                 ..
             } if (border_width - 0.9).abs() < 0.01
         ));
-        for i in 0..4 {
+        for i in [0, 1, 2, 8] {
             let rect = |id| scene.iter().find(|item| item.id == id).unwrap().rect;
             let tile = rect(ElementId::ModeGridTile(i));
             let icon = rect(ElementId::ModeGridIcon(i));
             let label = rect(ElementId::ModeGridLabel(i));
-            assert!(((icon.y - tile.y) - (tile.y + tile.h - label.y - label.h)).abs() < 0.01);
+            assert_eq!((icon.w, icon.h), (22., 22.));
+            assert_eq!(icon.x, tile.x + 32.);
+            assert_eq!(icon.y, tile.y + 17.);
+            assert_eq!(label.y, tile.y + 51.);
         }
         assert!(!scene.iter().any(|item| item.id == ElementId::Cover));
         u.skin = SurfaceSkin::WarmPaper;

@@ -15,13 +15,15 @@ use windows::Win32::Storage::FileSystem::{
     MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
 
-pub const TASKS_SCHEMA_VERSION: u32 = 1;
+pub const TASKS_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedTask {
     pub id: u64,
     pub title: String,
     pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -29,6 +31,8 @@ struct TaskItemDto {
     id: u64,
     title: String,
     done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    due: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -84,6 +88,7 @@ pub fn load_tasks_from_path(path: &Path) -> Result<Vec<PersistedTask>, String> {
             id: item.id,
             title: item.title,
             done: item.done,
+            due: item.due,
         })
         .collect())
 }
@@ -97,17 +102,6 @@ pub fn save_tasks(items: &[PersistedTask]) -> Result<(), String> {
 /// Atomically saves tasks to `path`: creates parent directory, writes `<path>.tmp`,
 /// flushes and syncs to disk, then replaces `path` with `MoveFileExW`.
 pub fn save_tasks_to_path(path: &Path, items: &[PersistedTask]) -> Result<(), String> {
-    if path.as_os_str().is_empty() {
-        return Err("tasks file path is empty".to_string());
-    }
-
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("failed to create tasks directory: {err}"))?;
-        }
-    }
-
     let dto = TasksFileDto {
         version: TASKS_SCHEMA_VERSION,
         items: items
@@ -116,6 +110,7 @@ pub fn save_tasks_to_path(path: &Path, items: &[PersistedTask]) -> Result<(), St
                 id: item.id,
                 title: item.title.clone(),
                 done: item.done,
+                due: item.due,
             })
             .collect(),
     };
@@ -124,17 +119,27 @@ pub fn save_tasks_to_path(path: &Path, items: &[PersistedTask]) -> Result<(), St
         .map_err(|err| format!("failed to serialize tasks: {err}"))?;
     body.push('\n');
 
+    atomic_write(path, body.as_bytes()).map_err(|err| err.to_string())
+}
+
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
     let tmp = append_suffix(path, ".tmp");
     let write_result = (|| -> std::io::Result<()> {
         let mut f = fs::File::create(&tmp)?;
-        f.write_all(body.as_bytes())?;
+        f.write_all(bytes)?;
         f.flush()?;
-        let _ = f.sync_all();
+        f.sync_all()?;
         Ok(())
     })();
     if let Err(err) = write_result {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("failed to write temporary tasks file: {err}"));
+        return Err(err);
     }
 
     let moved = unsafe {
@@ -148,7 +153,7 @@ pub fn save_tasks_to_path(path: &Path, items: &[PersistedTask]) -> Result<(), St
     };
     if let Err(err) = moved {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("failed to replace tasks file atomically: {err}"));
+        return Err(err.into());
     }
 
     Ok(())
@@ -182,11 +187,13 @@ mod tests {
                 id: 1,
                 title: "UX audit".to_string(),
                 done: false,
+                due: None,
             },
             PersistedTask {
                 id: 2,
                 title: "Ship Phase 1".to_string(),
                 done: true,
+                due: None,
             },
         ];
 
@@ -195,12 +202,26 @@ mod tests {
         assert!(!append_suffix(&path, ".tmp").exists());
 
         let text = fs::read_to_string(&path).expect("read saved file");
-        assert!(text.contains("\"version\": 1"));
+        assert!(text.contains("\"version\": 2"));
         assert!(text.contains("\"UX audit\""));
 
         let loaded = load_tasks_from_path(&path).expect("load succeeds");
         assert_eq!(loaded, items);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_order_and_persists_optional_due_date() {
+        let dir = temp_test_dir("migration");
+        let path = dir.join("tasks.json");
+        fs::write(&path, br#"{"version":1,"items":[{"id":8,"title":"First","done":true},{"id":3,"title":"Second","done":false}]}"#).unwrap();
+        let mut tasks = load_tasks_from_path(&path).unwrap();
+        assert_eq!(tasks.iter().map(|task| task.id).collect::<Vec<_>>(), [8, 3]);
+        assert!(tasks[0].done && tasks.iter().all(|task| task.due.is_none()));
+        tasks[1].due = Some(1797868800);
+        save_tasks_to_path(&path, &tasks).unwrap();
+        assert_eq!(load_tasks_from_path(&path).unwrap(), tasks);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -239,12 +260,14 @@ mod tests {
                     format!("Task #{id}")
                 },
                 done: id % 3 == 0,
+                due: None,
             })
             .collect();
         items.push(PersistedTask {
             id: 65,
             title: String::new(),
             done: false,
+            due: None,
         });
 
         save_tasks_to_path(&path, &items).expect("save succeeds");

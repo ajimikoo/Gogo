@@ -7,8 +7,8 @@
 pub mod device;
 pub mod music;
 pub mod notes;
-pub mod tasks;
 pub mod time;
+pub mod today;
 
 use crate::core::model::{AppEffects, AppEvent, AppState, PanelMode, PanelTab, VisualState};
 use crate::runtime::lifecycle::WidgetLifecycle;
@@ -18,8 +18,8 @@ use crate::runtime::scheduler::{DeadlineScheduler, TaskPriority};
 pub use device::DeviceWidget;
 pub use music::MusicWidget;
 pub use notes::NotesWidget;
-pub use tasks::TasksWidget;
 pub use time::TimeWidget;
+pub use today::TodayWidget;
 
 /// Win32 timer ID backing the unified `DeadlineScheduler`.
 pub const SCHEDULER_TIMER_ID: usize = 8;
@@ -40,6 +40,8 @@ pub enum ShellTaskId {
     CompositorSettle,
     PomodoroChime,
     SaveNote,
+    TodayBoundary,
+    CalendarSync,
 }
 
 /// Typed, collision-free scheduler task key for both shell and widget-owned work.
@@ -60,6 +62,8 @@ pub fn shell_task_priority(id: ShellTaskId) -> TaskPriority {
         | ShellTaskId::StateMachineDeadline
         | ShellTaskId::Recovery
         | ShellTaskId::PomodoroChime
+        | ShellTaskId::TodayBoundary
+        | ShellTaskId::CalendarSync
         | ShellTaskId::SaveNote => TaskPriority::Background,
     }
 }
@@ -167,7 +171,7 @@ pub struct BuiltInWidgets {
     pub music: MusicWidget,
     pub time: TimeWidget,
     pub device: DeviceWidget,
-    pub tasks: TasksWidget,
+    pub today: TodayWidget,
     pub notes: NotesWidget,
 }
 
@@ -177,7 +181,7 @@ impl BuiltInWidgets {
             music: MusicWidget::new(),
             time: TimeWidget::new(),
             device: DeviceWidget::new(),
-            tasks: TasksWidget::new(),
+            today: TodayWidget::new(),
             notes: NotesWidget,
         }
     }
@@ -195,7 +199,7 @@ impl BuiltInWidgets {
             &self.music,
             &self.time,
             &self.device,
-            &self.tasks,
+            &self.today,
             &self.notes,
         ]
     }
@@ -216,7 +220,7 @@ impl WidgetRuntime {
         rt.register(Box::new(MusicWidget::new()));
         rt.register(Box::new(TimeWidget::new()));
         rt.register(Box::new(DeviceWidget::new()));
-        rt.register(Box::new(TasksWidget::new()));
+        rt.register(Box::new(TodayWidget::new()));
         rt.register(Box::new(NotesWidget));
         rt
     }

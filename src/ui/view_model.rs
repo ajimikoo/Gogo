@@ -100,11 +100,7 @@ pub struct UiLayout {
     pub presets: [UiRect; 3],
     pub pomodoro_modes: [UiRect; 2],
     pub done_actions: [UiRect; 2],
-    pub task_input: UiRect,
-    pub task_submit: UiRect,
     pub task_clear_done: UiRect,
-    pub task_rows: [UiRect; 4],
-    pub task_deletes: [UiRect; 4],
 }
 
 impl Default for UiLayout {
@@ -178,11 +174,7 @@ impl UiLayout {
             presets: g.presets.map(rel),
             pomodoro_modes: g.pomodoro_modes.map(rel),
             done_actions: g.done_actions.map(rel),
-            task_input: rel(g.task_input),
-            task_submit: rel(g.task_submit),
             task_clear_done: rel(g.task_clear_done),
-            task_rows: g.task_rows.map(rel),
-            task_deletes: g.task_deletes.map(rel),
         }
     }
 }
@@ -446,6 +438,14 @@ pub struct UiState {
     pub shape: i32,
     /// 0 Music, 1 Time, 2 Device, 3 Tasks, 4 Notes.
     pub active_tab: i32,
+    pub compact_today: Option<crate::core::today::CompactToday>,
+    pub today: crate::core::layout::TodayRects,
+    pub today_tab: crate::core::today::TodayTab,
+    pub agenda: Vec<crate::core::today::Occurrence>,
+    pub agenda_now: i64,
+    pub calendar_syncing: bool,
+    pub calendar_status: Option<bool>,
+    pub calendar_synced_at: Option<i64>,
     pub tasks: crate::core::tasks::TaskListState,
     pub notes: Option<NotesView>,
 
@@ -548,6 +548,14 @@ impl Default for UiState {
             visual_state: visual_state::HIDDEN,
             shape: 0,
             active_tab: 0,
+            compact_today: None,
+            today: Default::default(),
+            today_tab: Default::default(),
+            agenda: Vec::new(),
+            agenda_now: 0,
+            calendar_syncing: false,
+            calendar_status: None,
+            calendar_synced_at: None,
             tasks: Default::default(),
             notes: None,
             canvas_w: 480.0,

@@ -432,9 +432,9 @@ impl Renderer {
                             }
                             PanelTab::Tasks => {
                                 if en {
-                                    "Tasks"
+                                    "Today"
                                 } else {
-                                    "Tugas"
+                                    "Hari Ini"
                                 }
                             }
                         },
@@ -470,6 +470,8 @@ impl Renderer {
                     MUTED,
                     false,
                 );
+                self.head(390., if en { "Today" } else { "Hari Ini" });
+                self.group(405., 56., &[if en { "Calendars" } else { "Kalender" }]);
             }
             SettingsTab::Behavior => {
                 self.head(74., &l.sec_interaction);
@@ -735,6 +737,13 @@ pub(super) fn caption(h: &WindowHost, s: &SettingsState, id: i32) -> String {
         ID_TAB_WIDGET => &l.tab_widget,
         ID_TAB_BEHAVIOR => &l.tab_behavior,
         ID_TAB_ABOUT => &l.tab_about,
+        ID_TODAY_CALENDARS => {
+            if s.language == 0 {
+                "Pengaturan kalender"
+            } else {
+                "Calendar sources"
+            }
+        }
         ID_BTN_RESET => {
             if en {
                 "Reset defaults"

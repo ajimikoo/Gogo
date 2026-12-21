@@ -153,7 +153,14 @@ impl StateMachine {
                     || self.state.power_visible()
                     || (self.state.config.lyrics_enabled && self.state.media.is_some())
                     || self.state.media.as_ref().is_some_and(|m| m.playing)
-                    || (!self.state.config.hide_when_idle && self.state.tasks.remaining_count() > 0)
+                    || self.state.compact_today().is_some_and(|activity| {
+                        !self.state.config.hide_when_idle
+                            || matches!(
+                                activity,
+                                super::today::CompactToday::Join
+                                    | super::today::CompactToday::Agenda
+                            )
+                    })
                 {
                     return VisualState::CompactMusic;
                 }
@@ -173,7 +180,13 @@ impl StateMachine {
         if self.state.timer.running
             || self.state.power_visible()
             || self.state.media.is_some()
-            || (!self.state.config.hide_when_idle && self.state.tasks.remaining_count() > 0)
+            || self.state.compact_today().is_some_and(|activity| {
+                !self.state.config.hide_when_idle
+                    || matches!(
+                        activity,
+                        super::today::CompactToday::Join | super::today::CompactToday::Agenda
+                    )
+            })
         {
             return VisualState::CompactMusic;
         }
@@ -1791,6 +1804,13 @@ impl StateMachine {
                 }
             }
             // ---- Quick Tasks / Mini Checklist ----
+            AppEvent::TaskSave(id, title, due) => {
+                if self.state.tasks.save_task(*id, title, *due) {
+                    fx.visual_changed = true;
+                    fx.tasks_dirty = true;
+                    fx.needs_redraw = true;
+                }
+            }
             AppEvent::TaskAdd(title) => {
                 let before = (
                     self.state

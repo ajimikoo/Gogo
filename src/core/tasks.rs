@@ -13,6 +13,8 @@ pub struct TaskItem {
     pub id: u64,
     pub title: String,
     pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,10 +114,47 @@ impl TaskListState {
                 id,
                 title: clean,
                 done: false,
+                due: None,
             },
         );
         self.scroll_offset = 0;
         true
+    }
+
+    pub fn save_task(&mut self, id: Option<u64>, title: &str, due: Option<i64>) -> bool {
+        if let Some(id) = id {
+            let title = sanitize_title(title);
+            let Some(item) = self.items.iter_mut().find(|item| item.id == id) else {
+                return false;
+            };
+            if title.is_empty() {
+                return false;
+            }
+            item.title = title;
+            item.due = due;
+        } else {
+            if !self.add_task(title) {
+                return false;
+            }
+            self.items[0].due = due;
+        }
+        true
+    }
+
+    pub fn visible_ordered(&self) -> impl Iterator<Item = &TaskItem> {
+        let mut items: Vec<_> = self.items.iter().collect();
+        // Keep the persisted order within the undated and completed groups.
+        items.sort_by_key(|task| {
+            (
+                task.done,
+                !task.done && task.due.is_none(),
+                if task.done { None } else { task.due },
+            )
+        });
+        items
+            .into_iter()
+            .skip(self.scroll_offset.min(self.max_scroll_offset()))
+            .take(VISIBLE_TASK_ROWS)
     }
 
     pub fn toggle_task(&mut self, id: u64) -> bool {
@@ -382,16 +421,19 @@ mod tests {
                 id: 5,
                 title: "  Keep me  ".into(),
                 done: false,
+                due: None,
             },
             TaskItem {
                 id: 99,
                 title: "   ".into(),
                 done: true,
+                due: None,
             },
             TaskItem {
                 id: 12,
                 title: "Also keep".into(),
                 done: true,
+                due: None,
             },
         ];
         for i in 0..25 {
@@ -399,6 +441,7 @@ mod tests {
                 id: 20 + i,
                 title: format!("Extra {i}"),
                 done: false,
+                due: None,
             });
         }
         state.replace_items(items);
@@ -417,11 +460,13 @@ mod tests {
                 id: 5,
                 title: "First".into(),
                 done: false,
+                due: None,
             },
             TaskItem {
                 id: 5,
                 title: "Second".into(),
                 done: false,
+                due: None,
             },
         ]);
         let dup_ids: HashSet<u64> = dup_state.items.iter().map(|t| t.id).collect();
@@ -438,11 +483,13 @@ mod tests {
                 id: 0,
                 title: "Zero".into(),
                 done: false,
+                due: None,
             },
             TaskItem {
                 id: 1,
                 title: "One".into(),
                 done: false,
+                due: None,
             },
         ]);
         let zero_ids: HashSet<u64> = zero_state.items.iter().map(|t| t.id).collect();

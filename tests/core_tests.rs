@@ -579,7 +579,7 @@ fn device_and_time_and_grid_hit_targets() {
         false,
         false,
     );
-    assert!((grid.metrics.height - 156.0).abs() < 0.01);
+    assert!((grid.metrics.height - 154.0).abs() < 0.01);
     for i in 0..3 {
         let cell = grid.grid_cells[i];
         assert_eq!(

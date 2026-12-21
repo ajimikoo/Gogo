@@ -1,4 +1,4 @@
-//! Quick Tasks / Mini Checklist widget domain module.
+//! Today widget metadata and lifecycle.
 //!
 //! Purely event-driven with zero background polling or idle timer wakeups.
 
@@ -11,17 +11,17 @@ use crate::widgets::{
 };
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct TasksWidget;
+pub struct TodayWidget;
 
-impl TasksWidget {
+impl TodayWidget {
     pub const fn new() -> Self {
         Self
     }
 }
 
-impl IslandWidget for TasksWidget {
+impl IslandWidget for TodayWidget {
     fn id(&self) -> WidgetId {
-        WidgetId("tasks")
+        WidgetId("today")
     }
 
     fn metadata(&self) -> WidgetDescriptor {
@@ -50,7 +50,7 @@ impl IslandWidget for TasksWidget {
             compact_width: 190.0,
             compact_height: 36.0,
             expanded_width: 412.0,
-            expanded_height: 272.0,
+            expanded_height: 292.0,
         }
     }
 
@@ -66,7 +66,7 @@ impl IslandWidget for TasksWidget {
         _ctx: ScheduleContext,
         _out: &mut Vec<WidgetScheduleEntry>,
     ) {
-        // Quick Tasks never polls: zero idle timer wakeups.
+        // Calendar deadlines are owned by the app alongside the calendar worker.
     }
 }
 
@@ -75,8 +75,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tasks_widget_never_schedules_timers() {
-        let widget = TasksWidget::new();
+    fn today_widget_never_schedules_timers() {
+        let widget = TodayWidget::new();
         let state = AppState {
             visual_state: VisualState::Expanded,
             active_mode: PanelMode::Today,
@@ -94,8 +94,8 @@ mod tests {
     }
 
     #[test]
-    fn tasks_widget_lifecycle_matches_today_panel_visibility() {
-        let widget = TasksWidget::new();
+    fn today_widget_lifecycle_matches_today_panel_visibility() {
+        let widget = TodayWidget::new();
         let mut state = AppState::default();
         assert_eq!(widget.lifecycle(&state), WidgetLifecycle::Hidden);
 

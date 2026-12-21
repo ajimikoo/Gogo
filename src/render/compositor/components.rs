@@ -142,29 +142,10 @@ pub(super) enum ElementId {
     ModeGridLabel(u8),
 
     // Quick Tasks (Revision 2 — Zero Glow, Apple HIG)
-    TaskCompactRing,
-    TaskCompactCount,
-    TaskHeaderTitle,
-    TaskHeaderCount,
-    TaskClearDone,
-    TaskInputBg,
-    TaskInputPlus,
-    TaskInputText,
-    TaskInputCaret,
-    TaskSubmitBg,
-    TaskSubmitIcon,
-    TaskEmptyTitle,
-    TaskEmptySubtitle,
-    TaskAllDoneIcon,
-    TaskAllDoneTitle,
-    TaskAllDoneSubtitle,
-    TaskRowBg(u8),
+    TodayLabel(u8),
+    TodayPlate(u8),
+    TodayIcon(u8),
     TaskRowCheck(u8),
-    TaskRowTitle(u8),
-    TaskRowStrike(u8),
-    TaskRowDivider(u8),
-    TaskRowDelete(u8),
-    TaskScrollThumb,
     NotesTabs,
     NotesTabSelected,
     NotesTabLabel(u8),
@@ -274,11 +255,7 @@ impl ElementId {
                 | Self::HeaderClock
                 | Self::HudValue
                 | Self::MusicVolPct
-                | Self::TaskCompactCount
-                | Self::TaskHeaderCount
-                | Self::TaskInputText
                 | Self::ClipboardPreview(_)
-                | Self::TaskAllDoneSubtitle
         )
     }
 }
@@ -313,7 +290,13 @@ pub(super) enum GlyphKind {
     Device,
     Check,
     Break,
-    Tasks,
+    Calendar,
+    PickerMusic,
+    PickerFocus,
+    PickerNotes,
+    Gear,
+    MeetingCamera,
+    Flag,
     Notes,
     Copy,
     Plus,
@@ -1493,25 +1476,138 @@ pub(super) fn paint_glyph_dc(
                     sw24,
                 )?;
             }
-            GlyphKind::Tasks => {
-                // Monoline checklist icon (SF Symbols `checklist` style)
-                let sw = (1.75 * u).max(1.2 * dpi);
-                // Row 1 check
-                stroke24(&[(3.5, 6.2), (5.3, 8.0), (8.4, 4.6)], false, sw)?;
-                stroke24(&[(11.5, 6.3), (20.5, 6.3)], false, sw)?;
-                // Row 2 check
-                stroke24(&[(3.5, 12.2), (5.3, 14.0), (8.4, 10.6)], false, sw)?;
-                stroke24(&[(11.5, 12.3), (20.5, 12.3)], false, sw)?;
-                // Row 3 pending dot + line
-                dc.FillEllipse(
+            GlyphKind::PickerMusic => {
+                let sw = 1.45 * u;
+                for (x, y) in [(7.5, 18.), (15., 16.)] {
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: p24(x, y),
+                            radiusX: 2.3 * u,
+                            radiusY: 1.7 * u,
+                        },
+                        &brush,
+                    );
+                }
+                stroke24(&[(9., 18.), (9., 8.), (17., 5.8), (17., 16.)], false, sw)?;
+                stroke24(&[(9., 10.7), (17., 8.5)], false, sw)?;
+            }
+            GlyphKind::PickerFocus => {
+                dc.DrawEllipse(
                     &D2D1_ELLIPSE {
-                        point: p24(5.8, 18.2),
-                        radiusX: 1.35 * u,
-                        radiusY: 1.35 * u,
+                        point: p24(12., 12.),
+                        radiusX: 8.25 * u,
+                        radiusY: 8.25 * u,
+                    },
+                    &brush,
+                    1.45 * u,
+                    None,
+                );
+                stroke24(&[(12., 4.), (12., 12.), (20., 12.)], false, 1.45 * u)?;
+            }
+            GlyphKind::PickerNotes => {
+                let sw = u;
+                stroke24(
+                    &[(2.5, 2.5), (21.5, 2.5), (21.5, 21.5), (2.5, 21.5)],
+                    true,
+                    sw,
+                )?;
+                for y in [7.25, 12., 16.75] {
+                    stroke24(&[(2.5, y), (21.5, y)], false, sw)?;
+                }
+            }
+            GlyphKind::Gear => {
+                let points: Vec<_> = (0..32)
+                    .map(|i| {
+                        let angle = (i as f32 - 0.5) * std::f32::consts::TAU / 32.;
+                        let radius = if i % 4 < 2 { 10. } else { 7.3 };
+                        (12. + radius * angle.cos(), 12. + radius * angle.sin())
+                    })
+                    .collect();
+                stroke24(&points, true, 1.5 * u)?;
+                dc.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: p24(12., 12.),
+                        radiusX: 3.3 * u,
+                        radiusY: 3.3 * u,
+                    },
+                    &brush,
+                    1.5 * u,
+                    None,
+                );
+            }
+            GlyphKind::MeetingCamera => {
+                let rect = |left, top, right, bottom| D2D_RECT_F {
+                    left: p24(left, top).x,
+                    top: p24(left, top).y,
+                    right: p24(right, bottom).x,
+                    bottom: p24(right, bottom).y,
+                };
+                dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: rect(2., 5., 16., 19.),
+                        radiusX: 2. * u,
+                        radiusY: 2. * u,
                     },
                     &brush,
                 );
-                stroke24(&[(11.5, 18.2), (20.5, 18.2)], false, sw)?;
+                let path = factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                use windows::Win32::Graphics::Direct2D::Common::{
+                    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+                };
+                sink.BeginFigure(p24(17., 9.), D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLine(p24(23., 6.));
+                sink.AddLine(p24(23., 18.));
+                sink.AddLine(p24(17., 15.));
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                dc.FillGeometry(&path, &brush, None);
+            }
+            GlyphKind::Flag => {
+                stroke24(&[(5., 21.), (5., 3.)], false, 1.6 * u)?;
+                dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: p24(5., 3.).x,
+                            top: p24(5., 3.).y,
+                            right: p24(20., 13.).x,
+                            bottom: p24(20., 13.).y,
+                        },
+                        radiusX: 1.7 * u,
+                        radiusY: 1.7 * u,
+                    },
+                    &brush,
+                );
+            }
+            GlyphKind::Calendar => {
+                let sw = u.max(dpi);
+                dc.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: p24(2., 4.).x,
+                            top: p24(2., 4.).y,
+                            right: p24(22., 22.).x,
+                            bottom: p24(22., 22.).y,
+                        },
+                        radiusX: 4. * u,
+                        radiusY: 4. * u,
+                    },
+                    &brush,
+                    sw,
+                    None,
+                );
+                stroke24(&[(2., 10.), (22., 10.)], false, sw)?;
+                stroke24(&[(7., 2.), (7., 6.)], false, 1.5 * sw)?;
+                stroke24(&[(17., 2.), (17., 6.)], false, 1.5 * sw)?;
+                dc.FillRectangle(
+                    &D2D_RECT_F {
+                        left: p24(7., 13.).x,
+                        top: p24(7., 13.).y,
+                        right: p24(11., 17.).x,
+                        bottom: p24(11., 17.).y,
+                    },
+                    &brush,
+                );
             }
             GlyphKind::Plus => {
                 let sw = (1.9 * u).max(1.25 * dpi);

@@ -192,6 +192,27 @@ pub(super) fn run_snapshot_suite(app: &mut App, out_dir: &Path) -> Result<(), St
     capture(app, "extra_mode_grid")?;
     app.sm.handle_event(&ToggleModeGrid, t0 + 225);
 
+    app.sm.handle_event(&SetLanguage(Language::En), t0);
+    app.sm.handle_event(&SelectMode(PanelMode::Today), t0);
+    app.sm.handle_event(&ToggleModeGrid, t0);
+    capture(app, "today-picker-oled")?;
+    app.sm.handle_event(&ToggleModeGrid, t0);
+    capture(app, "today-agenda-empty")?;
+    let calendar = crate::core::today::parse_ics(b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:today-audit\nDTSTART:20261221T070000Z\nDTEND:20261221T073000Z\nSUMMARY:Design standup\nLOCATION:Google Meet\nURL:https://meet.google.com/abc-defg-hij\nEND:VEVENT\nEND:VCALENDAR")
+        .expect("valid Today fixture");
+    let wall = 1797836220;
+    app.sm.state_mut().agenda_now = wall;
+    app.sm.state_mut().agenda = crate::core::today::upcoming(&calendar, wall);
+    capture(app, "today-agenda-ready")?;
+    app.sm.state_mut().today_tab = crate::core::today::TodayTab::Tasks;
+    app.sm.state_mut().tasks.save_task(
+        None,
+        "Submit database report",
+        Some(crate::core::today::wall_now() + 900),
+    );
+    app.sm.state_mut().tasks.save_task(None, "Buy coffee", None);
+    capture(app, "today-tasks")?;
+
     // 09. Timer (Focus mode)
     app.sm.handle_event(&SelectMode(PanelMode::Focus), t0 + 230);
     app.sm.handle_event(&TimeSelectStopwatch(false), t0 + 230);

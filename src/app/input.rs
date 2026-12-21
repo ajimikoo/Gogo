@@ -4,7 +4,7 @@ use HitZone::*;
 
 impl App {
     fn activate(&mut self, z: HitZone) {
-        if self.activate_notes(z) {
+        if self.activate_today(z) || self.activate_notes(z) {
             return;
         }
         let Some(event) = zone_activation_event(z, self.sm.state()) else {
@@ -180,7 +180,7 @@ impl App {
                     && !s.mode_grid_open
                     && s.active_tab == PanelTab::Tasks
                     && s.tasks.total_count() > crate::core::tasks::VISIBLE_TASK_ROWS
-                    && matches!(zone, TaskRow(_) | HitZone::TaskDelete(_))
+                    && matches!(zone, TaskRow(_) | TodayEdit(3..=6))
                 {
                     if delta != 0 {
                         if (delta > 0 && self.task_wheel_accum < 0)
@@ -455,6 +455,21 @@ impl App {
             }
             VK_SPACE | VK_RETURN if self.focus.is_control() => self.activate(self.focus),
             VK_SPACE | VK_RETURN if s.mode_grid_open => self.dispatch(GridConfirmFocused),
+            VK_LEFT | VK_RIGHT
+                if s.mode_grid_open && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 =>
+            {
+                let from = if self.focus.is_grid_cell_zone() {
+                    self.focus.grid_cell_index()
+                } else {
+                    s.grid_focus_idx
+                };
+                let step = if key == VK_LEFT { -1 } else { 1 };
+                let to = (from + step).clamp(0, s.grid_modes.len() as i32 - 1);
+                self.focus = Outside;
+                self.dispatch(MoveWidget(from as usize, to as usize));
+                self.sm.state_mut().grid_keyboard_focus = true;
+                self.draw();
+            }
             VK_LEFT | VK_RIGHT if s.mode_grid_open => {
                 self.focus = Outside;
                 self.dispatch(GridNavigate(if key == VK_LEFT { -1 } else { 1 }))
@@ -480,6 +495,13 @@ impl App {
                     }
                     _ => self.dispatch(CycleModeStep(dir)),
                 }
+            }
+            VK_PRIOR | VK_NEXT
+                if s.active_tab == PanelTab::Tasks
+                    && s.today_tab == crate::core::today::TodayTab::Tasks
+                    && !s.mode_grid_open =>
+            {
+                self.dispatch(TaskScrollDelta(if key == VK_PRIOR { -4 } else { 4 }));
             }
             VK_1 => self.dispatch(SelectTab(PanelTab::Music)),
             VK_2 => self.dispatch(SelectTab(PanelTab::Time)),
@@ -547,6 +569,11 @@ impl App {
                 }
                 TaskKey::Shell(ShellTaskId::CompositorSettle) => {
                     self.overlay.compositor_settle_region();
+                }
+                TaskKey::Shell(ShellTaskId::TodayBoundary) => self.refresh_today(),
+                TaskKey::Shell(ShellTaskId::CalendarSync) => {
+                    self.start_calendar_sync();
+                    self.refresh_today();
                 }
                 TaskKey::Shell(ShellTaskId::SaveNote) => {
                     self.flush_note();
@@ -702,7 +729,11 @@ impl App {
                 let _ = self.position();
                 self.sync_foreground_window_state();
             }
-            WM_TIMECHANGE | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => self.system_update(),
+            WM_TIMECHANGE => {
+                self.system_update();
+                self.refresh_today();
+            }
+            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => self.system_update(),
             WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
                 match (id, w.0 as u32) {
                     (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => {
@@ -735,6 +766,7 @@ impl App {
                         }
                         self.system_update();
                         self.maybe_auto_check_updates();
+                        self.resume_today();
                     }
                     _ => {
                         if let Some(sys) = &self.services {
@@ -744,6 +776,7 @@ impl App {
                 }
                 return Some(1);
             }
+            TODAY => self.today_message(),
             FOREGROUND => self.sync_foreground_window_state(),
             FOREGROUND_ACTIVATED => {
                 self.sync_foreground_window_state();
@@ -764,6 +797,7 @@ impl App {
             SETTINGS => {
                 for a in ACTIONS.with(|q| q.take()) {
                     match a {
+                        SettingsAction::OpenTodayCalendars => self.open_calendars(),
                         SettingsAction::Close => {
                             if let Some(win) = &mut self.settings {
                                 win.hide();
@@ -1343,6 +1377,35 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
             )?;
         }
     }
+    let g = geom();
+    click_rect(g.header_mode_hit, g.dpi_scale);
+    unsafe {
+        SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RIGHT.0 as usize)), None);
+        SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0 as usize)), None);
+    }
+    check(
+        |s| {
+            s.active_mode == PanelMode::Today && s.today_tab == crate::core::today::TodayTab::Agenda
+        },
+        "keyboard opens Today Agenda",
+    )?;
+    let g = geom();
+    click_rect(g.today.tabs[1], g.dpi_scale);
+    check(
+        |s| s.today_tab == crate::core::today::TodayTab::Tasks,
+        "Today Tasks segment",
+    )?;
+    APP.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let app = slot.as_mut().unwrap();
+        app.dispatch(TaskSave(None, "Test checklist".into(), None));
+    });
+    let g = geom();
+    click_rect(g.task_rows[0], g.dpi_scale);
+    check(|s| s.tasks.completed_count() == 1, "Today task complete")?;
+    let g = geom();
+    click_rect(g.task_clear_done, g.dpi_scale);
+    check(|s| s.tasks.items.is_empty(), "Today clear completed")?;
     let g = geom();
     click_rect(g.header_mode_hit, g.dpi_scale);
     let g = geom();

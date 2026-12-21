@@ -32,14 +32,7 @@ pub fn snapshot_with_target(
             let acc = mode.accent();
             GridModeView {
                 kind: mode as i32,
-                name: if mode == PanelMode::Focus {
-                    "Pomodoro"
-                } else if mode == PanelMode::Today {
-                    strings.tasks_title
-                } else {
-                    strings.mode_names[m_idx]
-                }
-                .into(),
+                name: strings.mode_names[m_idx].into(),
                 accent: (acc.r, acc.g, acc.b),
                 selected: mode == s.active_mode,
                 focused: s.grid_keyboard_focus && s.grid_focus_idx == idx as i32,
@@ -65,11 +58,7 @@ pub fn snapshot_with_target(
         multi_session: s.has_multi_sessions(),
         mode_grid_open: s.mode_grid_open,
         pages_visible: s.pages_until.is_some_and(|end| now < end),
-        active_mode_name: if s.active_mode == PanelMode::Today {
-            strings.tasks_title.into()
-        } else {
-            strings.mode_names[mode_idx].into()
-        },
+        active_mode_name: strings.mode_names[mode_idx].into(),
         skin: if s.high_contrast {
             SurfaceSkin::AppleOled
         } else {
@@ -97,6 +86,14 @@ pub fn snapshot_with_target(
         shape: c.shape as i32,
         active_tab: s.active_tab as i32,
         tasks: s.tasks.clone(),
+        compact_today: s.compact_today(),
+        today: target.today,
+        today_tab: s.today_tab,
+        agenda: s.agenda.iter().take(3).cloned().collect(),
+        agenda_now: s.agenda_now,
+        calendar_syncing: s.calendar_syncing,
+        calendar_status: s.calendar_status,
+        calendar_synced_at: s.calendar_synced_at,
         notes: s.notes_visible().then(|| crate::ui::view_model::NotesView {
             state: s.notes.clone(),
             rects: target.notes,

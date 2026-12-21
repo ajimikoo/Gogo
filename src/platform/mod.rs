@@ -14,3 +14,4 @@ pub mod updater;
 pub mod win_util;
 
 pub mod display;
+pub mod today_store;
