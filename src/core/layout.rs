@@ -42,8 +42,8 @@ pub const TASKS_ALL_DONE_HEIGHT_DIP: f32 = 104.0;
 pub const TASKS_ROW_HEIGHT_DIP: f32 = 37.0;
 pub const TASKS_ACTIVE_HEIGHT_DIP: f32 = 272.0;
 pub const TASKS_BASE_HEIGHT_DIP: f32 = 124.0;
-pub const TODAY_TASK_COMPOSER_HEIGHT_DIP: f32 = 236.0;
-pub const TODAY_EVENT_COMPOSER_HEIGHT_DIP: f32 = 328.0;
+pub const TODAY_TASK_COMPOSER_HEIGHT_DIP: f32 = 240.0;
+pub const TODAY_EVENT_COMPOSER_HEIGHT_DIP: f32 = 334.0;
 pub const WIDE_LYRICS_WIDTH_DIP: f32 = 624.;
 pub const IDLE_WIDTH_DIP: f32 = 116.;
 pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 190.;
@@ -458,6 +458,7 @@ pub struct OverlayGeometry {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TodayRects {
+    pub body: RectDip,
     pub tabs: [RectDip; 2],
     pub add: RectDip,
     pub empty_add: RectDip,
@@ -1359,16 +1360,17 @@ pub fn compute_geometry_for_state_with_width(
             width: w * f,
             height: h * f,
         };
+        g.today.body = body;
         if state.today_composer.is_open() {
             g.today.composer_open = true;
             if state.today_composer.is_task() {
                 g.today.composer_fields[0] = rect(22., 85., 368., 32.);
                 g.today.composer_fields[1] = rect(22., 139., 368., 32.);
                 if state.today_composer.is_editing() {
-                    g.today.composer_delete = rect(22., 192., 72., 30.);
+                    g.today.composer_delete = rect(22., 196., 72., 30.);
                 }
-                g.today.composer_cancel = rect(236., 192., 70., 30.);
-                g.today.composer_save = rect(314., 192., 76., 30.);
+                g.today.composer_cancel = rect(236., 196., 70., 30.);
+                g.today.composer_save = rect(314., 196., 76., 30.);
             } else {
                 g.today.composer_fields[0] = rect(22., 83., 368., 30.);
                 g.today.composer_fields[1] = rect(22., 134., 178., 30.);
@@ -1376,10 +1378,10 @@ pub fn compute_geometry_for_state_with_width(
                 g.today.composer_fields[3] = rect(22., 185., 368., 30.);
                 g.today.composer_fields[4] = rect(22., 236., 368., 30.);
                 if state.today_composer.is_editing() {
-                    g.today.composer_delete = rect(22., 285., 72., 30.);
+                    g.today.composer_delete = rect(22., 290., 72., 30.);
                 }
-                g.today.composer_cancel = rect(236., 285., 70., 30.);
-                g.today.composer_save = rect(314., 285., 76., 30.);
+                g.today.composer_cancel = rect(236., 290., 70., 30.);
+                g.today.composer_save = rect(314., 290., 76., 30.);
             }
         } else {
             g.today.tabs = [rect(22., 44., 103., 30.), rect(125., 44., 103., 30.)];
@@ -1393,9 +1395,14 @@ pub fn compute_geometry_for_state_with_width(
                         g.today.join = rect(291., 133., 87., 29.);
                     }
                     for (i, event) in state.agenda.iter().take(3).enumerate() {
-                        if event.uid.starts_with("manual:") {
+                        if event.editable {
                             g.today.edit_events[i] = if i == 0 {
-                                rect(22., 88., 263., 84.)
+                                rect(
+                                    22.,
+                                    88.,
+                                    if g.today.join.width > 0. { 263. } else { 368. },
+                                    84.,
+                                )
                             } else {
                                 rect(22., 174. + (i - 1) as f32 * 37., 368., 37.)
                             };
@@ -2081,6 +2088,8 @@ mod tests {
                 location: String::new(),
                 link: String::new(),
                 active_field: 0,
+                caret: 4,
+                all_selected: false,
                 error: None,
             };
             let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);

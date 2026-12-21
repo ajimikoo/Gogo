@@ -14,7 +14,11 @@ use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+fn default_can_write() -> bool {
+    true
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CalendarStore {
     pub tab: TodayTab,
@@ -24,23 +28,76 @@ pub struct CalendarStore {
     pub auto_sync: bool,
     pub synced_at: Option<i64>,
     credential: Vec<u8>,
+    #[serde(skip, default = "default_can_write")]
+    can_write: bool,
+}
+
+impl Default for CalendarStore {
+    fn default() -> Self {
+        Self {
+            tab: TodayTab::default(),
+            manual: Vec::new(),
+            imported: Vec::new(),
+            subscribed: Vec::new(),
+            auto_sync: false,
+            synced_at: None,
+            credential: Vec::new(),
+            can_write: true,
+        }
+    }
 }
 
 impl CalendarStore {
     pub fn load() -> Self {
-        std::fs::read(path())
-            .ok()
-            .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or_default()
+        Self::load_from(&path())
+    }
+
+    fn load_from(file: &Path) -> Self {
+        match std::fs::read(file) {
+            Ok(bytes) => match serde_json::from_slice::<Self>(&bytes) {
+                Ok(mut store) => {
+                    store.can_write = true;
+                    store
+                }
+                Err(_) => Self {
+                    can_write: false,
+                    ..Self::default()
+                },
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(_) => Self {
+                can_write: false,
+                ..Self::default()
+            },
+        }
     }
 
     pub fn save(&self) -> bool {
+        self.save_to(&path())
+    }
+
+    fn save_to(&self, file: &Path) -> bool {
+        if !self.can_write {
+            return false;
+        }
         serde_json::to_vec(self)
-            .is_ok_and(|bytes| super::tasks_store::atomic_write(&path(), &bytes).is_ok())
+            .is_ok_and(|bytes| super::tasks_store::atomic_write(file, &bytes).is_ok())
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.can_write
     }
 
     pub fn has_subscription(&self) -> bool {
         !self.credential.is_empty()
+    }
+
+    pub fn decrypt_credential(credential: &[u8]) -> Option<String> {
+        String::from_utf8(dpapi(credential, false)?).ok()
+    }
+
+    pub fn decrypt_failed(&self) -> bool {
+        !self.credential.is_empty() && Self::decrypt_credential(&self.credential).is_none()
     }
 
     pub fn set_subscription(&mut self, value: &str) -> bool {
@@ -64,7 +121,7 @@ impl CalendarStore {
     }
 
     pub fn fetch(&self) -> Option<Vec<Event>> {
-        let url = String::from_utf8(dpapi(&self.credential, false)?).ok()?;
+        let url = Self::decrypt_credential(&self.credential)?;
         let bytes = fetch(&url)?;
         parse_ics(&bytes)
     }
@@ -97,10 +154,15 @@ pub fn import(path: &Path) -> Option<Vec<Event>> {
     parse_ics(&body)
 }
 
-fn subscription_url(value: &str) -> Option<String> {
-    let url = value
-        .strip_prefix("webcal://")
-        .map_or_else(|| value.to_owned(), |rest| format!("https://{rest}"));
+pub fn subscription_url(value: &str) -> Option<String> {
+    let url = if value
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("webcal://"))
+    {
+        format!("https://{}", &value[9..])
+    } else {
+        value.to_owned()
+    };
     let (_, path) = https_parts(&url)?;
     // Some private calendar endpoints omit the file extension.
     (!path.contains('#')).then_some(url)
@@ -264,11 +326,44 @@ mod tests {
     #[test]
     fn private_url_stays_out_of_serialized_cache() {
         let mut store = CalendarStore::default();
+        assert!(store.can_write());
         let secret = "https://example.test/private-test-token.ics";
         assert!(store.set_subscription(secret));
         let bytes = serde_json::to_string(&store).unwrap();
         assert!(!bytes.contains(secret));
         let loaded: CalendarStore = serde_json::from_str(&bytes).unwrap();
-        assert_eq!(dpapi(&loaded.credential, false).unwrap(), secret.as_bytes());
+        assert!(loaded.can_write());
+        assert!(!loaded.decrypt_failed());
+        assert_eq!(
+            CalendarStore::decrypt_credential(&loaded.credential).as_deref(),
+            Some(secret)
+        );
+    }
+
+    #[test]
+    fn corrupt_store_disables_save_and_detects_decrypt_failure() {
+        let dir =
+            std::env::temp_dir().join(format!("gogo_today_store_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("today.json");
+        std::fs::write(&file, b"{corrupt json").unwrap();
+
+        let loaded = CalendarStore::load_from(&file);
+        assert!(!loaded.can_write());
+        assert!(!loaded.save_to(&file));
+        assert_eq!(std::fs::read(&file).unwrap(), b"{corrupt json");
+
+        let missing = CalendarStore::load_from(&dir.join("missing.json"));
+        assert!(missing.can_write());
+
+        let bad_cred = CalendarStore {
+            credential: vec![1, 2, 3, 4],
+            ..Default::default()
+        };
+        assert!(bad_cred.decrypt_failed());
+        assert!(CalendarStore::decrypt_credential(&bad_cred.credential).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

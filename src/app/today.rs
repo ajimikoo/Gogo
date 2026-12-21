@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    core::today::{self, TodayComposer, TodayTab},
+    core::today::{self, TodayComposer, TodayComposerError, TodayTab},
     platform::today_store::{self, CalendarStore},
     ui::today_dialog,
 };
@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use windows::core::PCWSTR;
 
 const SYNC_INTERVAL_MS: u64 = 30 * 60 * 1000;
+const MAX_IMPORTED_EVENTS: usize = 4096;
 
 pub(super) struct Host {
     store: CalendarStore,
@@ -22,6 +23,7 @@ pub(super) struct Host {
     feedback: CalendarFeedback,
     initialized: bool,
     previous_foreground: HWND,
+    composer_focused: bool,
 }
 
 enum JobResult {
@@ -49,6 +51,7 @@ impl Host {
             feedback: CalendarFeedback::None,
             initialized: enabled,
             previous_foreground: HWND::default(),
+            composer_focused: false,
         }
     }
 
@@ -57,14 +60,20 @@ impl Host {
         if ok {
             self.store = next;
         }
-        self.status = Some(ok);
         ok
     }
 
     pub(super) fn project(&self, state: &mut AppState) {
         state.today_tab = self.store.tab;
         state.agenda_now = today::wall_now();
-        state.agenda = today::upcoming(self.store.events(), state.agenda_now);
+        let other: Vec<_> = self
+            .store
+            .subscribed
+            .iter()
+            .chain(&self.store.imported)
+            .cloned()
+            .collect();
+        state.agenda = today::upcoming_marked(&self.store.manual, &other, state.agenda_now);
         state.calendar_syncing = self.syncing || self.importing;
         state.calendar_status = self.status;
         state.calendar_synced_at = self.store.synced_at;
@@ -91,24 +100,33 @@ impl App {
         }
     }
 
-    pub(super) fn focus_today_composer(&mut self) {
+    pub(super) fn focus_today_composer(&mut self) -> bool {
         if self.services.is_none() {
-            return;
+            return true;
         }
         unsafe {
             let previous = GetForegroundWindow();
+            // The overlay remains WS_EX_NOACTIVATE; only inline input opts into focus.
+            let _ = SetForegroundWindow(self.hwnd);
+            if GetForegroundWindow() != self.hwnd {
+                return false;
+            }
+            let _ = SetFocus(Some(self.hwnd));
+            if GetFocus() != self.hwnd {
+                if previous != self.hwnd && IsWindow(Some(previous)).as_bool() {
+                    let _ = SetForegroundWindow(previous);
+                }
+                return false;
+            }
             if previous != self.hwnd {
                 self.today.previous_foreground = previous;
             }
-            // The overlay remains WS_EX_NOACTIVATE; only inline input opts into focus.
-            let _ = SetForegroundWindow(self.hwnd);
-            if GetForegroundWindow() == self.hwnd {
-                let _ = SetFocus(Some(self.hwnd));
-            }
         }
+        true
     }
 
     pub(super) fn restore_today_focus(&mut self) {
+        self.today.composer_focused = false;
         let previous = std::mem::take(&mut self.today.previous_foreground);
         if self.services.is_none() || previous.0.is_null() {
             return;
@@ -127,7 +145,7 @@ impl App {
         self.pending_high_surrogate = None;
         self.sm.state_mut().today_composer = composer;
         self.focus = HitZone::Outside;
-        self.focus_today_composer();
+        self.today.composer_focused = self.focus_today_composer();
         self.refresh_today();
     }
 
@@ -136,6 +154,7 @@ impl App {
             return;
         }
         self.pending_high_surrogate = None;
+        self.today.composer_focused = false;
         self.sm.state_mut().today_composer = TodayComposer::None;
         self.focus = HitZone::Outside;
         if restore_focus {
@@ -153,7 +172,7 @@ impl App {
         self.pending_high_surrogate = None;
         self.sm.state_mut().today_composer.set_active_field(index);
         self.focus = HitZone::Outside;
-        self.focus_today_composer();
+        self.today.composer_focused = self.focus_today_composer();
         self.redraw_today();
     }
 
@@ -162,9 +181,22 @@ impl App {
         match composer {
             TodayComposer::None => return false,
             TodayComposer::Task { id, title, due, .. } => {
+                if id.is_none()
+                    && self.sm.state().tasks.total_count() >= crate::core::tasks::MAX_TASKS
+                {
+                    self.sm
+                        .state_mut()
+                        .today_composer
+                        .set_error(TodayComposerError::TaskLimitReached);
+                    self.redraw_today();
+                    return false;
+                }
                 let parsed = today::local_timestamp(&due);
                 if title.trim().is_empty() || (!due.trim().is_empty() && parsed.is_none()) {
-                    self.sm.state_mut().today_composer.set_error(true);
+                    self.sm
+                        .state_mut()
+                        .today_composer
+                        .set_error(TodayComposerError::InvalidInput);
                     self.redraw_today();
                     return false;
                 }
@@ -181,7 +213,10 @@ impl App {
             } => {
                 let Some(event) = today::Event::manual(uid, &title, &start, &end, &location, &link)
                 else {
-                    self.sm.state_mut().today_composer.set_error(true);
+                    self.sm
+                        .state_mut()
+                        .today_composer
+                        .set_error(TodayComposerError::InvalidInput);
                     self.redraw_today();
                     return false;
                 };
@@ -189,7 +224,14 @@ impl App {
                 next.manual.retain(|old| old.uid != event.uid);
                 next.manual.push(event);
                 if self.today.initialized {
-                    self.today.save(next);
+                    if !self.today.save(next) {
+                        self.sm
+                            .state_mut()
+                            .today_composer
+                            .set_error(TodayComposerError::SaveFailed);
+                        self.redraw_today();
+                        return false;
+                    }
                 } else {
                     self.today.store = next;
                 }
@@ -211,7 +253,14 @@ impl App {
                 let mut next = self.today.store.clone();
                 next.manual.retain(|old| old.uid != uid);
                 if self.today.initialized {
-                    self.today.save(next);
+                    if !self.today.save(next) {
+                        self.sm
+                            .state_mut()
+                            .today_composer
+                            .set_error(TodayComposerError::SaveFailed);
+                        self.redraw_today();
+                        return false;
+                    }
                 } else {
                     self.today.store = next;
                 }
@@ -241,9 +290,51 @@ impl App {
                 self.sm.state_mut().today_composer.step_field(shift);
                 self.redraw_today();
             }
+            VK_A if ctrl && !alt => {
+                self.pending_high_surrogate = None;
+                if self.sm.state_mut().today_composer.select_all() {
+                    self.redraw_today();
+                }
+            }
+            VK_BACK if ctrl && !alt => {
+                self.pending_high_surrogate = None;
+                if self.sm.state_mut().today_composer.delete_word_back() {
+                    self.redraw_today();
+                }
+            }
             VK_BACK => {
                 self.pending_high_surrogate = None;
                 if self.sm.state_mut().today_composer.pop_char() {
+                    self.redraw_today();
+                }
+            }
+            VK_DELETE => {
+                self.pending_high_surrogate = None;
+                if self.sm.state_mut().today_composer.delete_forward() {
+                    self.redraw_today();
+                }
+            }
+            VK_LEFT => {
+                self.pending_high_surrogate = None;
+                if self.sm.state_mut().today_composer.move_left() {
+                    self.redraw_today();
+                }
+            }
+            VK_RIGHT => {
+                self.pending_high_surrogate = None;
+                if self.sm.state_mut().today_composer.move_right() {
+                    self.redraw_today();
+                }
+            }
+            VK_HOME => {
+                self.pending_high_surrogate = None;
+                if self.sm.state_mut().today_composer.move_home() {
+                    self.redraw_today();
+                }
+            }
+            VK_END => {
+                self.pending_high_surrogate = None;
+                if self.sm.state_mut().today_composer.move_end() {
                     self.redraw_today();
                 }
             }
@@ -331,6 +422,10 @@ impl App {
                 return true;
             }
             HitZone::TodayRefresh => {
+                if !self.today.store.has_subscription() {
+                    self.open_settings_tab(SettingsTab::Today);
+                    return true;
+                }
                 self.start_calendar_sync();
                 self.sync_settings_window();
                 self.refresh_today();
@@ -373,7 +468,11 @@ impl App {
                 TodayComposer::open_task(None, String::new(), None)
             }
             HitZone::TodayEdit(index @ 0..=2) => {
-                let Some(event) = state.agenda.get(index as usize) else {
+                let Some(event) = state
+                    .agenda
+                    .get(index as usize)
+                    .filter(|event| event.editable)
+                else {
                     return true;
                 };
                 let Some(manual) = self
@@ -411,8 +510,10 @@ impl App {
                         next.subscribed = events;
                         next.synced_at = Some(today::wall_now());
                         if self.today.save(next) {
+                            self.today.status = Some(true);
                             self.today.feedback = CalendarFeedback::Synced;
                         } else {
+                            self.today.status = Some(false);
                             self.today.feedback = CalendarFeedback::SaveFailed;
                         }
                     } else {
@@ -427,20 +528,25 @@ impl App {
                 {
                     self.today.importing = false;
                     if let Some(events) = events {
+                        let wall = today::wall_now();
                         let count = events.len();
                         let mut next = self.today.store.clone();
                         let uids: std::collections::HashSet<_> =
                             events.iter().map(|event| event.uid.as_str()).collect();
+                        next.imported.retain(|event| {
+                            !uids.contains(event.uid.as_str()) && event.may_have_future(wall)
+                        });
                         next.imported
-                            .retain(|event| !uids.contains(event.uid.as_str()));
-                        next.imported.extend(events);
+                            .extend(events.into_iter().filter(|e| e.may_have_future(wall)));
+                        if next.imported.len() > MAX_IMPORTED_EVENTS {
+                            next.imported.truncate(MAX_IMPORTED_EVENTS);
+                        }
                         if self.today.save(next) {
                             self.today.feedback = CalendarFeedback::Imported(count);
                         } else {
                             self.today.feedback = CalendarFeedback::SaveFailed;
                         }
                     } else {
-                        self.today.status = Some(false);
                         self.today.feedback = CalendarFeedback::ImportFailed;
                     }
                 }
@@ -586,8 +692,26 @@ impl App {
     }
 
     pub(super) fn resume_today(&mut self) {
-        if self.today.store.auto_sync {
-            self.start_calendar_sync();
+        let s = self.sm.state();
+        if s.tray_paused || s.session_locked || s.screen_off {
+            return;
+        }
+        if self.today.store.auto_sync && self.today.store.has_subscription() {
+            let interval_sec = (SYNC_INTERVAL_MS / 1000) as i64;
+            let elapsed_sec = self
+                .today
+                .store
+                .synced_at
+                .map(|at| today::wall_now().saturating_sub(at));
+            match elapsed_sec {
+                Some(elapsed) if elapsed < interval_sec => {
+                    let remain_ms = SYNC_INTERVAL_MS
+                        .saturating_sub(elapsed.max(0) as u64 * 1000)
+                        .max(1000);
+                    self.today.next_sync = Some(now() + remain_ms);
+                }
+                _ => self.start_calendar_sync(),
+            }
         }
         self.sync_settings_window();
         self.refresh_today();
@@ -614,12 +738,21 @@ impl App {
         }
         self.ui_content_dirty = true;
         self.dispatch(TickTimers);
-        self.draw();
+        if self.ui_content_dirty {
+            self.draw();
+        }
     }
 
     pub(super) fn today_deadline(&self, tick: u64) -> Option<u64> {
         let state = self.sm.state();
-        let next_event = state.agenda.first();
+        if state.tray_paused || state.session_locked || state.screen_off {
+            return None;
+        }
+        if state.visual_state == VisualState::Hidden {
+            return None;
+        }
+        let compact = state.compact_today();
+        let next_event = state.next_compact_event().or_else(|| state.agenda.first());
         let wall_ms = chrono::Utc::now().timestamp_millis();
         let wall = wall_ms.div_euclid(1000);
         let deadline =
@@ -643,12 +776,21 @@ impl App {
                 .map(deadline)
             })
             .min();
+        let countdown_visible = (state.panel_open
+            && state.active_tab == PanelTab::Tasks
+            && !state.mode_grid_open
+            && state.today_tab == TodayTab::Agenda)
+            || matches!(
+                compact,
+                Some(
+                    today::CompactToday::Join
+                        | today::CompactToday::Agenda
+                        | today::CompactToday::AgendaMusic
+                        | today::CompactToday::AgendaBattery
+                )
+            );
         let countdown = next_event
-            .filter(|event| {
-                !event.all_day
-                    && state.visual_state != VisualState::Hidden
-                    && (event.start - wall <= 86400 || state.panel_open)
-            })
+            .filter(|event| countdown_visible && !event.all_day)
             .map(|event| {
                 let at = if event.start > wall {
                     event.start
@@ -665,6 +807,29 @@ impl App {
                 };
                 deadline(wall + (remaining - 1) % unit + 1)
             });
+        let due_countdown = (compact == Some(today::CompactToday::Due))
+            .then(|| {
+                state
+                    .tasks
+                    .items
+                    .iter()
+                    .filter(|task| !task.done)
+                    .filter_map(|task| task.due)
+                    .filter(|&due| due > wall)
+                    .min()
+                    .map(|due| {
+                        let remaining = (due - wall).max(1);
+                        let unit = if remaining <= 3600 {
+                            60
+                        } else if remaining <= 86400 {
+                            3600
+                        } else {
+                            86400
+                        };
+                        deadline(wall + (remaining - 1) % unit + 1)
+                    })
+            })
+            .flatten();
         let due = state
             .tasks
             .items
@@ -696,13 +861,17 @@ impl App {
                 );
             deadline(wall + wait.max(1))
         });
-        [boundary, countdown, future_horizon, due]
+        [boundary, countdown, due_countdown, future_horizon, due]
             .into_iter()
             .flatten()
             .min()
     }
 
     pub(super) fn calendar_sync_deadline(&self) -> Option<u64> {
+        let s = self.sm.state();
+        if s.tray_paused || s.session_locked || s.screen_off {
+            return None;
+        }
         self.today.next_sync
     }
 }

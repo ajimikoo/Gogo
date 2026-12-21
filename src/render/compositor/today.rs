@@ -2,7 +2,7 @@
 
 use super::components::*;
 use super::d2d::{Rgba, TextAlign};
-use crate::core::today::{local_label, TodayComposer, TodayTab};
+use crate::core::today::{local_label, TodayComposer, TodayComposerError, TodayTab};
 use crate::ui::{UiRect, UiState};
 
 pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
@@ -21,7 +21,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
     let plate = if light {
         (25, 25, 31, 12)
     } else {
-        (18, 18, 20, 255)
+        (28, 28, 32, 255)
     };
     let blue = if light {
         (0, 81, 160, 255)
@@ -38,17 +38,17 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         w: w * f,
         h: h * f,
     };
-    let local = |rect| {
-        UiRect::from_body_rel(
-            rect,
-            crate::core::layout::RectDip {
-                x: u.today.tabs[0].x - 22. * f,
-                y: u.today.tabs[0].y - 44. * f,
-                width: u.body_w,
-                height: u.body_h,
-            },
-        )
+    let body = if u.today.body.width > 0. {
+        u.today.body
+    } else {
+        crate::core::layout::RectDip {
+            x: 0.,
+            y: 0.,
+            width: u.body_w,
+            height: u.body_h,
+        }
     };
+    let local = |rect| UiRect::from_body_rel(rect, body);
     let tr = |en, id| if u.indonesian { id } else { en };
     let seg_track = if light {
         (132, 129, 121, 36)
@@ -175,11 +175,16 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             let r = rect(27., y + 10., 16., 16.);
             let row = i as u8;
             if task.done {
+                let done_green = if light {
+                    (18, 119, 75, 255)
+                } else {
+                    (48, 209, 88, 255)
+                };
                 b.glyph(
                     ElementId::TaskRowCheck(row),
                     r,
                     GlyphKind::CheckCircle,
-                    muted,
+                    done_green,
                     RevealGroup::Controls,
                 );
             } else {
@@ -205,23 +210,45 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
             );
             if let Some(due) = due {
                 let due_label = local_label(due, "%d/%m %H:%M");
+                let danger = if light {
+                    (192, 47, 43, 255)
+                } else {
+                    (232, 91, 87, 255)
+                };
                 label(
                     b,
                     14 + row,
                     rect(253., y, 133., 37.),
                     due_label,
                     12. * f,
-                    if due <= u.agenda_now {
-                        (232, 91, 87, 255)
-                    } else {
-                        muted
-                    },
+                    if due <= u.agenda_now { danger } else { muted },
                     TextAlign::Right,
                 );
             }
         }
         let completed = u.tasks.completed_count();
         let total = u.tasks.total_count();
+        if total > crate::core::tasks::VISIBLE_TASK_ROWS {
+            let track_h = crate::core::tasks::VISIBLE_TASK_ROWS as f32 * 37.;
+            let thumb_h =
+                ((crate::core::tasks::VISIBLE_TASK_ROWS as f32 / total as f32) * track_h).max(20.);
+            let max_scroll = total - crate::core::tasks::VISIBLE_TASK_ROWS;
+            let offset = u.tasks.scroll_offset.min(max_scroll) as f32;
+            let thumb_y = 85. + (track_h - thumb_h) * (offset / max_scroll as f32);
+            let thumb_color = if light {
+                (25, 25, 31, 68)
+            } else {
+                (255, 255, 255, 72)
+            };
+            b.pill(
+                ElementId::TodayPlate(9),
+                rect(396., thumb_y, 3., thumb_h),
+                thumb_color,
+                1.5 * f,
+                None,
+                RevealGroup::Controls,
+            );
+        }
         label(
             b,
             5,
@@ -486,20 +513,21 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
     } else {
         (255, 255, 255, 18)
     };
-    let active_border = if light {
-        (0, 0, 0, 38)
+    let accent = if light {
+        (0, 81, 160, 255)
     } else {
-        (255, 255, 255, 46)
+        (104, 173, 255, 255)
     };
+    let active_border = accent;
     let idle_border = if light {
         (0, 0, 0, 14)
     } else {
         (255, 255, 255, 16)
     };
     let placeholder_color = if light {
-        (94, 94, 102, 165)
+        (92, 92, 100, 255)
     } else {
-        (169, 169, 179, 145)
+        (158, 158, 168, 255)
     };
     let danger = if light {
         (192, 47, 43, 255)
@@ -524,7 +552,9 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
 
     let active_field = u.today_composer.active_field().unwrap_or(0);
     let editing = u.today_composer.is_editing();
-    let has_error = u.today_composer.has_error();
+    let error = u.today_composer.error();
+    let active_caret = u.today_composer.caret();
+    let active_selected = u.today_composer.all_selected();
 
     let mut draw_field = |idx: u8, cap: &str, cap_r: UiRect, box_r: UiRect, placeholder: &str| {
         label(b, 41 + idx, cap_r, cap, 11. * f, muted, TextAlign::Left);
@@ -535,10 +565,11 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
             field_fill,
             8. * f,
             Some(if active { active_border } else { idle_border }),
-            1.0,
+            if active { 1.25 } else { 1.0 },
             RevealGroup::Primary,
         );
         let value = u.today_composer.field(idx).unwrap_or_default().to_owned();
+        let caret = if active { active_caret } else { 0 };
         let pad_x = 10. * f;
         b.push(
             ElementId::TodayComposerValue(idx),
@@ -553,9 +584,12 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     text: value,
                     placeholder: placeholder.to_owned(),
                     active,
+                    caret,
+                    selected: active && active_selected,
                     size: 12.5 * f,
                     scale: f,
                     placeholder_color,
+                    accent,
                 },
                 fg,
             ),
@@ -564,7 +598,7 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
         );
     };
 
-    let (title, error_msg, action_y, error_y) = match &u.today_composer {
+    let (title, invalid_msg, action_y, error_y) = match &u.today_composer {
         TodayComposer::None => return,
         TodayComposer::Task { .. } => {
             draw_field(
@@ -591,7 +625,7 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     "Enter a task and valid date or leave blank.",
                     "Isi judul dan tanggal valid atau kosongkan.",
                 ),
-                192.,
+                196.,
                 175.,
             )
         }
@@ -641,7 +675,7 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
                     "Check title, times and Meet, Zoom or Teams link.",
                     "Periksa judul, waktu, dan tautan Meet, Zoom, atau Teams.",
                 ),
-                285.,
+                290.,
                 270.,
             )
         }
@@ -659,11 +693,22 @@ fn build_composer(b: &mut SceneBuilder, u: &UiState, f: f32, light: bool, fg: Rg
         RevealGroup::Chrome,
     );
 
-    if has_error {
+    if let Some(err) = error {
+        let error_msg = match err {
+            TodayComposerError::InvalidInput => invalid_msg,
+            TodayComposerError::TaskLimitReached => tr(
+                "Task limit reached (20). Clear completed tasks first.",
+                "Batas tugas tercapai (20). Hapus tugas yang selesai dulu.",
+            ),
+            TodayComposerError::SaveFailed => tr(
+                "Could not save changes. Check disk space or permissions.",
+                "Gagal menyimpan perubahan. Periksa ruang atau izin disk.",
+            ),
+        };
         label(
             b,
             46,
-            rect(24., error_y, 364., 14.),
+            rect(24., error_y, 364., 16.),
             error_msg,
             11. * f,
             danger,

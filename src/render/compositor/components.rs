@@ -311,9 +311,12 @@ pub(super) struct ComposerField {
     pub text: String,
     pub placeholder: String,
     pub active: bool,
+    pub caret: usize,
+    pub selected: bool,
     pub size: f32,
     pub scale: f32,
     pub placeholder_color: Rgba,
+    pub accent: Rgba,
 }
 
 #[derive(Clone, PartialEq)]
@@ -820,6 +823,8 @@ pub(super) fn paint_composer_field_dc(
     let font_size = (field.size / field.scale.max(0.01)).max(8.);
     let caret_w = 1.25;
     let caret_pad = 1.5;
+    let inset_x = 2.0;
+    let inner_w = (view_w - inset_x).max(1.);
     let rect = |left, top, right, bottom| D2D_RECT_F {
         left,
         top,
@@ -831,7 +836,7 @@ pub(super) fn paint_composer_field_dc(
         dc.SetTransform(&(Matrix3x2::scale(scale, scale) * Matrix3x2::translation(ox, oy)));
         dc.PushAxisAlignedClip(&rect(0., 0., view_w, view_h), D2D1_ANTIALIAS_MODE_ALIASED);
         let fmt = write.CreateTextFormat(
-            windows::core::w!("Segoe UI"),
+            windows::core::w!("Segoe UI Variable"),
             None,
             DWRITE_FONT_WEIGHT_REGULAR,
             DWRITE_FONT_STYLE_NORMAL,
@@ -843,56 +848,87 @@ pub(super) fn paint_composer_field_dc(
         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
         let caret_x = if field.text.is_empty() {
             if !field.placeholder.is_empty() {
+                let ph_x = if field.active {
+                    inset_x + caret_w + 2.0
+                } else {
+                    inset_x
+                };
                 let wide: Vec<u16> = field.placeholder.encode_utf16().collect();
                 let brush = dc.CreateSolidColorBrush(&d2d_color(field.placeholder_color), None)?;
                 dc.DrawText(
                     &wide,
                     &fmt,
-                    &rect(0., 0., view_w, view_h),
+                    &rect(ph_x, 0., view_w, view_h),
                     &brush,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
-            0.0
+            inset_x
         } else {
             let wide: Vec<u16> = field.text.encode_utf16().collect();
             let layout = write.CreateTextLayout(&wide, &fmt, 65536., view_h)?;
+            let mut text_metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut text_metrics)?;
+            let text_w = text_metrics.widthIncludingTrailingWhitespace.max(0.);
+            let caret_byte = field.caret.min(field.text.len());
+            let mut safe_byte = caret_byte;
+            while safe_byte > 0 && !field.text.is_char_boundary(safe_byte) {
+                safe_byte -= 1;
+            }
+            let caret_utf16 = field.text[..safe_byte].encode_utf16().count() as u32;
             let mut pt_x = 0.0;
             let mut pt_y = 0.0;
-            let mut metrics = DWRITE_HIT_TEST_METRICS::default();
-            layout.HitTestTextPosition(
-                wide.len() as u32,
-                false,
-                &mut pt_x,
-                &mut pt_y,
-                &mut metrics,
-            )?;
-            let end_x = metrics.left.max(pt_x);
-            let max_visible = (view_w - caret_w - caret_pad).max(1.);
-            let scroll_x = (end_x - max_visible).max(0.);
+            let mut hit = DWRITE_HIT_TEST_METRICS::default();
+            layout.HitTestTextPosition(caret_utf16, false, &mut pt_x, &mut pt_y, &mut hit)?;
+            let raw_caret_x = if safe_byte >= field.text.len() {
+                text_w
+            } else {
+                pt_x.max(0.)
+            };
+            let max_visible = (inner_w - caret_w - caret_pad).max(1.);
+            let scroll_x = if field.active {
+                (raw_caret_x - max_visible).max(0.)
+            } else {
+                0.0
+            };
+            if field.active && field.selected {
+                let sel_h = (font_size * 1.35).min((view_h - 4.).max(4.));
+                let sel_top = (view_h - sel_h) * 0.5;
+                let sel_brush = dc.CreateSolidColorBrush(
+                    &d2d_color((field.accent.0, field.accent.1, field.accent.2, 64)),
+                    None,
+                )?;
+                let sel_left = (inset_x - scroll_x).max(0.);
+                let sel_right = (inset_x + text_w - scroll_x).clamp(sel_left, view_w);
+                dc.FillRectangle(
+                    &rect(sel_left, sel_top, sel_right, sel_top + sel_h),
+                    &sel_brush,
+                );
+            }
             let brush = dc.CreateSolidColorBrush(&d2d_color(color), None)?;
             dc.DrawTextLayout(
                 Vector2 {
-                    x: -scroll_x,
+                    x: inset_x - scroll_x,
                     y: 0.,
                 },
                 &layout,
                 &brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
-            (end_x - scroll_x).clamp(0., max_visible)
+            (inset_x + raw_caret_x - scroll_x).clamp(inset_x, view_w - caret_w)
         };
         if field.active {
             let caret_h = (font_size * 1.25).min((view_h - 6.).max(4.));
             let top = (view_h - caret_h) * 0.5;
-            let cursor = dc.CreateSolidColorBrush(&d2d_color(color), None)?;
+            let cursor = dc.CreateSolidColorBrush(&d2d_color(field.accent), None)?;
             dc.FillRectangle(
                 &rect(caret_x, top, caret_x + caret_w, top + caret_h),
                 &cursor,
             );
         }
         dc.PopAxisAlignedClip();
+        dc.SetTransform(&Matrix3x2::identity());
     }
     Ok(())
 }
@@ -1736,7 +1772,11 @@ pub(super) fn paint_glyph_dc(
                     },
                     &brush,
                 );
-                let white_brush = dc.CreateSolidColorBrush(&d2d_color(WHITE), None)?;
+                let lum = 0.2126 * (color.0 as f32 / 255.)
+                    + 0.7152 * (color.1 as f32 / 255.)
+                    + 0.0722 * (color.2 as f32 / 255.);
+                let check_rgba = if lum > 0.45 { (12, 12, 14, 255) } else { WHITE };
+                let white_brush = dc.CreateSolidColorBrush(&d2d_color(check_rgba), None)?;
                 let check_sw = (2.15 * u).max(1.35 * dpi);
                 let path = factory.CreatePathGeometry()?;
                 let sink = path.Open()?;

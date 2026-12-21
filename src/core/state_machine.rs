@@ -846,6 +846,7 @@ impl StateMachine {
                         } else if self.state.fullscreen_peeked
                             && !self.state.panel_open
                             && !self.state.panel_pinned
+                            && !self.state.today_composer.is_open()
                         {
                             self.peek_retract_deadline_ms =
                                 Some(now_ms.saturating_add(PEEK_RETRACT_MS));
@@ -872,7 +873,7 @@ impl StateMachine {
                                 self.sync_projected_position(now_ms);
                             }
                         }
-                    } else {
+                    } else if !self.state.today_composer.is_open() {
                         if self.state.panel_open && !self.state.panel_pinned {
                             self.hover_leave_deadline_ms =
                                 Some(now_ms.saturating_add(HOVER_CLOSE_MS));
@@ -895,7 +896,10 @@ impl StateMachine {
                             self.sync_projected_position(now_ms);
                         }
                     }
-                } else if self.state.panel_open && !self.state.panel_pinned {
+                } else if self.state.panel_open
+                    && !self.state.panel_pinned
+                    && !self.state.today_composer.is_open()
+                {
                     self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
                 }
             }
@@ -1189,6 +1193,7 @@ impl StateMachine {
                         self.peek_retract_deadline_ms = None;
                     } else if !self.state.hover_inside
                         && self.state.config.open_mode == IslandOpenMode::Hover
+                        && !self.state.today_composer.is_open()
                     {
                         self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
                         if self.is_window_hiding() && self.state.fullscreen_peeked {
@@ -2200,7 +2205,9 @@ impl StateMachine {
             fx.device_changed = true;
         }
         if let Some(deadline) = self.hover_leave_deadline_ms {
-            if now_ms >= deadline {
+            if self.state.today_composer.is_open() {
+                self.hover_leave_deadline_ms = None;
+            } else if now_ms >= deadline {
                 self.hover_leave_deadline_ms = None;
                 if self.state.config.open_mode == IslandOpenMode::Hover
                     && self.state.panel_open
@@ -2214,7 +2221,9 @@ impl StateMachine {
             }
         }
         if let Some(deadline) = self.peek_retract_deadline_ms {
-            if now_ms >= deadline {
+            if self.state.today_composer.is_open() {
+                self.peek_retract_deadline_ms = None;
+            } else if now_ms >= deadline {
                 self.peek_retract_deadline_ms = None;
                 if !self.state.hover_inside
                     && !self.state.panel_pinned
@@ -2306,11 +2315,13 @@ impl StateMachine {
         if let Some(d) = self.state.flash_until {
             consider(d);
         }
-        if let Some(d) = self.hover_leave_deadline_ms {
-            consider(d);
-        }
-        if let Some(d) = self.peek_retract_deadline_ms {
-            consider(d);
+        if !self.state.today_composer.is_open() {
+            if let Some(d) = self.hover_leave_deadline_ms {
+                consider(d);
+            }
+            if let Some(d) = self.peek_retract_deadline_ms {
+                consider(d);
+            }
         }
         if let Some(h) = self.state.hud.as_ref().filter(|h| h.expires_ms != u64::MAX) {
             consider(h.expires_ms);

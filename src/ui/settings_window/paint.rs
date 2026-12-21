@@ -592,12 +592,12 @@ impl Renderer {
         self.fill(field, 9., BG);
         self.outline(field, 9., if h.edit_focused.get() { BLUE } else { DIVIDER });
         if cal.configured {
-            let dot_x = RIGHT - if en { 72. } else { 71. };
+            let label = if en { "Connected" } else { "Terhubung" };
+            let label_w = self.measure_text_width(label, 12., false);
+            let dot_x = RIGHT - label_w - 14.;
             self.fill(rect(dot_x, 200., 8., 8.), 4., 0x65d98a);
-            self.right(
-                rect(RIGHT - 110., 190., 110., 28.),
-                if en { "Connected" } else { "Terhubung" },
-            );
+            let right_w = (label_w + 16.).max(110.);
+            self.right(rect(RIGHT - right_w, 190., right_w, 28.), label);
         }
         self.fill(rect(INNER_X, 230., INNER_W, 1.), 0., DIVIDER);
         self.text(
@@ -1004,14 +1004,20 @@ pub(super) fn calendar_status_line(
             },
             ok,
         ),
-        CalendarFeedback::Synced => (
-            if en {
-                "Calendar synced just now.".into()
+        CalendarFeedback::Synced => {
+            if let Some(at) = cal.synced_at.filter(|&at| now.saturating_sub(at) >= 60) {
+                (format_last_sync(at, now, en), ok)
             } else {
-                "Kalender baru saja disinkronkan.".into()
-            },
-            ok,
-        ),
+                (
+                    if en {
+                        "Calendar synced just now.".into()
+                    } else {
+                        "Kalender baru saja disinkronkan.".into()
+                    },
+                    ok,
+                )
+            }
+        }
         CalendarFeedback::Imported(n) => (
             if en {
                 format!("Imported {n} event{}.", if n == 1 { "" } else { "s" })

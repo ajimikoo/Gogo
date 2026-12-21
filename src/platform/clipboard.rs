@@ -24,11 +24,30 @@ impl Clipboard {
         let text = ClipboardData::lock(CF_UNICODETEXT.0 as u32)?;
         let units = text.bytes / size_of::<u16>();
         // GlobalSize may include allocation padding. Never scan beyond the accepted text limit.
-        let bounded =
-            unsafe { slice::from_raw_parts(text.ptr.cast::<u16>(), units.min(max_units + 1)) };
-        let end = bounded.iter().position(|&unit| unit == 0)?;
-        String::from_utf16(&bounded[..end]).ok()
+        let bounded = unsafe {
+            slice::from_raw_parts(
+                text.ptr.cast::<u16>(),
+                units.min(max_units.saturating_add(1)),
+            )
+        };
+        decode_utf16_bounded(bounded, max_units)
     }
+}
+
+fn decode_utf16_bounded(raw: &[u16], max_units: usize) -> Option<String> {
+    let slice = &raw[..raw.len().min(max_units.saturating_add(1))];
+    let mut end = match slice.iter().position(|&unit| unit == 0) {
+        Some(pos) => pos.min(max_units),
+        None => slice.len().min(max_units),
+    };
+    // Avoid splitting a UTF-16 surrogate pair when truncating at `max_units`.
+    if end > 0 && (0xD800..=0xDBFF).contains(&slice[end - 1]) {
+        let truncated = raw.len() > end && slice.get(end).copied() != Some(0);
+        if truncated {
+            end -= 1;
+        }
+    }
+    String::from_utf16(&slice[..end]).ok()
 }
 
 impl Drop for Clipboard {
@@ -192,4 +211,25 @@ pub fn copy_text(hwnd: HWND, text: &str) -> Option<()> {
     unsafe { EmptyClipboard().ok()? };
     exclusion.transfer(format)?;
     contents.transfer(CF_UNICODETEXT.0 as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_utf16_bounded_truncates_cleanly_without_splitting_surrogates() {
+        let plain: Vec<u16> = "abcdef".encode_utf16().collect();
+        assert_eq!(decode_utf16_bounded(&plain, 4).as_deref(), Some("abcd"));
+
+        let terminated: Vec<u16> = "hi\0ignored".encode_utf16().collect();
+        assert_eq!(decode_utf16_bounded(&terminated, 8).as_deref(), Some("hi"));
+
+        // "a😀b" encodes as ['a', 0xD83D, 0xDE00, 'b']. Limit 2 must drop the split high surrogate.
+        let emoji: Vec<u16> = "a😀b".encode_utf16().collect();
+        assert_eq!(emoji.len(), 4);
+        assert_eq!(decode_utf16_bounded(&emoji, 2).as_deref(), Some("a"));
+        assert_eq!(decode_utf16_bounded(&emoji, 3).as_deref(), Some("a😀"));
+        assert_eq!(decode_utf16_bounded(&emoji, 4).as_deref(), Some("a😀b"));
+    }
 }

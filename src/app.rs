@@ -1040,12 +1040,21 @@ impl App {
         let prior = self.sm.state().into();
         let previous_notice = self.sm.state().hud.clone();
         let note_was_editing = self.sm.state().notes.editing;
+        let composer_was_open = self.sm.state().today_composer.is_open();
         let fx = self.sm.handle_event(&event, t);
         if note_was_editing && (!self.sm.state().notes.editing || fx.open_settings || fx.exit) {
             self.stop_note_editor();
             self.ui_content_dirty = true;
         }
-        if !self.sm.state().tasks.input_focused && !self.sm.state().notes.editing {
+        if composer_was_open && !self.sm.state().today_composer.is_open() {
+            self.pending_high_surrogate = None;
+            self.restore_today_focus();
+            self.ui_content_dirty = true;
+        }
+        if !self.sm.state().tasks.input_focused
+            && !self.sm.state().notes.editing
+            && !self.sm.state().today_composer.is_open()
+        {
             self.pending_high_surrogate = None;
         }
         self.adaptive = self.adaptive.select(prior, self.sm.state().into());

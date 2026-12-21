@@ -1151,15 +1151,26 @@ impl AppState {
             && (self.charge_until.is_some()
                 || (!self.device.charging && (0..=15).contains(&self.device.battery_pct)))
     }
+    pub fn next_compact_event(&self) -> Option<&super::today::Occurrence> {
+        self.agenda
+            .iter()
+            .filter(|event| event.start - self.agenda_now <= 86400)
+            .min_by_key(|event| {
+                (
+                    !event.can_join(self.agenda_now),
+                    event.all_day,
+                    event.start,
+                    event.end,
+                )
+            })
+    }
+
     pub fn compact_today(&self) -> Option<super::today::CompactToday> {
         use super::today::CompactToday::*;
         if self.caller.is_some() || self.incoming.is_some() {
             return None;
         }
-        let next = self
-            .agenda
-            .first()
-            .filter(|event| event.start - self.agenda_now <= 86400);
+        let next = self.next_compact_event();
         if self.timer.running {
             return next.map(|_| TimerAgenda);
         }

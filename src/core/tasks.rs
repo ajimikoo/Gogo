@@ -269,7 +269,13 @@ impl TaskListState {
             max_id = max_id.max(item.id);
         }
         self.items = clean_items;
-        self.next_id = max_id.saturating_add(1).max(1);
+        self.next_id = if max_id == u64::MAX {
+            (1..=u64::MAX)
+                .find(|candidate| !seen.contains(candidate))
+                .unwrap_or(1)
+        } else {
+            max_id + 1
+        };
         self.clamp_scroll();
     }
 }
@@ -499,5 +505,36 @@ mod tests {
             zero_state.next_id,
             zero_ids.iter().copied().max().unwrap() + 1
         );
+    }
+
+    #[test]
+    fn replace_items_avoids_u64_max_id_collision() {
+        let mut state = TaskListState::default();
+        state.replace_items(vec![
+            TaskItem {
+                id: u64::MAX,
+                title: "Max".into(),
+                done: false,
+                due: None,
+            },
+            TaskItem {
+                id: 1,
+                title: "One".into(),
+                done: false,
+                due: None,
+            },
+            TaskItem {
+                id: 2,
+                title: "Two".into(),
+                done: false,
+                due: None,
+            },
+        ]);
+        assert_eq!(state.next_id, 3);
+        assert!(state.add_task("Three"));
+        let ids: HashSet<u64> = state.items.iter().map(|t| t.id).collect();
+        assert_eq!(ids.len(), 4);
+        assert!(ids.contains(&3));
+        assert!(ids.contains(&u64::MAX));
     }
 }

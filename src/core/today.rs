@@ -1,9 +1,9 @@
 //! Calendar data and bounded iCalendar recurrence expansion.
 
-use chrono::{DateTime, Datelike, Days, Local, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum TodayTab {
@@ -15,6 +15,13 @@ pub enum TodayTab {
 pub const TODAY_EVENT_MAX_FIELDS: u8 = 5;
 pub const TODAY_TASK_MAX_FIELDS: u8 = 2;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TodayComposerError {
+    InvalidInput,
+    TaskLimitReached,
+    SaveFailed,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum TodayComposer {
     #[default]
@@ -24,7 +31,9 @@ pub enum TodayComposer {
         title: String,
         due: String,
         active_field: u8,
-        error: Option<bool>,
+        caret: usize,
+        all_selected: bool,
+        error: Option<TodayComposerError>,
     },
     Event {
         uid: String,
@@ -35,12 +44,88 @@ pub enum TodayComposer {
         location: String,
         link: String,
         active_field: u8,
-        error: Option<bool>,
+        caret: usize,
+        all_selected: bool,
+        error: Option<TodayComposerError>,
     },
+}
+
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut pos = idx.min(s.len());
+    while pos > 0 && !s.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    pos
+}
+
+fn prev_char_boundary(s: &str, idx: usize) -> usize {
+    let pos = clamp_char_boundary(s, idx);
+    s[..pos].char_indices().next_back().map_or(0, |(i, _)| i)
+}
+
+fn next_char_boundary(s: &str, idx: usize) -> usize {
+    let pos = clamp_char_boundary(s, idx);
+    s[pos..]
+        .chars()
+        .next()
+        .map_or(s.len(), |ch| pos + ch.len_utf8())
+}
+
+fn prev_word_boundary(s: &str, idx: usize) -> usize {
+    let pos = clamp_char_boundary(s, idx);
+    let mut iter = s[..pos].char_indices().rev().peekable();
+    while let Some(&(_, ch)) = iter.peek() {
+        if ch.is_whitespace() {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let mut start = 0;
+    for (i, ch) in iter {
+        if ch.is_whitespace() {
+            break;
+        }
+        start = i;
+    }
+    start
+}
+
+fn normalize_composer_paste(raw: &str, existing_empty_or_space: bool) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    let mut can_emit_space = !existing_empty_or_space;
+    for ch in raw.chars() {
+        if matches!(ch, '\r' | '\n' | '\t') {
+            if can_emit_space {
+                pending_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        if pending_space {
+            if ch == ' ' {
+                continue;
+            }
+            if can_emit_space && !cleaned.ends_with(' ') {
+                cleaned.push(' ');
+            }
+            pending_space = false;
+        }
+        if ch == ' ' && !can_emit_space {
+            continue;
+        }
+        cleaned.push(ch);
+        can_emit_space = ch != ' ';
+    }
+    cleaned
 }
 
 impl TodayComposer {
     pub fn open_task(id: Option<u64>, title: String, due: Option<i64>) -> Self {
+        let caret = title.len();
         Self::Task {
             id,
             title,
@@ -48,6 +133,8 @@ impl TodayComposer {
                 .map(|ts| local_label(ts, "%Y-%m-%d %H:%M"))
                 .unwrap_or_default(),
             active_field: 0,
+            caret,
+            all_selected: false,
             error: None,
         }
     }
@@ -65,6 +152,7 @@ impl TodayComposer {
                     String::new(),
                 ]
             });
+        let caret = title.len();
         Self::Event {
             uid,
             editing,
@@ -74,6 +162,8 @@ impl TodayComposer {
             location,
             link,
             active_field: 0,
+            caret,
+            all_selected: false,
             error: None,
         }
     }
@@ -114,26 +204,190 @@ impl TodayComposer {
         }
     }
 
-    pub fn has_error(&self) -> bool {
-        matches!(
-            self,
-            Self::Task {
-                error: Some(true),
-                ..
-            } | Self::Event {
-                error: Some(true),
-                ..
-            }
-        )
+    pub fn error(&self) -> Option<TodayComposerError> {
+        match self {
+            Self::None => None,
+            Self::Task { error, .. } | Self::Event { error, .. } => *error,
+        }
     }
 
-    pub fn set_error(&mut self, value: bool) {
+    pub fn has_error(&self) -> bool {
+        self.error().is_some()
+    }
+
+    pub fn set_error(&mut self, err: TodayComposerError) {
         match self {
             Self::None => {}
             Self::Task { error, .. } | Self::Event { error, .. } => {
-                *error = value.then_some(true);
+                *error = Some(err);
             }
         }
+    }
+
+    pub fn clear_error(&mut self) {
+        match self {
+            Self::None => {}
+            Self::Task { error, .. } | Self::Event { error, .. } => {
+                *error = None;
+            }
+        }
+    }
+
+    pub fn has_unsaved_text(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Task { title, due, .. } => !title.trim().is_empty() || !due.trim().is_empty(),
+            Self::Event {
+                title,
+                location,
+                link,
+                ..
+            } => !title.trim().is_empty() || !location.trim().is_empty() || !link.trim().is_empty(),
+        }
+    }
+
+    pub fn caret(&self) -> usize {
+        let Some(idx) = self.active_field() else {
+            return 0;
+        };
+        let raw_caret = match self {
+            Self::None => 0,
+            Self::Task { caret, .. } | Self::Event { caret, .. } => *caret,
+        };
+        self.field(idx)
+            .map_or(0, |text| clamp_char_boundary(text, raw_caret))
+    }
+
+    pub fn all_selected(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Task { all_selected, .. } | Self::Event { all_selected, .. } => *all_selected,
+        }
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        let Some((_, text, caret, all_selected)) = self.active_edit_mut() else {
+            return false;
+        };
+        let (next_caret, next_sel) = if text.is_empty() {
+            (0, false)
+        } else {
+            (text.len(), true)
+        };
+        let changed = *caret != next_caret || *all_selected != next_sel;
+        *caret = next_caret;
+        *all_selected = next_sel;
+        changed
+    }
+
+    pub fn move_left(&mut self) -> bool {
+        let Some((_, text, caret, all_selected)) = self.active_edit_mut() else {
+            return false;
+        };
+        let (next_caret, next_sel) = if *all_selected {
+            (0, false)
+        } else {
+            (prev_char_boundary(text, *caret), false)
+        };
+        let changed = *caret != next_caret || *all_selected != next_sel;
+        *caret = next_caret;
+        *all_selected = next_sel;
+        changed
+    }
+
+    pub fn move_right(&mut self) -> bool {
+        let Some((_, text, caret, all_selected)) = self.active_edit_mut() else {
+            return false;
+        };
+        let (next_caret, next_sel) = if *all_selected {
+            (text.len(), false)
+        } else {
+            (next_char_boundary(text, *caret), false)
+        };
+        let changed = *caret != next_caret || *all_selected != next_sel;
+        *caret = next_caret;
+        *all_selected = next_sel;
+        changed
+    }
+
+    pub fn move_home(&mut self) -> bool {
+        let Some((_, _, caret, all_selected)) = self.active_edit_mut() else {
+            return false;
+        };
+        let changed = *caret != 0 || *all_selected;
+        *all_selected = false;
+        *caret = 0;
+        changed
+    }
+
+    pub fn move_end(&mut self) -> bool {
+        let Some((_, text, caret, all_selected)) = self.active_edit_mut() else {
+            return false;
+        };
+        let end = text.len();
+        let changed = *caret != end || *all_selected;
+        *all_selected = false;
+        *caret = end;
+        changed
+    }
+
+    pub fn delete_forward(&mut self) -> bool {
+        let changed = {
+            let Some((_, text, caret, all_selected)) = self.active_edit_mut() else {
+                return false;
+            };
+            if *all_selected {
+                let was_non_empty = !text.is_empty();
+                text.clear();
+                *caret = 0;
+                *all_selected = false;
+                was_non_empty
+            } else {
+                let pos = clamp_char_boundary(text, *caret);
+                *caret = pos;
+                if pos < text.len() {
+                    let end = next_char_boundary(text, pos);
+                    text.drain(pos..end);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if changed {
+            self.clear_error();
+        }
+        changed
+    }
+
+    pub fn delete_word_back(&mut self) -> bool {
+        let changed = {
+            let Some((_, text, caret, all_selected)) = self.active_edit_mut() else {
+                return false;
+            };
+            if *all_selected {
+                let was_non_empty = !text.is_empty();
+                text.clear();
+                *caret = 0;
+                *all_selected = false;
+                was_non_empty
+            } else {
+                let pos = clamp_char_boundary(text, *caret);
+                if pos > 0 {
+                    let start = prev_word_boundary(text, pos);
+                    text.drain(start..pos);
+                    *caret = start;
+                    true
+                } else {
+                    *caret = 0;
+                    false
+                }
+            }
+        };
+        if changed {
+            self.clear_error();
+        }
+        changed
     }
 
     pub fn set_active_field(&mut self, index: u8) -> bool {
@@ -142,13 +396,27 @@ impl TodayComposer {
             return false;
         }
         let next = index.min(count - 1);
+        let next_len = self.field(next).map_or(0, str::len);
         match self {
             Self::None => false,
-            Self::Task { active_field, .. } | Self::Event { active_field, .. } => {
+            Self::Task {
+                active_field,
+                caret,
+                all_selected,
+                ..
+            }
+            | Self::Event {
+                active_field,
+                caret,
+                all_selected,
+                ..
+            } => {
                 if *active_field == next {
                     false
                 } else {
                     *active_field = next;
+                    *caret = next_len;
+                    *all_selected = false;
                     true
                 }
             }
@@ -193,67 +461,176 @@ impl TodayComposer {
         }
     }
 
-    fn active_text_mut(&mut self) -> Option<(&mut String, usize)> {
+    fn active_edit_mut(&mut self) -> Option<(usize, &mut String, &mut usize, &mut bool)> {
         let idx = self.active_field()?;
         let limit = self.field_limit(idx);
-        let slot = match (self, idx) {
-            (Self::Task { title, .. }, 0) => title,
-            (Self::Task { due, .. }, 1) => due,
-            (Self::Event { title, .. }, 0) => title,
-            (Self::Event { start, .. }, 1) => start,
-            (Self::Event { end, .. }, 2) => end,
-            (Self::Event { location, .. }, 3) => location,
-            (Self::Event { link, .. }, 4) => link,
+        let (slot, caret, all_selected) = match (self, idx) {
+            (
+                Self::Task {
+                    title,
+                    caret,
+                    all_selected,
+                    ..
+                },
+                0,
+            ) => (title, caret, all_selected),
+            (
+                Self::Task {
+                    due,
+                    caret,
+                    all_selected,
+                    ..
+                },
+                1,
+            ) => (due, caret, all_selected),
+            (
+                Self::Event {
+                    title,
+                    caret,
+                    all_selected,
+                    ..
+                },
+                0,
+            ) => (title, caret, all_selected),
+            (
+                Self::Event {
+                    start,
+                    caret,
+                    all_selected,
+                    ..
+                },
+                1,
+            ) => (start, caret, all_selected),
+            (
+                Self::Event {
+                    end,
+                    caret,
+                    all_selected,
+                    ..
+                },
+                2,
+            ) => (end, caret, all_selected),
+            (
+                Self::Event {
+                    location,
+                    caret,
+                    all_selected,
+                    ..
+                },
+                3,
+            ) => (location, caret, all_selected),
+            (
+                Self::Event {
+                    link,
+                    caret,
+                    all_selected,
+                    ..
+                },
+                4,
+            ) => (link, caret, all_selected),
             _ => return None,
         };
-        Some((slot, limit))
+        Some((limit, slot, caret, all_selected))
     }
 
     pub fn push_char(&mut self, ch: char) -> bool {
         if ch.is_control() {
             return false;
         }
-        let Some((text, limit)) = self.active_text_mut() else {
-            return false;
+        let changed = {
+            let Some((limit, text, caret, all_selected)) = self.active_edit_mut() else {
+                return false;
+            };
+            if limit == 0 {
+                return false;
+            }
+            if *all_selected {
+                text.clear();
+                *caret = 0;
+                *all_selected = false;
+            } else if text.chars().count() >= limit {
+                return false;
+            }
+            let pos = clamp_char_boundary(text, *caret);
+            text.insert(pos, ch);
+            *caret = pos + ch.len_utf8();
+            true
         };
-        if text.chars().count() >= limit {
-            return false;
-        }
-        text.push(ch);
-        self.set_error(false);
-        true
-    }
-
-    pub fn pop_char(&mut self) -> bool {
-        let Some((text, _)) = self.active_text_mut() else {
-            return false;
-        };
-        let changed = text.pop().is_some();
         if changed {
-            self.set_error(false);
+            self.clear_error();
         }
         changed
     }
 
-    pub fn paste(&mut self, raw: &str) -> bool {
-        let Some((text, limit)) = self.active_text_mut() else {
-            return false;
+    pub fn backspace(&mut self) -> bool {
+        let changed = {
+            let Some((_, text, caret, all_selected)) = self.active_edit_mut() else {
+                return false;
+            };
+            if *all_selected {
+                let was_non_empty = !text.is_empty();
+                text.clear();
+                *caret = 0;
+                *all_selected = false;
+                was_non_empty
+            } else {
+                let pos = clamp_char_boundary(text, *caret);
+                if pos > 0 {
+                    let start = prev_char_boundary(text, pos);
+                    text.drain(start..pos);
+                    *caret = start;
+                    true
+                } else {
+                    *caret = 0;
+                    false
+                }
+            }
         };
-        let mut remaining = limit.saturating_sub(text.chars().count());
-        let mut changed = false;
-        for ch in raw.chars() {
-            if remaining == 0 {
-                break;
-            }
-            if ch.is_control() {
-                continue;
-            }
-            text.push(ch);
-            remaining -= 1;
-            changed = true;
-        }
         if changed {
-            self.set_error(false);
+            self.clear_error();
+        }
+        changed
+    }
+
+    pub fn pop_char(&mut self) -> bool {
+        self.backspace()
+    }
+
+    pub fn paste(&mut self, raw: &str) -> bool {
+        let changed = {
+            let Some((limit, text, caret, all_selected)) = self.active_edit_mut() else {
+                return false;
+            };
+            let pos = if *all_selected {
+                0
+            } else {
+                clamp_char_boundary(text, *caret)
+            };
+            let existing_empty_or_space = *all_selected || pos == 0 || text[..pos].ends_with(' ');
+            let cleaned = normalize_composer_paste(raw, existing_empty_or_space);
+            if cleaned.is_empty() {
+                return false;
+            }
+            if *all_selected {
+                text.clear();
+                *caret = 0;
+                *all_selected = false;
+            }
+            let remaining = limit.saturating_sub(text.chars().count());
+            if remaining == 0 {
+                return false;
+            }
+            let insert_text: String = cleaned.chars().take(remaining).collect();
+            if insert_text.is_empty() {
+                return false;
+            }
+            let insert_pos = clamp_char_boundary(text, *caret);
+            text.insert_str(insert_pos, &insert_text);
+            *caret = insert_pos + insert_text.len();
+            true
+        };
+        if changed {
+            self.clear_error();
         }
         changed
     }
@@ -306,6 +683,8 @@ struct Rule {
     weekly: bool,
     interval: u32,
     days: Vec<u32>,
+    #[serde(default)]
+    wkst: u32,
     until: Option<i64>,
     count: Option<u32>,
 }
@@ -319,6 +698,7 @@ pub struct Occurrence {
     pub start: i64,
     pub end: i64,
     pub all_day: bool,
+    pub editable: bool,
 }
 
 pub const JOIN_WINDOW_SEC: i64 = 300;
@@ -433,7 +813,7 @@ impl Event {
             > now
     }
 
-    fn occurrences(&self, now: i64, through: i64, out: &mut Vec<Occurrence>) {
+    fn occurrences(&self, now: i64, through: i64, editable: bool, out: &mut Vec<Occurrence>) {
         let Some(first) = self.start.timestamp() else {
             return;
         };
@@ -464,6 +844,7 @@ impl Event {
                     start,
                     end,
                     all_day: self.start.all_day,
+                    editable,
                 });
             }
         };
@@ -472,40 +853,40 @@ impl Event {
             return;
         };
         let start_weekday = self.start.civil.weekday().num_days_from_monday();
-        let first_candidate = (now
-            .saturating_sub(first)
-            .saturating_sub(duration.min(31 * 86400))
-            / 86400
-            - 2)
-        .max(0) as u64;
+        let wkst = rule.wkst % 7;
+        let rel = |d: u32| (d + 7 - wkst) % 7;
+        let first_candidate =
+            (now.saturating_sub(first).saturating_sub(duration) / 86400 - 2).max(0) as u64;
         let last_candidate = ((through - first) / 86400 + 2).max(0) as u64;
         let interval = rule.interval.max(1) as u64;
-        let weekdays: Vec<_> = (0..7)
-            .filter(|d| {
-                if rule.days.is_empty() {
-                    *d == start_weekday
-                } else {
-                    rule.days.contains(d)
-                }
-            })
-            .map(u64::from)
-            .collect();
-        let per_week = weekdays.len() as u64;
-        let skipped_first = weekdays
-            .iter()
-            .filter(|&&d| d <= start_weekday as u64)
-            .count() as u64;
+        let weekdays_rel: Vec<u64> = {
+            let mut list: Vec<u64> = (0..7)
+                .filter(|d| {
+                    if rule.days.is_empty() {
+                        *d == start_weekday
+                    } else {
+                        rule.days.contains(d)
+                    }
+                })
+                .map(|d| u64::from(rel(d)))
+                .collect();
+            list.sort_unstable();
+            list
+        };
+        let start_rel = u64::from(rel(start_weekday));
+        let per_week = weekdays_rel.len() as u64;
+        let skipped_first = weekdays_rel.iter().filter(|&&d| d <= start_rel).count() as u64;
         if rule.count != Some(0) && rule.until.is_none_or(|until| first <= until) {
             emit(first, 0);
         }
         for days in first_candidate.max(1)..=last_candidate {
             let ordinal = if rule.weekly {
-                let day = days + start_weekday as u64;
+                let day = days + start_rel;
                 let week = day / 7;
-                if !week.is_multiple_of(interval) || !weekdays.contains(&(day % 7)) {
+                if !week.is_multiple_of(interval) || !weekdays_rel.contains(&(day % 7)) {
                     continue;
                 }
-                let day_count = weekdays.iter().filter(|&&d| d <= day % 7).count() as u64;
+                let day_count = weekdays_rel.iter().filter(|&&d| d <= day % 7).count() as u64;
                 1 + (week / interval * per_week + day_count).saturating_sub(skipped_first)
             } else {
                 if !days.is_multiple_of(interval) {
@@ -550,7 +931,28 @@ pub fn upcoming<'a>(sources: impl IntoIterator<Item = &'a Event>, now: i64) -> V
     let mut out = Vec::new();
     for event in sources {
         if seen.insert(&event.uid) {
-            event.occurrences(now, now + 8 * 86400, &mut out);
+            event.occurrences(now, now + 8 * 86400, false, &mut out);
+            if out.len() > 128 {
+                out.sort_by_key(|event| (!event.can_join(now), event.start, event.end));
+                out.truncate(64);
+            }
+        }
+    }
+    out.sort_by_key(|event| (!event.can_join(now), event.start, event.end));
+    out.truncate(64);
+    out
+}
+
+pub fn upcoming_marked(manual: &[Event], other: &[Event], now: i64) -> Vec<Occurrence> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (event, editable) in manual
+        .iter()
+        .map(|e| (e, true))
+        .chain(other.iter().map(|e| (e, false)))
+    {
+        if seen.insert(&event.uid) {
+            event.occurrences(now, now + 8 * 86400, editable, &mut out);
             if out.len() > 128 {
                 out.sort_by_key(|event| (!event.can_join(now), event.start, event.end));
                 out.truncate(64);
@@ -571,7 +973,11 @@ pub fn https_parts(url: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    let rest = url.strip_prefix("https://")?;
+    let prefix = url.get(..8)?;
+    if !prefix.eq_ignore_ascii_case("https://") {
+        return None;
+    }
+    let rest = &url[8..];
     let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (host, path) = rest.split_at(split);
     if host.is_empty()
@@ -588,7 +994,8 @@ pub fn https_parts(url: &str) -> Option<(&str, &str)> {
 }
 
 pub fn meeting_url(url: &str) -> Option<&str> {
-    let (host, path) = https_parts(url)?;
+    let trimmed = url.trim_end_matches(['.', ',', ';', ':', '\'', '"', ']']);
+    let (host, path) = https_parts(trimmed)?;
     let host = host.to_ascii_lowercase();
     let allowed = matches!(
         host.as_str(),
@@ -600,20 +1007,111 @@ pub fn meeting_url(url: &str) -> Option<&str> {
             | "teams.cloud.microsoft"
     ) || host.ends_with(".zoom.us")
         || host.ends_with(".zoomgov.com");
-    (allowed && path.starts_with('/') && path.len() > 1).then_some(url)
+    (allowed && path.starts_with('/') && path.len() > 1).then_some(trimmed)
+}
+
+fn extract_meeting_url(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let bytes = token.as_bytes();
+        let mut idx = 0;
+        while idx + 8 <= bytes.len() {
+            if bytes[idx..idx + 8].eq_ignore_ascii_case(b"https://") && token.is_char_boundary(idx)
+            {
+                let candidate = token[idx..].trim_end_matches([
+                    '<', '>', '"', '(', ')', '[', ']', '\'', '.', ',', ';', ':',
+                ]);
+                if let Some(valid) = meeting_url(candidate) {
+                    return Some(valid.to_owned());
+                }
+            }
+            idx += 1;
+        }
+    }
+    None
+}
+
+fn windows_tz(name: &str) -> Option<Tz> {
+    let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
+        "utc" | "coordinated universal time" | "gmt" => Some(Tz::UTC),
+        "se asia standard time" => Some(Tz::Asia__Bangkok),
+        "eastern standard time" => Some(Tz::America__New_York),
+        "us eastern standard time" => Some(Tz::America__Indiana__Indianapolis),
+        "central standard time" => Some(Tz::America__Chicago),
+        "mountain standard time" => Some(Tz::America__Denver),
+        "us mountain standard time" => Some(Tz::America__Phoenix),
+        "pacific standard time" => Some(Tz::America__Los_Angeles),
+        "alaskan standard time" => Some(Tz::America__Anchorage),
+        "hawaiian standard time" => Some(Tz::Pacific__Honolulu),
+        "atlantic standard time" => Some(Tz::America__Halifax),
+        "e. south america standard time" => Some(Tz::America__Sao_Paulo),
+        "gmt standard time" => Some(Tz::Europe__London),
+        "greenwich standard time" => Some(Tz::Atlantic__Reykjavik),
+        "w. europe standard time" => Some(Tz::Europe__Berlin),
+        "romance standard time" => Some(Tz::Europe__Paris),
+        "central european standard time" => Some(Tz::Europe__Warsaw),
+        "central europe standard time" => Some(Tz::Europe__Budapest),
+        "e. europe standard time" => Some(Tz::Europe__Chisinau),
+        "fle standard time" => Some(Tz::Europe__Kyiv),
+        "russian standard time" => Some(Tz::Europe__Moscow),
+        "arab standard time" => Some(Tz::Asia__Riyadh),
+        "arabian standard time" => Some(Tz::Asia__Dubai),
+        "israel standard time" => Some(Tz::Asia__Jerusalem),
+        "south africa standard time" => Some(Tz::Africa__Johannesburg),
+        "w. central africa standard time" => Some(Tz::Africa__Lagos),
+        "india standard time" => Some(Tz::Asia__Kolkata),
+        "singapore standard time" | "malay peninsula standard time" => Some(Tz::Asia__Singapore),
+        "china standard time" => Some(Tz::Asia__Shanghai),
+        "taipei standard time" => Some(Tz::Asia__Taipei),
+        "tokyo standard time" => Some(Tz::Asia__Tokyo),
+        "korea standard time" => Some(Tz::Asia__Seoul),
+        "north asia standard time" => Some(Tz::Asia__Krasnoyarsk),
+        "w. australia standard time" => Some(Tz::Australia__Perth),
+        "aus eastern standard time" => Some(Tz::Australia__Sydney),
+        "new zealand standard time" => Some(Tz::Pacific__Auckland),
+        "dateline standard time" => Some(Tz::Etc__GMTPlus12),
+        _ => None,
+    }
+}
+
+fn resolve_tz(raw: &str) -> Option<Tz> {
+    let cleaned = raw.trim().trim_matches('"').trim_start_matches('/');
+    if cleaned.is_empty() {
+        return None;
+    }
+    if let Ok(tz) = cleaned.parse::<Tz>() {
+        return Some(tz);
+    }
+    if let Some(tz) = windows_tz(cleaned) {
+        return Some(tz);
+    }
+    // Strip vendor prefixes such as `/mozilla.org/20050126_1/America/New_York`.
+    let mut rest = cleaned;
+    while let Some((_, tail)) = rest.split_once('/') {
+        let tail = tail.trim_start_matches('/');
+        if let Ok(tz) = tail.parse::<Tz>() {
+            return Some(tz);
+        }
+        if let Some(tz) = windows_tz(tail) {
+            return Some(tz);
+        }
+        rest = tail;
+    }
+    None
 }
 
 fn parse_time(value: &str, params: &str, fallback: Zone) -> Option<CalendarTime> {
-    let all_day = value.len() == 8;
-    let zone = if value.ends_with('Z') {
+    let value = value.trim();
+    let all_day = value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit());
+    let zone = if value.ends_with(['Z', 'z']) {
         Zone::Utc
-    } else if let Some(name) = params.split(';').find_map(|p| p.strip_prefix("TZID=")) {
-        let name = name.trim_matches('"');
-        Zone::Named(
-            name.parse()
-                .or_else(|_| name.trim_start_matches('/').parse())
-                .ok()?,
-        )
+    } else if let Some(name) = params.split(';').find_map(|p| {
+        let p = p.trim();
+        p.get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("TZID="))
+            .then(|| &p[5..])
+    }) {
+        Zone::Named(resolve_tz(name)?)
     } else {
         fallback
     };
@@ -622,13 +1120,75 @@ fn parse_time(value: &str, params: &str, fallback: Zone) -> Option<CalendarTime>
             .ok()?
             .and_hms_opt(0, 0, 0)?
     } else {
-        NaiveDateTime::parse_from_str(value.trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()?
+        NaiveDateTime::parse_from_str(value.trim_end_matches(['Z', 'z']), "%Y%m%dT%H%M%S").ok()?
     };
     Some(CalendarTime {
         civil,
         zone,
         all_day,
     })
+}
+
+fn parse_weekday(value: &str) -> Option<u32> {
+    let upper = value.trim().to_ascii_uppercase();
+    ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+        .iter()
+        .position(|&d| d == upper)
+        .map(|d| d as u32)
+}
+
+fn parse_duration_secs(value: &str) -> Option<i64> {
+    let s = value.trim().to_ascii_uppercase();
+    let s = s.strip_prefix('+').unwrap_or(&s);
+    if s.starts_with('-') {
+        return None;
+    }
+    let s = s.strip_prefix('P')?;
+    let (date_part, time_part) = match s.split_once('T') {
+        Some((d, t)) => (d, t),
+        None => (s, ""),
+    };
+    let mut total: i64 = 0;
+    let mut any = false;
+    let mut num = String::new();
+    for ch in date_part.chars() {
+        if ch.is_ascii_digit() {
+            num.push(ch);
+        } else {
+            let n: i64 = num.parse().ok()?;
+            num.clear();
+            let mult = match ch {
+                'W' => 7 * 86400,
+                'D' => 86400,
+                _ => return None,
+            };
+            total = total.checked_add(n.checked_mul(mult)?)?;
+            any = true;
+        }
+    }
+    if !num.is_empty() {
+        return None;
+    }
+    for ch in time_part.chars() {
+        if ch.is_ascii_digit() {
+            num.push(ch);
+        } else {
+            let n: i64 = num.parse().ok()?;
+            num.clear();
+            let mult = match ch {
+                'H' => 3600,
+                'M' => 60,
+                'S' => 1,
+                _ => return None,
+            };
+            total = total.checked_add(n.checked_mul(mult)?)?;
+            any = true;
+        }
+    }
+    if !num.is_empty() || !any || total <= 0 {
+        return None;
+    }
+    Some(total)
 }
 
 fn unescape(value: &str) -> String {
@@ -653,8 +1213,13 @@ fn parse_rule(value: &str, start: CalendarTime) -> Option<Rule> {
         .split(';')
         .filter_map(|part| part.split_once('='))
         .collect();
-    let get = |key| parts.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
-    let weekly = match get("FREQ")? {
+    let get = |key: &str| {
+        parts
+            .iter()
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.trim())
+    };
+    let weekly = match get("FREQ")?.to_ascii_uppercase().as_str() {
         "DAILY" => false,
         "WEEKLY" => true,
         _ => return None,
@@ -662,13 +1227,9 @@ fn parse_rule(value: &str, start: CalendarTime) -> Option<Rule> {
     let days = get("BYDAY")
         .into_iter()
         .flat_map(|value| value.split(','))
-        .filter_map(|day| {
-            ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
-                .iter()
-                .position(|&d| d == day)
-        })
-        .map(|d| d as u32)
+        .filter_map(parse_weekday)
         .collect();
+    let wkst = get("WKST").and_then(parse_weekday).unwrap_or(0);
     let until = get("UNTIL")
         .and_then(|value| parse_time(value, "", start.zone))
         .and_then(|end| {
@@ -678,6 +1239,7 @@ fn parse_rule(value: &str, start: CalendarTime) -> Option<Rule> {
     Some(Rule {
         weekly,
         days,
+        wkst,
         until,
         interval: get("INTERVAL")
             .and_then(|v| v.parse().ok())
@@ -689,6 +1251,11 @@ fn parse_rule(value: &str, start: CalendarTime) -> Option<Rule> {
 
 pub const MAX_ICS_BYTES: usize = 2 * 1024 * 1024;
 
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 pub fn parse_ics(bytes: &[u8]) -> Option<Vec<Event>> {
     if bytes.len() > MAX_ICS_BYTES {
         return None;
@@ -698,51 +1265,110 @@ pub fn parse_ics(bytes: &[u8]) -> Option<Vec<Event>> {
         .trim_start_matches('\u{feff}');
     let mut lines: Vec<String> = Vec::new();
     for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
         if let Some(continuation) = line.strip_prefix([' ', '\t']) {
             lines.last_mut()?.push_str(continuation);
         } else {
             lines.push(line.into());
         }
     }
-    if !lines.first()?.eq_ignore_ascii_case("BEGIN:VCALENDAR")
-        || !lines.last()?.eq_ignore_ascii_case("END:VCALENDAR")
+    if !lines
+        .first()?
+        .trim()
+        .eq_ignore_ascii_case("BEGIN:VCALENDAR")
+        || !lines.last()?.trim().eq_ignore_ascii_case("END:VCALENDAR")
     {
         return None;
     }
     let mut events = Vec::new();
+    let mut excluded_by_uid: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut overrides: HashMap<(String, i64), (i64, Option<Event>)> = HashMap::new();
     let mut record = None;
     let mut other_component = 0u32;
     for line in &lines {
-        match line.as_str() {
-            "BEGIN:VEVENT" => record = Some(Vec::new()),
-            "END:VEVENT" => {
-                if let Some(event) = record.take().and_then(|fields| parse_event(&fields)) {
-                    events.push(event);
-                    if events.len() >= 4096 {
-                        break;
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("BEGIN:VEVENT") {
+            record = Some(Vec::new());
+            other_component = 0;
+        } else if trimmed.eq_ignore_ascii_case("END:VEVENT") {
+            other_component = 0;
+            if let Some(fields) = record.take() {
+                match parse_vevent(&fields) {
+                    ParsedVEvent::Base(event) => {
+                        if events.len() < 4096 {
+                            events.push(event);
+                        }
                     }
+                    ParsedVEvent::Override {
+                        base_uid,
+                        recurrence_ts,
+                        sequence,
+                        replacement,
+                    } => {
+                        let list = excluded_by_uid.entry(base_uid.clone()).or_default();
+                        if !list.contains(&recurrence_ts) {
+                            list.push(recurrence_ts);
+                        }
+                        let key = (base_uid, recurrence_ts);
+                        let should_replace = overrides
+                            .get(&key)
+                            .is_none_or(|(prev_seq, _)| sequence >= *prev_seq);
+                        if should_replace {
+                            overrides.insert(key, (sequence, replacement));
+                        }
+                    }
+                    ParsedVEvent::Skip => {}
                 }
             }
-            _ => {
-                if let Some(fields) = &mut record {
-                    if line.starts_with("BEGIN:") {
-                        other_component += 1;
-                    } else if line.starts_with("END:") {
-                        other_component = other_component.saturating_sub(1);
-                    } else if other_component == 0 {
-                        if let Some((key, value)) = line.split_once(':') {
-                            let (key, params) = key.split_once(';').unwrap_or((key, ""));
-                            fields.push((key, params, value));
-                        }
+        } else if let Some(fields) = &mut record {
+            if starts_with_ignore_ascii_case(trimmed, "BEGIN:") {
+                other_component += 1;
+            } else if starts_with_ignore_ascii_case(trimmed, "END:") {
+                other_component = other_component.saturating_sub(1);
+            } else if other_component == 0 {
+                if let Some((key, value)) = line.split_once(':') {
+                    let (key, params) = key.split_once(';').unwrap_or((key, ""));
+                    fields.push((key, params, value));
+                }
+            }
+        }
+    }
+    if !excluded_by_uid.is_empty() {
+        for event in &mut events {
+            if let Some(extra) = excluded_by_uid.get(&event.uid) {
+                for &ts in extra {
+                    if !event.excluded.contains(&ts) {
+                        event.excluded.push(ts);
                     }
                 }
             }
         }
     }
+    for (_, (_, replacement)) in overrides {
+        if events.len() >= 4096 {
+            break;
+        }
+        if let Some(event) = replacement {
+            events.push(event);
+        }
+    }
     Some(events)
 }
 
-fn parse_event(fields: &[(&str, &str, &str)]) -> Option<Event> {
+enum ParsedVEvent {
+    Base(Event),
+    Override {
+        base_uid: String,
+        recurrence_ts: i64,
+        sequence: i64,
+        replacement: Option<Event>,
+    },
+    Skip,
+}
+
+fn parse_vevent(fields: &[(&str, &str, &str)]) -> ParsedVEvent {
     let field = |key| {
         fields
             .iter()
@@ -750,14 +1376,79 @@ fn parse_event(fields: &[(&str, &str, &str)]) -> Option<Event> {
             .map(|(_, p, v)| (*p, *v))
     };
     let value = |key| field(key).map(|(_, value)| value);
-    if value("STATUS").is_some_and(|v| v.eq_ignore_ascii_case("CANCELLED"))
-        || field("RECURRENCE-ID").is_some()
-    {
-        return None;
+    let cancelled = value("STATUS").is_some_and(|v| v.trim().eq_ignore_ascii_case("CANCELLED"));
+    let sequence = value("SEQUENCE")
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    let rec_id = field("RECURRENCE-ID");
+    if let Some((rec_params, rec_value)) = rec_id {
+        let Some(base_uid) = value("UID")
+            .map(str::trim)
+            .filter(|u| !u.is_empty() && u.len() <= 1024)
+        else {
+            return ParsedVEvent::Skip;
+        };
+        let fallback_zone = field("DTSTART")
+            .and_then(|(p, v)| parse_time(v, p, Zone::Local))
+            .map_or(Zone::Local, |dt| dt.zone);
+        let Some(recurrence_ts) =
+            parse_time(rec_value, rec_params, fallback_zone).and_then(CalendarTime::timestamp)
+        else {
+            return ParsedVEvent::Skip;
+        };
+        let replacement = if cancelled {
+            None
+        } else {
+            parse_event_body(fields, format!("{base_uid}#rec:{recurrence_ts}"), false)
+        };
+        return ParsedVEvent::Override {
+            base_uid: base_uid.into(),
+            recurrence_ts,
+            sequence,
+            replacement,
+        };
     }
+    if cancelled {
+        return ParsedVEvent::Skip;
+    }
+    let Some(uid) = value("UID")
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && u.len() <= 1024)
+    else {
+        return ParsedVEvent::Skip;
+    };
+    match parse_event_body(fields, uid.into(), true) {
+        Some(event) => ParsedVEvent::Base(event),
+        None => ParsedVEvent::Skip,
+    }
+}
+
+fn parse_event_body(
+    fields: &[(&str, &str, &str)],
+    uid: String,
+    include_rule: bool,
+) -> Option<Event> {
+    let field = |key| {
+        fields
+            .iter()
+            .find(|(name, _, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, p, v)| (*p, *v))
+    };
+    let value = |key| field(key).map(|(_, value)| value);
     let (params, text) = field("DTSTART")?;
     let start = parse_time(text, params, Zone::Local)?;
-    let end = field("DTEND").and_then(|(p, v)| parse_time(v, p, start.zone));
+    let end = field("DTEND")
+        .and_then(|(p, v)| parse_time(v, p, start.zone))
+        .or_else(|| {
+            let secs = parse_duration_secs(value("DURATION")?)?;
+            let delta = TimeDelta::try_seconds(secs)?;
+            let all_day = start.all_day && secs % 86400 == 0;
+            Some(CalendarTime {
+                civil: start.civil.checked_add_signed(delta)?,
+                zone: start.zone,
+                all_day,
+            })
+        });
     let link = [
         "URL",
         "CONFERENCE",
@@ -768,17 +1459,12 @@ fn parse_event(fields: &[(&str, &str, &str)]) -> Option<Event> {
     .into_iter()
     .filter_map(value)
     .map(unescape)
-    .find_map(|text| {
-        text.split_whitespace().find_map(|part| {
-            meeting_url(part.trim_matches(['<', '>', '"', '(', ')'])).map(str::to_owned)
-        })
-    });
+    .find_map(|text| extract_meeting_url(&text));
     let title = unescape(value("SUMMARY")?)
         .chars()
         .take(160)
         .collect::<String>();
-    let uid = value("UID")?.trim();
-    if title.trim().is_empty() || uid.is_empty() || uid.len() > 1024 {
+    if title.trim().is_empty() {
         return None;
     }
     let excluded = fields
@@ -792,7 +1478,7 @@ fn parse_event(fields: &[(&str, &str, &str)]) -> Option<Event> {
         .filter_map(CalendarTime::timestamp)
         .collect();
     Some(Event {
-        uid: uid.into(),
+        uid,
         title,
         location: unescape(value("LOCATION").unwrap_or_default())
             .chars()
@@ -802,7 +1488,11 @@ fn parse_event(fields: &[(&str, &str, &str)]) -> Option<Event> {
         start,
         end,
         excluded,
-        rule: value("RRULE").and_then(|v| parse_rule(v, start)),
+        rule: if include_rule {
+            value("RRULE").and_then(|v| parse_rule(v, start))
+        } else {
+            None
+        },
     })
 }
 
@@ -852,19 +1542,23 @@ mod tests {
     fn inline_composer_typing_tabbing_paste_and_validation() {
         let mut task = TodayComposer::open_task(None, String::new(), None);
         assert!(task.is_open() && task.is_task() && !task.is_editing());
+        assert!(!task.has_unsaved_text());
         assert_eq!(task.active_field(), Some(0));
         assert!(task.push_char('H'));
         assert!(task.push_char('i'));
         assert!(task.pop_char());
         assert!(task.paste("ello\r\n!"));
-        assert_eq!(task.field(0), Some("Hello!"));
+        assert_eq!(task.field(0), Some("Hello !"));
+        assert!(task.has_unsaved_text());
         assert!(!task.push_char('\n'));
-        task.set_error(true);
+        task.set_error(TodayComposerError::InvalidInput);
         assert!(task.has_error());
+        assert_eq!(task.error(), Some(TodayComposerError::InvalidInput));
         assert!(task.step_field(false));
         assert_eq!(task.active_field(), Some(1));
         assert!(task.paste("2026-12-21 09:30"));
         assert!(!task.has_error());
+        assert_eq!(task.error(), None);
         assert!(local_timestamp(task.field(1).unwrap()).is_some());
         assert!(task.step_field(false));
         assert_eq!(task.active_field(), Some(0));
@@ -878,10 +1572,12 @@ mod tests {
 
         let mut event = TodayComposer::open_event("manual:42".into(), None);
         assert!(event.is_event() && !event.is_editing());
+        assert!(!event.has_unsaved_text());
         assert_eq!(event.field_count(), 5);
         assert!(parse_local(event.field(1).unwrap()).is_some());
         assert!(parse_local(event.field(2).unwrap()).is_some());
         assert!(event.paste("Standup"));
+        assert!(event.has_unsaved_text());
         assert!(event.set_active_field(4));
         assert!(event.paste("https://meet.google.com/abc-defg-hij"));
         let created = Event::manual(
@@ -901,6 +1597,276 @@ mod tests {
             edit_event.field(4),
             Some("https://meet.google.com/abc-defg-hij")
         );
+    }
+
+    #[test]
+    fn ics_handles_trailing_blanks_lowercase_keywords_and_resets_nested_depth() {
+        let raw = b"\r\n\r\nbegin:vcalendar\r\n\
+begin:vevent\r\n\
+UID:nested-1\r\n\
+DTSTART:20260302T090000z\r\n\
+DTEND:20260302T093000z\r\n\
+SUMMARY:With alarm\r\n\
+begin:valarm\r\n\
+ACTION:DISPLAY\r\n\
+DESCRIPTION:ignored\r\n\
+end:valarm\r\n\
+end:vevent\r\n\
+BEGIN:VEVENT\r\n\
+UID:nested-2\r\n\
+DTSTART:20260302T100000Z\r\n\
+DURATION:PT45M\r\n\
+SUMMARY:After unclosed\r\n\
+END:VEVENT\r\n\
+end:vcalendar\r\n\r\n   \r\n";
+        let events = parse_ics(raw).expect("valid ICS with blanks and lowercase");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].title, "With alarm");
+        assert_eq!(events[1].title, "After unclosed");
+        let occ = upcoming(
+            &events,
+            DateTime::parse_from_rfc3339("2026-03-02T08:00:00Z")
+                .unwrap()
+                .timestamp(),
+        );
+        assert_eq!(occ.len(), 2);
+        assert_eq!(occ[1].end - occ[1].start, 45 * 60);
+    }
+
+    #[test]
+    fn parse_time_supports_windows_and_vendor_prefixed_tzids() {
+        let raw = b"BEGIN:VCALENDAR\r\n\
+BEGIN:VEVENT\r\n\
+UID:win-tz\r\n\
+DTSTART;tzid=\"SE Asia Standard Time\":20260302T160000\r\n\
+DURATION:PT1H\r\n\
+SUMMARY:Bangkok sync\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:moz-tz\r\n\
+DTSTART;TZID=/mozilla.org/20050126_1/America/New_York:20260302T090000\r\n\
+DTEND;TZID=/mozilla.org/20050126_1/America/New_York:20260302T093000\r\n\
+SUMMARY:NYC sync\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR";
+        let events = parse_ics(raw).expect("Windows and vendor TZIDs should parse");
+        assert_eq!(events.len(), 2);
+        let bkk = DateTime::parse_from_rfc3339("2026-03-02T09:00:00Z")
+            .unwrap()
+            .timestamp();
+        let nyc = DateTime::parse_from_rfc3339("2026-03-02T14:00:00Z")
+            .unwrap()
+            .timestamp();
+        let occ = upcoming(&events, bkk - 60);
+        assert_eq!(occ[0].start, bkk);
+        assert_eq!(occ[0].end, bkk + 3600);
+        assert_eq!(occ[1].start, nyc);
+        assert_eq!(occ[1].end, nyc + 1800);
+    }
+
+    #[test]
+    fn recurrence_id_overrides_and_cancels_single_instance() {
+        let raw = b"BEGIN:VCALENDAR\r\n\
+BEGIN:VEVENT\r\n\
+UID:series-1\r\n\
+DTSTART:20260302T090000Z\r\n\
+DURATION:PT30M\r\n\
+RRULE:FREQ=DAILY;COUNT=4\r\n\
+SUMMARY:Daily standup\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:series-1\r\n\
+RECURRENCE-ID:20260303T090000Z\r\n\
+DTSTART:20260303T110000Z\r\n\
+DURATION:PT45M\r\n\
+SUMMARY:Moved standup\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:series-1\r\n\
+RECURRENCE-ID:20260304T090000Z\r\n\
+STATUS:CANCELLED\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR";
+        let events = parse_ics(raw).expect("series with overrides");
+        let ts = |s| DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        let occ = upcoming(&events, ts("2026-03-01T00:00:00Z"));
+        assert_eq!(occ.len(), 3);
+        assert_eq!(occ[0].start, ts("2026-03-02T09:00:00Z"));
+        assert_eq!(occ[0].title, "Daily standup");
+        assert_eq!(occ[1].start, ts("2026-03-03T11:00:00Z"));
+        assert_eq!(occ[1].end, ts("2026-03-03T11:45:00Z"));
+        assert_eq!(occ[1].title, "Moved standup");
+        assert_eq!(occ[2].start, ts("2026-03-05T09:00:00Z"));
+        assert_eq!(occ[2].title, "Daily standup");
+    }
+
+    #[test]
+    fn rrule_honors_wkst_and_lowercase_keys_and_duration_without_31d_clamp() {
+        let raw = b"BEGIN:VCALENDAR\r\n\
+BEGIN:VEVENT\r\n\
+UID:wkst-su\r\n\
+DTSTART:20260301T090000Z\r\n\
+DURATION:PT1H\r\n\
+RRULE:freq=weekly;interval=2;byday=su,mo;wkst=su;count=4\r\n\
+SUMMARY:Biweekly\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR";
+        let events = parse_ics(raw).expect("valid wkst rule");
+        let ts = |s| DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        let occ = upcoming(&events, ts("2026-03-01T00:00:00Z"));
+        assert_eq!(occ.len(), 2);
+        assert_eq!(occ[0].start, ts("2026-03-01T09:00:00Z"));
+        assert_eq!(occ[1].start, ts("2026-03-02T09:00:00Z"));
+        let later = upcoming(&events, ts("2026-03-14T00:00:00Z"));
+        assert_eq!(later.len(), 2);
+        assert_eq!(later[0].start, ts("2026-03-15T09:00:00Z"));
+        assert_eq!(later[1].start, ts("2026-03-16T09:00:00Z"));
+
+        // Long-running active recurring event (>31 days duration) must still appear.
+        let long = parse_ics(
+            b"BEGIN:VCALENDAR\r\n\
+BEGIN:VEVENT\r\n\
+UID:long-dur\r\n\
+DTSTART:20260101T000000Z\r\n\
+DURATION:P60D\r\n\
+RRULE:FREQ=WEEKLY;COUNT=2\r\n\
+SUMMARY:Long sprint\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR",
+        )
+        .unwrap();
+        let active = upcoming(&long, ts("2026-02-15T00:00:00Z"));
+        assert_eq!(active.len(), 2);
+        assert_eq!(active[0].start, ts("2026-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn meeting_url_handles_case_punctuation_and_attached_prefix() {
+        assert_eq!(
+            meeting_url("HTTPS://meet.google.com/abc-defg-hij.,;:'\"]"),
+            Some("HTTPS://meet.google.com/abc-defg-hij")
+        );
+        assert_eq!(
+            extract_meeting_url("Join:https://us02web.zoom.us/j/12345.").as_deref(),
+            Some("https://us02web.zoom.us/j/12345")
+        );
+        let events = parse_ics(
+            b"BEGIN:VCALENDAR\r\n\
+BEGIN:VEVENT\r\n\
+UID:prefixed-url\r\n\
+DTSTART:20260302T090000Z\r\n\
+DURATION:PT30M\r\n\
+SUMMARY:Call\r\n\
+DESCRIPTION:Join:HTTPS://meet.google.com/abc-defg-hij.\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR",
+        )
+        .unwrap();
+        assert_eq!(
+            events[0].link.as_deref(),
+            Some("HTTPS://meet.google.com/abc-defg-hij")
+        );
+    }
+
+    #[test]
+    fn upcoming_marked_only_marks_manual_events_editable() {
+        let manual = vec![Event::manual(
+            "manual:1".into(),
+            "Mine",
+            "2026-03-02 10:00",
+            "2026-03-02 10:30",
+            "",
+            "",
+        )
+        .unwrap()];
+        let other = parse_ics(
+            b"BEGIN:VCALENDAR\r\n\
+BEGIN:VEVENT\r\n\
+UID:manual:spoofed\r\n\
+DTSTART:20260302T110000Z\r\n\
+DURATION:PT30M\r\n\
+SUMMARY:External\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR",
+        )
+        .unwrap();
+        let occ = upcoming_marked(
+            &manual,
+            &other,
+            DateTime::parse_from_rfc3339("2026-03-01T00:00:00Z")
+                .unwrap()
+                .timestamp(),
+        );
+        assert_eq!(occ.len(), 2);
+        assert!(occ.iter().find(|o| o.uid == "manual:1").unwrap().editable);
+        assert!(
+            !occ.iter()
+                .find(|o| o.uid == "manual:spoofed")
+                .unwrap()
+                .editable
+        );
+    }
+
+    #[test]
+    fn composer_caret_select_all_delete_and_paste_normalization() {
+        let mut c = TodayComposer::open_task(None, "alpha beta".into(), None);
+        assert_eq!(c.caret(), 10);
+        assert!(!c.all_selected());
+
+        c.move_home();
+        assert_eq!(c.caret(), 0);
+        assert!(c.push_char('X'));
+        assert_eq!(c.field(0), Some("Xalpha beta"));
+        assert_eq!(c.caret(), 1);
+        c.delete_forward();
+        assert_eq!(c.field(0), Some("Xlpha beta"));
+        c.move_right();
+        c.backspace();
+        assert_eq!(c.field(0), Some("Xpha beta"));
+
+        c.move_end();
+        c.delete_word_back();
+        assert_eq!(c.field(0), Some("Xpha "));
+        c.delete_word_back();
+        assert_eq!(c.field(0), Some(""));
+
+        assert!(c.paste("hello\r\n\r\n\tworld"));
+        assert_eq!(c.field(0), Some("hello world"));
+
+        c.select_all();
+        assert!(c.all_selected());
+        // Control-only paste must not wipe selected text.
+        assert!(!c.paste("\r\n\t"));
+        assert_eq!(c.field(0), Some("hello world"));
+        assert!(c.all_selected());
+
+        assert!(c.paste("replaced"));
+        assert_eq!(c.field(0), Some("replaced"));
+        assert!(!c.all_selected());
+        assert_eq!(c.caret(), 8);
+
+        // Switching field resets caret to end and clears selection.
+        c.select_all();
+        assert!(c.set_active_field(1));
+        assert!(!c.all_selected());
+        assert_eq!(c.caret(), 0);
+
+        // Unicode char boundary safety.
+        assert!(c.set_active_field(0));
+        c.select_all();
+        assert!(c.paste("héllo"));
+        c.move_left();
+        c.move_left();
+        c.move_left();
+        c.move_left();
+        assert_eq!(c.caret(), 1); // right before 'é' (2 bytes)
+        c.delete_forward();
+        assert_eq!(c.field(0), Some("hllo"));
+        assert!(c.backspace());
+        assert_eq!(c.field(0), Some("llo"));
+        c.select_all();
+        assert!(c.backspace());
+        assert_eq!(c.field(0), Some(""));
     }
 }
 

@@ -184,7 +184,7 @@ impl App {
         }
         let s = self.sm.state();
         match id {
-            WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open => return,
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open || s.today_composer.is_open() => return,
             WM_MOUSEWHEEL => {
                 let delta = (w.0 >> 16) as i16 as i32;
                 if self.note_wheel(zone, delta, &g) {
@@ -194,8 +194,10 @@ impl App {
                 if s.visual_state == VisualState::Expanded
                     && !s.mode_grid_open
                     && s.active_tab == PanelTab::Tasks
+                    && s.today_tab == crate::core::today::TodayTab::Tasks
+                    && !s.today_composer.is_open()
                     && s.tasks.total_count() > crate::core::tasks::VISIBLE_TASK_ROWS
-                    && matches!(zone, TaskRow(_) | TodayEdit(3..=6))
+                    && zone != Outside
                 {
                     if delta != 0 {
                         if (delta > 0 && self.task_wheel_accum < 0)
@@ -750,20 +752,28 @@ impl App {
             }
             WM_KILLFOCUS if self.sm.state().notes.editing => self.note_focus_lost(),
             WM_KILLFOCUS if self.sm.state().today_composer.is_open() => {
-                self.close_today_composer(false);
+                self.pending_high_surrogate = None;
+                if !self.sm.state().today_composer.has_unsaved_text() {
+                    self.close_today_composer(false);
+                }
             }
             WM_ACTIVATE if w.0 as u16 == 0 => {
                 if self.sm.state().notes.editing {
                     self.note_focus_lost();
                 }
                 if self.sm.state().today_composer.is_open() {
-                    self.close_today_composer(false);
+                    self.pending_high_surrogate = None;
+                    if !self.sm.state().today_composer.has_unsaved_text() {
+                        self.close_today_composer(false);
+                    }
                 }
                 self.pending_high_surrogate = None;
                 if self.sm.state().tasks.input_focused {
                     self.dispatch(AppEvent::TaskInputFocus(false));
                 }
-                if self.sm.state().panel_pinned {
+                if self.sm.state().panel_pinned
+                    && !self.sm.state().today_composer.has_unsaved_text()
+                {
                     self.dispatch(ClickedOutside);
                 }
             }

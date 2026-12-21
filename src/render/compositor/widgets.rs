@@ -122,7 +122,19 @@ fn build_compact_today(
     let f = u.layout.ui_scale;
     let p = WidgetPalette::for_skin(u.skin.is_light());
     let tr = |en, id| if u.indonesian { id } else { en };
-    let next = u.agenda.first();
+    let next = u
+        .agenda
+        .iter()
+        .filter(|event| event.start - u.agenda_now <= 86400)
+        .min_by_key(|event| {
+            (
+                !event.can_join(u.agenda_now),
+                event.all_day,
+                event.start,
+                event.end,
+            )
+        })
+        .or_else(|| u.agenda.first());
     let progress = (u.tasks.progress_ratio() * 100.).round() as u8;
     let task_count = format!("{}/{}", u.tasks.completed_count(), u.tasks.total_count());
     let remaining = |secs: i64| {
@@ -136,10 +148,27 @@ fn build_compact_today(
             format!("{}{}", (secs + 86399) / 86400, tr("d", " hr"))
         }
     };
+    let light = u.skin.is_light();
+    let danger = if light {
+        (192, 47, 43, 255)
+    } else {
+        (232, 91, 87, 255)
+    };
+    let mut trailing_color = p.secondary;
     let (icon, color, text, trailing) = match activity {
         TimerAgenda => (
             GlyphKind::Ring(u.timer_progress),
-            if u.break_mode { POMO_GREEN } else { POMO_AMBER },
+            if light {
+                if u.break_mode {
+                    (18, 119, 75, 255)
+                } else {
+                    (170, 80, 0, 255)
+                }
+            } else if u.break_mode {
+                POMO_GREEN
+            } else {
+                POMO_AMBER
+            },
             u.timer_text.clone(),
             next.map(|e| local_label(e.start, "%H:%M"))
                 .unwrap_or_default(),
@@ -168,7 +197,7 @@ fn build_compact_today(
                 },
                 if started { p.green } else { p.primary },
                 if paired {
-                    format!("{content} ? {when}")
+                    format!("{content} · {when}")
                 } else {
                     content
                 },
@@ -185,11 +214,22 @@ fn build_compact_today(
             else {
                 return;
             };
+            let due = task.due.unwrap_or_default();
+            let due_text = if due < u.agenda_now {
+                trailing_color = danger;
+                tr("Overdue", "Terlambat").into()
+            } else {
+                remaining(due.saturating_sub(u.agenda_now))
+            };
             (
                 GlyphKind::Flag,
-                p.primary,
+                if due < u.agenda_now {
+                    danger
+                } else {
+                    p.primary
+                },
                 task.title.clone(),
-                remaining(task.due.unwrap_or_default().saturating_sub(u.agenda_now)),
+                due_text,
             )
         }
         Tasks | TasksMusic | Done => {
@@ -234,7 +274,13 @@ fn build_compact_today(
         RevealGroup::Shared,
     );
     let leading = 32. * f;
-    let trailing_w = if trailing.is_empty() { 30. } else { 42. } * f;
+    let trailing_w = if activity == AgendaBattery {
+        36.
+    } else if trailing.is_empty() {
+        30.
+    } else {
+        54.
+    } * f;
     b.text(
         ElementId::TodayLabel(20),
         UiRect {
@@ -263,7 +309,7 @@ fn build_compact_today(
             trailing,
             11. * f,
             500,
-            p.secondary,
+            trailing_color,
             TextAlign::Right,
             false,
             RevealGroup::Shared,
@@ -2210,6 +2256,11 @@ fn build_expanded_time(b: &mut SceneBuilder, u: &UiState) {
 fn build_focus_ring(b: &mut SceneBuilder, u: &UiState) {
     if u.focus.width > 1.0 && u.focus.height > 1.0 {
         let f = u.layout.ui_scale;
+        let ring_color = if u.skin.is_light() {
+            (0, 81, 160, 255)
+        } else {
+            FOCUS_BLUE
+        };
         b.push(
             ElementId::FocusRing,
             UiRect {
@@ -2221,7 +2272,7 @@ fn build_focus_ring(b: &mut SceneBuilder, u: &UiState) {
             Ink::Pill {
                 fill: (0, 0, 0, 0),
                 radius: 8.0 * f,
-                border: Some(FOCUS_BLUE),
+                border: Some(ring_color),
                 border_width: 2.0,
             },
             1.0,
@@ -3257,13 +3308,15 @@ mod tests {
             u.skin = skin;
             u.indonesian = indonesian;
             u.body_w = 412.;
-            u.body_h = 236.;
+            u.body_h = 240.;
             u.today_composer = TodayComposer::Task {
                 id: Some(1),
                 title: "Ship inline composer".into(),
                 due: "2026-12-21 15:00".into(),
                 active_field: 0,
-                error: Some(true),
+                caret: 20,
+                all_selected: false,
+                error: Some(crate::core::today::TodayComposerError::InvalidInput),
             };
             let scene = build_full_scene(&u);
             assert!(scene
@@ -3277,7 +3330,7 @@ mod tests {
             assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(48))); // cancel
             assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(49))); // save
 
-            u.body_h = 328.;
+            u.body_h = 334.;
             u.today_composer = TodayComposer::Event {
                 uid: "manual:1".into(),
                 editing: false,
@@ -3287,6 +3340,8 @@ mod tests {
                 location: "Room A".into(),
                 link: String::new(),
                 active_field: 2,
+                caret: 16,
+                all_selected: false,
                 error: None,
             };
             let scene = build_full_scene(&u);

@@ -1418,14 +1418,30 @@ impl WindowHost {
         if edit.0.is_null() || self.state.borrow().calendar.is_busy() {
             return;
         }
-        let value = read_and_clear_edit(edit);
-        self.edit_has_text.set(false);
-        let state = self.state.borrow().clone();
-        self.sync_calendar_enablement(&state);
+        let mut raw = read_edit_raw(edit);
+        let value = String::from_utf16_lossy(&raw);
+        raw.fill(0);
         let trimmed = value.trim();
-        if !trimmed.is_empty() {
-            self.emit(SettingsAction::SetCalendarUrl(trimmed.to_owned()));
+        if trimmed.is_empty() {
+            unsafe {
+                let _ = SetWindowTextW(edit, w!(""));
+            }
+            self.edit_has_text.set(false);
+            let state = self.state.borrow().clone();
+            self.sync_calendar_enablement(&state);
+            return;
         }
+        if crate::platform::today_store::subscription_url(trimmed).is_some() {
+            unsafe {
+                let _ = SetWindowTextW(edit, w!(""));
+            }
+            self.edit_has_text.set(false);
+            let state = self.state.borrow().clone();
+            self.sync_calendar_enablement(&state);
+        } else {
+            self.edit_has_text.set(true);
+        }
+        self.emit(SettingsAction::SetCalendarUrl(trimmed.to_owned()));
     }
 
     fn apply_state(&self, hwnd: HWND, state: &SettingsState) {
@@ -1994,16 +2010,6 @@ fn edit_has_non_whitespace(hwnd: HWND) -> bool {
     non_empty
 }
 
-fn read_and_clear_edit(hwnd: HWND) -> String {
-    let mut buf = read_edit_raw(hwnd);
-    let value = String::from_utf16_lossy(&buf);
-    buf.fill(0);
-    unsafe {
-        let _ = SetWindowTextW(hwnd, w!(""));
-    }
-    value
-}
-
 fn url_placeholder(state: &SettingsState) -> &'static str {
     let en = state.language == 1;
     if state.calendar.configured {
@@ -2468,7 +2474,13 @@ unsafe extern "system" fn settings_wnd_proc(
                                 )
                             };
                             if reset::confirm_action(hwnd, title, detail, cancel, confirm) {
-                                host.emit(SettingsAction::RemoveCalendarUrl);
+                                let still_valid = {
+                                    let st = host.state.borrow();
+                                    st.calendar.configured && !st.calendar.is_busy()
+                                };
+                                if still_valid {
+                                    host.emit(SettingsAction::RemoveCalendarUrl);
+                                }
                             }
                         }
                     }
@@ -2504,7 +2516,13 @@ unsafe extern "system" fn settings_wnd_proc(
                                 )
                             };
                             if reset::confirm_action(hwnd, title, detail, cancel, confirm) {
-                                host.emit(SettingsAction::ClearImportedCalendarEvents);
+                                let still_valid = {
+                                    let st = host.state.borrow();
+                                    st.calendar.imported_count > 0 && !st.calendar.is_busy()
+                                };
+                                if still_valid {
+                                    host.emit(SettingsAction::ClearImportedCalendarEvents);
+                                }
                             }
                         }
                     }
@@ -3192,6 +3210,28 @@ mod tests {
         assert!(actions.borrow().is_empty());
         assert_eq!(unsafe { GetWindowTextLengthW(edit) }, 0);
 
+        // Invalid draft keeps the edit box intact so the user can fix it.
+        let invalid = "http://example.test/insecure.ics";
+        set_text(edit, invalid);
+        unsafe {
+            let _ = SendMessageW(
+                settings.hwnd,
+                WM_COMMAND,
+                Some(WPARAM(
+                    ((EN_CHANGE as usize) << 16) | ID_CAL_URL_EDIT as usize,
+                )),
+                Some(LPARAM(edit.0 as isize)),
+            );
+        }
+        assert!(enabled(ID_CAL_SAVE_URL));
+        press(ID_CAL_SAVE_URL);
+        assert_eq!(
+            actions.borrow_mut().pop(),
+            Some(SettingsAction::SetCalendarUrl(invalid.into()))
+        );
+        assert!(unsafe { GetWindowTextLengthW(edit) } > 0);
+        assert!(enabled(ID_CAL_SAVE_URL));
+
         // Valid draft enables Save, emits trimmed URL, and immediately clears the masked buffer.
         let sample = "https://example.test/fixture-token.ics";
         set_text(edit, sample);
@@ -3330,6 +3370,29 @@ mod tests {
         assert_eq!(
             paint::calendar_status_line(&imported, now, false).0,
             "Terakhir disinkronkan 5 mnt lalu · 2 acara impor"
+        );
+
+        let synced_recent = CalendarSettingsState {
+            feedback: CalendarFeedback::Synced,
+            synced_at: Some(now - 10),
+            ..Default::default()
+        };
+        assert_eq!(
+            paint::calendar_status_line(&synced_recent, now, true).0,
+            "Calendar synced just now."
+        );
+        let synced_stale = CalendarSettingsState {
+            feedback: CalendarFeedback::Synced,
+            synced_at: Some(now - 120),
+            ..Default::default()
+        };
+        assert_eq!(
+            paint::calendar_status_line(&synced_stale, now, true).0,
+            "Last synced 2 min ago"
+        );
+        assert_eq!(
+            paint::calendar_status_line(&synced_stale, now, false).0,
+            "Terakhir disinkronkan 2 mnt lalu"
         );
     }
 
