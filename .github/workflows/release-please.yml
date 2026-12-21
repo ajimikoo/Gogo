@@ -27,6 +27,12 @@ jobs:
           manifest-file: .release-please-manifest.json
           skip-github-release: true
 
+      - name: Checkout repository for VERSION sync
+        if: steps.rp.outputs.prs_created == 'true' || steps.rp.outputs.pr != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ github.token }}
+
       - name: Sync VERSION file onto Release PR branch
         if: steps.rp.outputs.prs_created == 'true' || steps.rp.outputs.pr != ''
         env:
@@ -40,7 +46,7 @@ jobs:
             PR_BRANCH="$(jq -r '.headBranchName // empty' <<<"$RP_PR_JSON")"
           fi
           if [[ -z "$PR_BRANCH" ]]; then
-            PR_BRANCH="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head release-please--branches--main --state open --json headRefName --jq '.[0].headRefName // empty')"
+            PR_BRANCH="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --label "autorelease: pending" --state open --json headRefName --jq '.[0].headRefName // empty')"
           fi
           if [[ -z "$PR_BRANCH" ]]; then
             echo "No active Release Please PR branch found; skipping VERSION sync."
