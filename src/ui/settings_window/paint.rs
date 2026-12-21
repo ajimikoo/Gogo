@@ -27,8 +27,8 @@ const LOGO_VIEWPORT: D2D_SIZE_F = D2D_SIZE_F {
     width: 416.,
     height: 124.8,
 };
-const LOGO_WIDTH: f32 = 160.;
-const LOGO_SCALE: f32 = LOGO_WIDTH / LOGO_VIEWPORT.width;
+const SIDEBAR_LOGO_WIDTH: f32 = 104.;
+const ABOUT_LOGO_WIDTH: f32 = 112.;
 pub(super) fn color(c: u32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: (c >> 16 & 255) as f32 / 255.,
@@ -280,12 +280,13 @@ impl Renderer {
             );
         }
     }
-    fn logo(&self, x: f32, y: f32) {
+    fn logo(&self, x: f32, y: f32, width: f32) {
+        let scale = width / LOGO_VIEWPORT.width;
         let Some((context, document)) = &self.logo else {
             self.text(
-                rect(x, y, LOGO_WIDTH, LOGO_VIEWPORT.height * LOGO_SCALE),
+                rect(x, y, width, LOGO_VIEWPORT.height * scale),
                 "Gogo",
-                22.,
+                19.,
                 true,
                 TEXT,
                 false,
@@ -296,9 +297,7 @@ impl Renderer {
             let mut transform = Matrix3x2::identity();
             self.dc.GetTransform(&mut transform);
             self.dc.SetTransform(
-                &(Matrix3x2::scale(LOGO_SCALE, LOGO_SCALE)
-                    * Matrix3x2::translation(x, y)
-                    * transform),
+                &(Matrix3x2::scale(scale, scale) * Matrix3x2::translation(x, y) * transform),
             );
             context.DrawSvgDocument(document);
             self.dc.SetTransform(&transform);
@@ -312,9 +311,9 @@ impl Renderer {
         self.dc.Clear(Some(&color(BG)));
         self.fill(rect(0., 0., SIDEBAR_WIDTH, height), 0., SIDE);
         self.fill(rect(SIDEBAR_WIDTH - 1., 0., 1., height), 0., 0x26262b);
-        self.logo((SIDEBAR_WIDTH - LOGO_WIDTH) / 2., 14.);
+        self.logo(20., 20., SIDEBAR_LOGO_WIDTH);
         self.text(
-            rect(20., 74., 140., 18.),
+            rect(20., 57., 140., 18.),
             &format!("v{APP_VERSION}"),
             12.,
             false,
@@ -638,7 +637,8 @@ impl Renderer {
         let l = &s.labels;
         let en = s.language == 1;
         self.group(78., 58., &[""]);
-        self.logo(INNER_X, 83.);
+        let about_logo_h = LOGO_VIEWPORT.height * (ABOUT_LOGO_WIDTH / LOGO_VIEWPORT.width);
+        self.logo(INNER_X, 78. + (58. - about_logo_h) * 0.5, ABOUT_LOGO_WIDTH);
         self.right(
             rect(RIGHT - 140., 78., 140., 58.),
             &format!("v{APP_VERSION}"),

@@ -19,6 +19,7 @@ use windows::Win32::{
 const SAVE: i32 = IDOK.0;
 const CLOSE: i32 = IDCANCEL.0;
 
+#[derive(Clone)]
 pub enum Form {
     Task(Option<u64>, String, Option<i64>),
     Event(String, Option<Event>),
@@ -110,14 +111,12 @@ fn get(hwnd: HWND, id: i32) -> String {
     String::from_utf16_lossy(&buffer[..len as usize])
 }
 
-fn init(dialog: &Dialog) {
-    let hwnd = dialog.hwnd;
-    let id = dialog.indonesian;
+fn init(hwnd: HWND, form: &Form, id: bool) {
     let remove = tr(id, "Delete", "Hapus");
     let cancel = tr(id, "Cancel", "Batal");
     set(hwnd, CLOSE, cancel);
     set(hwnd, SAVE, tr(id, "Save", "Simpan"));
-    let title = match &dialog.form {
+    let title = match form {
         Form::Task(task_id, title, due) => {
             set(hwnd, 301, tr(id, "&Task", "&Tugas"));
             set(hwnd, 302, tr(id, "&Due (optional)", "&Tenggat (opsional)"));
@@ -209,12 +208,17 @@ fn delete_button(hwnd: HWND, visible: bool, text: &str) {
 unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, _: LPARAM) -> isize {
     match msg {
         WM_INITDIALOG => {
-            ACTIVE.with(|slot| {
-                if let Some(dialog) = slot.borrow_mut().as_mut() {
-                    dialog.hwnd = hwnd;
-                    init(dialog);
-                }
+            // Snapshot form metadata before calling Win32 control setters: SetDlgItemTextW
+            // dispatches WM_COMMAND (EN_CHANGE) synchronously inside CreateDialogParamW.
+            let init_state = ACTIVE.with(|slot| {
+                let mut state = slot.borrow_mut();
+                let dialog = state.as_mut()?;
+                dialog.hwnd = hwnd;
+                Some((dialog.form.clone(), dialog.indonesian))
             });
+            if let Some((form, indonesian)) = init_state {
+                init(hwnd, &form, indonesian);
+            }
             1
         }
         WM_CLOSE => {
@@ -226,24 +230,28 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, _: L
             0
         }
         WM_COMMAND => {
+            // Ignore edit notifications (EN_CHANGE, EN_UPDATE, focus changes, etc.).
+            if (wparam.0 >> 16) != 0 {
+                return 0;
+            }
             let command = (wparam.0 & 0xffff) as i32;
             if command == CLOSE {
                 let _ = DestroyWindow(hwnd);
                 return 1;
             }
-            let close = ACTIVE.with(|slot| {
+            let outcome = ACTIVE.with(|slot| {
                 let state = slot.borrow();
-                let Some(dialog) = state.as_ref() else {
-                    return false;
-                };
+                let dialog = state.as_ref()?;
                 let (intent, close) = submit(dialog, command);
-                if let Some(intent) = intent {
-                    (dialog.emit)(intent);
-                }
-                close
+                Some((dialog.emit, intent, close))
             });
-            if close {
-                let _ = DestroyWindow(hwnd);
+            if let Some((emit, intent, close)) = outcome {
+                if let Some(intent) = intent {
+                    emit(intent);
+                }
+                if close {
+                    let _ = DestroyWindow(hwnd);
+                }
             }
             1
         }
@@ -320,5 +328,30 @@ pub(crate) fn choose_ics(hwnd: HWND) -> Option<PathBuf> {
         Some(std::ffi::OsString::from_wide(&path[..path.iter().position(|&ch| ch == 0)?]).into())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ignore_intent(_: Intent) {}
+
+    #[test]
+    fn quick_event_and_task_dialogs_open_without_reentrant_borrow_panic() {
+        for form in [
+            Form::Event("test:1".into(), None),
+            Form::Task(None, "Check".into(), None),
+        ] {
+            open(HWND::default(), form, false, ignore_intent);
+            let exists =
+                ACTIVE.with(|slot| slot.borrow().as_ref().is_some_and(|d| !d.hwnd.0.is_null()));
+            // Resource templates may or may not be linked in the lib test binary;
+            // either way, opening and closing must never panic with BorrowError.
+            if exists {
+                close();
+                assert!(ACTIVE.with(|slot| slot.borrow().is_none()));
+            }
+        }
     }
 }

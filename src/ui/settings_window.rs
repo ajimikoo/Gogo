@@ -2867,14 +2867,14 @@ mod tests {
                 // Sample the blue mascot above its eyes and the white stem of the first g.
                 let mark = GetPixel(dc, 35, 30).0;
                 assert!(mark & 0xff < 0x30 && (mark >> 16) & 0xff > 0xd0);
-                assert_eq!(GetPixel(dc, 69, 40), COLORREF(0xffffff));
+                assert_eq!(GetPixel(dc, 57, 37), COLORREF(0xffffff));
                 if tab == SettingsTab::Today {
                     // Verify dark Calendars card surface and inset URL field background.
                     assert_eq!(GetPixel(dc, CONTENT_X as i32 + 10, 82), COLORREF(0x262222));
                     assert_eq!(GetPixel(dc, INNER_X as i32 + 20, 164), COLORREF(0x181515));
                 }
                 if tab == SettingsTab::About {
-                    assert_eq!(GetPixel(dc, INNER_X as i32 + 56, 109), COLORREF(0xffffff));
+                    assert_eq!(GetPixel(dc, INNER_X as i32 + 39, 108), COLORREF(0xffffff));
                 }
             }
             SelectObject(dc, old);

@@ -113,7 +113,7 @@ impl App {
                 } else {
                     self.today.store = next;
                 }
-                self.focus = zone;
+                self.focus = HitZone::Outside;
                 self.refresh_today();
                 return true;
             }

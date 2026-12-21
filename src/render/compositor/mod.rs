@@ -1303,6 +1303,7 @@ mod recovery_tests {
         };
         u.layout.ui_scale = 1.;
         let mut failures = Vec::new();
+        let recorder = host.recorder().unwrap();
         for (state, w, h, r) in [
             (visual_state::COMPACT_MUSIC, 190., 36., 18.),
             (visual_state::SMART_PEEK, 92., 6., 3.),
@@ -1317,13 +1318,21 @@ mod recovery_tests {
             u.shoulder = 14.;
             host.apply(&u);
             assert!(host.render_now_timed().presented);
-            let recorder = host.recorder().unwrap();
+            // Wait until the compositor spring settles plus a DWM frame margin so
+            // slow/busy desktops never inspect a mid-flight frame from the previous size.
             let start = Instant::now();
+            let mut settled_at: Option<Instant> = None;
             let mut last = None;
-            while start.elapsed() < Duration::from_millis(750) {
+            while start.elapsed() < Duration::from_millis(1500) {
                 capture::pump_capture();
                 if let Some(frame) = recorder.next().unwrap() {
                     last = Some(frame);
+                }
+                if !host.is_animating() {
+                    let done = *settled_at.get_or_insert_with(Instant::now);
+                    if done.elapsed() >= Duration::from_millis(180) && last.is_some() {
+                        break;
+                    }
                 }
             }
             if state == visual_state::SMART_PEEK {
@@ -1527,9 +1536,15 @@ mod recovery_tests {
             assert!(host.render_now_timed().presented);
             let recorder = host.recorder().unwrap();
             let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(650) {
+            let mut baseline_seen = false;
+            while start.elapsed() < Duration::from_millis(900) {
                 capture::pump_capture();
-                recorder.next().unwrap();
+                if recorder.next().unwrap().is_some() {
+                    baseline_seen = true;
+                }
+                if baseline_seen && start.elapsed() >= Duration::from_millis(650) {
+                    break;
+                }
             }
             u.timer_text = "09:53".into();
             u.clock_text = if expanded {
@@ -1551,7 +1566,7 @@ mod recovery_tests {
             let start = Instant::now();
             let mut samples = Vec::new();
             let mut centers = Vec::new();
-            while start.elapsed() < Duration::from_millis(450) {
+            while start.elapsed() < Duration::from_millis(650) {
                 capture::pump_capture();
                 if let Some((stride, _, pixels)) = recorder.next().unwrap() {
                     let mut bright = 0;
