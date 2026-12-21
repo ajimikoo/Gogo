@@ -712,32 +712,55 @@ impl RetainedShell {
         duration_ms: u64,
     ) -> Result<()> {
         let opacity_prop = HSTRING::from("CapsuleOpacity");
+        let color_prop = HSTRING::from("Color");
+        let handle_color = Color {
+            A: 255,
+            R: 210,
+            G: 210,
+            B: 218,
+        };
         if active {
             self.clear_backdrop()?;
-            self.body_brush.SetColor(Color {
-                A: 255,
-                R: 210,
-                G: 210,
-                B: 218,
-            })?;
             self.body_shape.SetStrokeThickness(0.0)?;
             self.current_stroke = Some(((0, 0, 0, 0), 0));
-            self.props.StopAnimation(&opacity_prop)?;
             if duration_ms > 0 && !self.smart_peek_visual {
+                self.props.StopAnimation(&opacity_prop)?;
+                self.body_brush.StopAnimation(&color_prop)?;
+                let (sr, sg, sb, _) = fallback_surface_color(skin);
+                let start_color = Color {
+                    A: 255,
+                    R: sr,
+                    G: sg,
+                    B: sb,
+                };
+                let peek_ms = duration_ms.min(280) as i64 * TICKS_PER_MS;
+                let color_anim = c.CreateColorKeyFrameAnimation()?;
+                color_anim.InsertKeyFrame(0.0, start_color)?;
+                color_anim.InsertKeyFrame(0.55, start_color)?;
+                color_anim.InsertKeyFrame(1.0, handle_color)?;
+                let mut cspan = color_anim.Duration()?;
+                cspan.duration = peek_ms;
+                color_anim.SetDuration(cspan)?;
+                self.body_brush.StartAnimation(&color_prop, &color_anim)?;
+
                 let anim = c.CreateScalarKeyFrameAnimation()?;
-                anim.InsertKeyFrame(0.0, 0.85)?;
+                anim.InsertKeyFrame(0.0, 0.95)?;
+                anim.InsertKeyFrame(0.55, 0.52)?;
                 anim.InsertKeyFrame(1.0, 0.42)?;
                 let mut span = anim.Duration()?;
-                span.duration = duration_ms as i64 * TICKS_PER_MS;
+                span.duration = peek_ms;
                 anim.SetDuration(span)?;
                 self.props.StartAnimation(&opacity_prop, &anim)?;
-            } else {
+            } else if !self.smart_peek_visual || duration_ms == 0 {
+                self.props.StopAnimation(&opacity_prop)?;
+                self.body_brush.StopAnimation(&color_prop)?;
+                self.body_brush.SetColor(handle_color)?;
                 self.props.InsertScalar(&opacity_prop, 0.42)?;
             }
             self.smart_peek_visual = true;
         } else if self.smart_peek_visual {
             self.smart_peek_visual = false;
-            self.shoulder_cache_key = None;
+            self.body_brush.StopAnimation(&color_prop)?;
             self.apply_backdrop(
                 c,
                 skin,

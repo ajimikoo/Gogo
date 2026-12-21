@@ -558,6 +558,8 @@ pub struct AppConfig {
     pub daily_focus_sessions: u32,
     pub daily_focus_minutes: u32,
     pub last_seen_changelog_version: String,
+    pub clipboard_enabled: bool,
+    pub disabled_widgets: Vec<PanelMode>,
 }
 
 impl AppConfig {
@@ -573,6 +575,41 @@ impl AppConfig {
                     PanelMode::Notes,
                 ]
             })
+    }
+
+    /// Filter to valid picker modes, deduplicate, and ensure at least one widget stays enabled.
+    pub fn sanitize_disabled_widgets(raw: &[PanelMode], order: [PanelMode; 4]) -> Vec<PanelMode> {
+        let mut out = Vec::new();
+        for &mode in raw {
+            if DEFAULT_PICKER_ORDER.contains(&mode) && !out.contains(&mode) {
+                out.push(mode);
+            }
+        }
+        if out.len() >= DEFAULT_PICKER_ORDER.len() {
+            let keep = order[0];
+            out.retain(|&m| m != keep);
+        }
+        out
+    }
+
+    pub fn enabled_picker_modes(&self) -> Vec<PanelMode> {
+        let order = self.picker_modes();
+        let disabled = Self::sanitize_disabled_widgets(&self.disabled_widgets, order);
+        let enabled: Vec<PanelMode> = order
+            .into_iter()
+            .filter(|m| !disabled.contains(m))
+            .collect();
+        if enabled.is_empty() {
+            vec![order[0]]
+        } else {
+            enabled
+        }
+    }
+
+    pub fn is_widget_enabled(&self, mode: PanelMode) -> bool {
+        let order = self.picker_modes();
+        let disabled = Self::sanitize_disabled_widgets(&self.disabled_widgets, order);
+        DEFAULT_PICKER_ORDER.contains(&mode) && !disabled.contains(&mode)
     }
 }
 
@@ -609,6 +646,8 @@ impl Default for AppConfig {
             daily_focus_sessions: 0,
             daily_focus_minutes: 0,
             last_seen_changelog_version: String::new(),
+            clipboard_enabled: false,
+            disabled_widgets: Vec::new(),
         }
     }
 }
@@ -822,6 +861,13 @@ pub struct AppState {
     pub timer: TimerState,
     pub stopwatch: StopwatchState,
     pub time_subtab_stopwatch: bool,
+    pub today_tab: super::today::TodayTab,
+    pub today_composer: super::today::TodayComposer,
+    pub agenda: Vec<super::today::Occurrence>,
+    pub agenda_now: i64,
+    pub calendar_syncing: bool,
+    pub calendar_status: Option<bool>,
+    pub calendar_synced_at: Option<i64>,
     pub tasks: crate::core::tasks::TaskListState,
     pub notes: crate::core::notes::NotesState,
 }
@@ -877,6 +923,13 @@ impl Default for AppState {
             timer: TimerState::default(),
             stopwatch: StopwatchState::default(),
             time_subtab_stopwatch: false,
+            today_tab: Default::default(),
+            today_composer: Default::default(),
+            agenda: Vec::new(),
+            agenda_now: 0,
+            calendar_syncing: false,
+            calendar_status: None,
+            calendar_synced_at: None,
             tasks: crate::core::tasks::TaskListState::default(),
             notes: Default::default(),
         }
@@ -961,6 +1014,8 @@ pub enum AppEvent {
     EscapePressed,
     ClickedOutside,
     MoveWidget(usize, usize),
+    MoveWidgetOrder(usize, usize),
+    SetWidgetEnabled(PanelMode, bool),
     SelectTab(PanelTab),
     SelectMode(PanelMode),
     ToggleModeGrid,
@@ -1019,6 +1074,7 @@ pub enum AppEvent {
     StopwatchReset,
     TimeSelectStopwatch(bool),
     // Quick Tasks / Mini Checklist
+    TaskSave(Option<u64>, String, Option<i64>),
     TaskAdd(String),
     TaskToggle(u64),
     TaskDelete(u64),
@@ -1136,6 +1192,65 @@ impl AppState {
             && (self.charge_until.is_some()
                 || (!self.device.charging && (0..=15).contains(&self.device.battery_pct)))
     }
+    pub fn next_compact_event(&self) -> Option<&super::today::Occurrence> {
+        self.agenda
+            .iter()
+            .filter(|event| event.start - self.agenda_now <= 86400)
+            .min_by_key(|event| {
+                (
+                    !event.can_join(self.agenda_now),
+                    event.all_day,
+                    event.start,
+                    event.end,
+                )
+            })
+    }
+
+    pub fn compact_today(&self) -> Option<super::today::CompactToday> {
+        use super::today::CompactToday::*;
+        if self.caller.is_some() || self.incoming.is_some() {
+            return None;
+        }
+        let next = self.next_compact_event();
+        if self.timer.running {
+            return next.map(|_| TimerAgenda);
+        }
+        if next.is_some_and(|event| event.can_join(self.agenda_now)) {
+            return Some(Join);
+        }
+        let playing = self.media.as_ref().is_some_and(|media| media.playing);
+        if next.is_some() {
+            return Some(if playing {
+                AgendaMusic
+            } else if self.power_visible() {
+                AgendaBattery
+            } else {
+                Agenda
+            });
+        }
+        if playing {
+            return (self.tasks.remaining_count() > 0).then_some(TasksMusic);
+        }
+        if self.power_visible() {
+            return None;
+        }
+        if self.tasks.items.iter().any(|task| {
+            !task.done
+                && task
+                    .due
+                    .is_some_and(|due| due.saturating_sub(self.agenda_now) <= 86400)
+        }) {
+            return Some(Due);
+        }
+        if self.tasks.remaining_count() > 0 {
+            Some(Tasks)
+        } else if self.tasks.all_done() && self.active_mode == PanelMode::Today {
+            Some(Done)
+        } else {
+            None
+        }
+    }
+
     pub fn signal(&self) -> Signal {
         Signal::resolve(
             self.timer.running,
@@ -1143,5 +1258,45 @@ impl AppState {
             self.media.is_some(),
             self.media.as_ref().is_some_and(|m| m.playing),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_widgets_filters_duplicates_unknowns_and_keeps_at_least_one_enabled() {
+        let order = DEFAULT_PICKER_ORDER;
+        assert_eq!(
+            AppConfig::sanitize_disabled_widgets(
+                &[
+                    PanelMode::Notes,
+                    PanelMode::Notes,
+                    PanelMode::Device,
+                    PanelMode::Today
+                ],
+                order
+            ),
+            vec![PanelMode::Notes, PanelMode::Today]
+        );
+        // Attempting to disable all 4 keeps order[0] enabled.
+        let sanitized = AppConfig::sanitize_disabled_widgets(&order, order);
+        assert!(!sanitized.contains(&order[0]));
+        assert_eq!(sanitized.len(), 3);
+
+        let cfg = AppConfig {
+            picker_order: Some([
+                PanelMode::Focus,
+                PanelMode::Music,
+                PanelMode::Today,
+                PanelMode::Notes,
+            ]),
+            disabled_widgets: order.to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(cfg.enabled_picker_modes(), vec![PanelMode::Focus]);
+        assert!(cfg.is_widget_enabled(PanelMode::Focus));
+        assert!(!cfg.is_widget_enabled(PanelMode::Music));
     }
 }

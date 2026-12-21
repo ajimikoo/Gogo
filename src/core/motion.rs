@@ -326,6 +326,48 @@ mod adaptive_tests {
         );
     }
     #[test]
+    fn settled_smart_peek_handle_stays_hit_testable() {
+        use crate::core::layout::{
+            compute_geometry, point_in_surface_contour, WorkAreaDip, SMART_PEEK_HANDLE_HEIGHT_DIP,
+            SMART_PEEK_HANDLE_WIDTH_DIP,
+        };
+        use crate::core::model::{OverlayShape, PanelScale, PanelTab};
+
+        let g = compute_geometry(
+            OverlayShape::Notch,
+            VisualState::SmartPeek,
+            PanelScale::Standard,
+            WorkAreaDip::default(),
+            1.0,
+            false,
+            PanelTab::Music,
+            false,
+        );
+        let mut motion = ShellMotionModel::default();
+        motion.snap_to(&g.metrics, g.shape, g.visible, 0);
+        let live = motion.live_contour_geometry(&g, 1_000);
+        assert!(
+            live.visible,
+            "SmartPeek handle ({SMART_PEEK_HANDLE_WIDTH_DIP}x{SMART_PEEK_HANDLE_HEIGHT_DIP} DIP) must stay hit-testable"
+        );
+        assert!(point_in_surface_contour(
+            &live,
+            live.local_body.center_x(),
+            3.0
+        ));
+        assert!(point_in_surface_contour(
+            &live,
+            live.local_body.center_x(),
+            20.0
+        ));
+        assert!(!point_in_surface_contour(
+            &live,
+            live.local_body.center_x(),
+            30.0
+        ));
+    }
+
+    #[test]
     fn select_motion_distinguishes_interaction_from_clock_and_pin_updates() {
         let mut s = AppState::default();
         let mut prev = MotionState::from(&s);
@@ -770,7 +812,12 @@ impl ShellMotionModel {
         }
         let mut live = target_geom.clone();
         let m = self.sample(now_ms);
-        if m.width < 4.0 || m.height < 4.0 {
+        let is_smart_peek = target_geom.state == VisualState::SmartPeek && self.visible_target;
+        if !is_smart_peek && (m.width < 4.0 || m.height < 4.0) {
+            live.visible = false;
+            return live;
+        }
+        if is_smart_peek && (m.width < 1.0 || m.height < 1.0) {
             live.visible = false;
             return live;
         }

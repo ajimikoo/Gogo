@@ -17,8 +17,8 @@ use crate::{
     },
     services::ServiceBundle,
     shell::geometry::{
-        compute_geometry_for_state_with_width, estimate_compact_width_dip,
-        point_in_surface_contour, HitZone, OverlayGeometry, RectDip,
+        compute_geometry_for_state_with_width, estimate_compact_width_dip, HitZone,
+        OverlayGeometry, RectDip,
     },
     shell::interaction::{focus_rect, slider_event, step_focus, zone_activation_event},
     ui::{settings_window::SettingsTab, *},
@@ -59,6 +59,7 @@ struct PickerDrag {
     tilt: f32,
     dragging: bool,
 }
+mod today;
 pub(crate) mod widgets;
 
 const MEDIA: u32 = WM_APP + 22;
@@ -67,6 +68,7 @@ const LYRICS: u32 = WM_APP + 24;
 const FOREGROUND: u32 = WM_APP + 20;
 const SETTINGS: u32 = WM_APP + 25;
 const UPDATE: u32 = WM_APP + 26;
+const TODAY: u32 = WM_APP + 29;
 const OUTSIDE_CLICK: u32 = WM_APP + 27;
 const FOREGROUND_ACTIVATED: u32 = WM_APP + 28;
 const SCHEDULER_TIMER: usize = SCHEDULER_TIMER_ID;
@@ -184,6 +186,7 @@ struct App {
     last_update_attempt_sec: u64,
     settings: Option<SettingsHost>,
     notes_host: notes::NotesHost,
+    today: today::Host,
     overlay: crate::render::Backend,
     previous: HWND,
     picker_drag: Option<PickerDrag>,
@@ -376,6 +379,7 @@ pub fn run() -> Result<(), String> {
                     id: t.id,
                     title: t.title,
                     done: t.done,
+                    due: t.due,
                 })
                 .collect(),
         );
@@ -408,6 +412,8 @@ pub fn run() -> Result<(), String> {
         s.system_reduced_motion = is_system_reduced_motion_active();
         s.high_contrast = high_contrast();
     }
+    let today = today::Host::new(!headless);
+    today.project(&mut s);
     let mut simulate = click_test;
     for arg in &args {
         match arg.to_str() {
@@ -461,6 +467,7 @@ pub fn run() -> Result<(), String> {
         previous: HWND::default(),
         settings: None,
         notes_host,
+        today,
         picker_drag: None,
         caps_on: unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 },
         caps_down: false,
@@ -492,6 +499,8 @@ pub fn run() -> Result<(), String> {
     app.position()?;
     app.sync_tray();
     app.hotkey();
+    app.resume_today();
+    app.resume_clipboard();
     app.schedule();
     let result = if let Some(path) = recording {
         audit::record(&mut app, &path)
@@ -678,6 +687,13 @@ impl App {
             cfg.auto_hide_fullscreen || cfg.auto_hide_maximized,
             Ordering::Release,
         );
+        // Focusing the island itself (e.g., TaskInput or NoteEditor) must not clear
+        // active fullscreen/maximized suppression and strand the island open on Escape.
+        if unsafe { GetForegroundWindow() } == self.hwnd
+            && (self.sm.state().maximized_suppressed || self.sm.state().fullscreen_suppressed)
+        {
+            return;
+        }
         let fg = query_foreground_window_state(self.hwnd, self.monitor.hmonitor());
         // Order events so transitioning between fullscreen and maximized never
         // briefly flashes the island visible when both toggles are enabled.
@@ -769,6 +785,14 @@ impl App {
         }
         ui.focus = focus;
         self.overlay.apply(&ui);
+        let s_peek = self.sm.state();
+        self.overlay.set_smart_peek_bridge(
+            s_peek.fullscreen_peeked
+                && !matches!(
+                    s_peek.visual_state,
+                    VisualState::SmartPeek | VisualState::Hidden
+                ),
+        );
         self.ui_content_dirty = false;
         let ok = self.overlay.render_now();
         self.overlay.set_click_through_all(!g.visible);
@@ -897,6 +921,16 @@ impl App {
                 None => self.scheduler.cancel(guard_key),
             };
         }
+        for (id, deadline) in [
+            (ShellTaskId::TodayBoundary, self.today_deadline(t)),
+            (ShellTaskId::CalendarSync, self.calendar_sync_deadline()),
+        ] {
+            let key = TaskKey::Shell(id);
+            changed |= match deadline {
+                Some(at) => self.scheduler.schedule(key, at, shell_task_priority(id)),
+                None => self.scheduler.cancel(key),
+            };
+        }
         if changed {
             self.rearm_scheduler(false);
         }
@@ -973,6 +1007,15 @@ impl App {
             self.updater.check_now();
         }
     }
+    pub(super) fn sync_settings_window(&self) {
+        if let Some(win) = &self.settings {
+            win.apply(&widgets::settings_with_state(
+                &self.sm.state().config,
+                &self.updater.status(),
+                self.today.settings_state(),
+            ));
+        }
+    }
     fn open_settings_tab(&mut self, tab: SettingsTab) {
         self.maybe_auto_check_updates();
         if self.settings.is_none() {
@@ -983,11 +1026,13 @@ impl App {
             .ok();
         }
         if let Some(win) = &mut self.settings {
-            win.apply(&widgets::settings_with_update(
+            win.apply(&widgets::settings_with_state(
                 &self.sm.state().config,
                 &self.updater.status(),
+                self.today.settings_state(),
             ));
             win.show_tab(tab);
+            self.overlay.repair_z_order();
         }
     }
     fn dispatch(&mut self, event: AppEvent) {
@@ -996,12 +1041,21 @@ impl App {
         let prior = self.sm.state().into();
         let previous_notice = self.sm.state().hud.clone();
         let note_was_editing = self.sm.state().notes.editing;
+        let composer_was_open = self.sm.state().today_composer.is_open();
         let fx = self.sm.handle_event(&event, t);
         if note_was_editing && (!self.sm.state().notes.editing || fx.open_settings || fx.exit) {
             self.stop_note_editor();
             self.ui_content_dirty = true;
         }
-        if !self.sm.state().tasks.input_focused && !self.sm.state().notes.editing {
+        if composer_was_open && !self.sm.state().today_composer.is_open() {
+            self.pending_high_surrogate = None;
+            self.restore_today_focus();
+            self.ui_content_dirty = true;
+        }
+        if !self.sm.state().tasks.input_focused
+            && !self.sm.state().notes.editing
+            && !self.sm.state().today_composer.is_open()
+        {
             self.pending_high_surrogate = None;
         }
         self.adaptive = self.adaptive.select(prior, self.sm.state().into());
@@ -1070,6 +1124,7 @@ impl App {
                         id: t.id,
                         title: t.title.clone(),
                         done: t.done,
+                        due: t.due,
                     })
                     .collect();
                 let _ = crate::platform::tasks_store::save_tasks(&items);
@@ -1090,13 +1145,18 @@ impl App {
         }
         if let Some(win) = &mut self.settings {
             if fx.open_settings || fx.save_config {
-                win.apply(&widgets::settings_with_update(
+                win.apply(&widgets::settings_with_state(
                     &s.config,
                     &self.updater.status(),
+                    self.today.settings_state(),
                 ));
             }
             if fx.open_settings {
-                win.show();
+                if s.panel_open && s.active_tab == PanelTab::Tasks {
+                    win.show_tab(SettingsTab::Today);
+                } else {
+                    win.show();
+                }
                 self.overlay.repair_z_order();
             }
         }

@@ -79,6 +79,8 @@ struct ConfigDto<'a> {
     daily_focus_sessions: u32,
     daily_focus_minutes: u32,
     last_seen_changelog_version: &'a str,
+    clipboard_enabled: bool,
+    disabled_widgets: Vec<PanelMode>,
 }
 
 impl<'a> ConfigDto<'a> {
@@ -130,6 +132,11 @@ impl<'a> ConfigDto<'a> {
             daily_focus_sessions: cfg.daily_focus_sessions,
             daily_focus_minutes: cfg.daily_focus_minutes,
             last_seen_changelog_version: cfg.last_seen_changelog_version.as_str(),
+            clipboard_enabled: cfg.clipboard_enabled,
+            disabled_widgets: AppConfig::sanitize_disabled_widgets(
+                &cfg.disabled_widgets,
+                cfg.picker_modes(),
+            ),
         }
     }
 }
@@ -378,6 +385,19 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
         .and_then(|v| v.as_str())
     {
         cfg.last_seen_changelog_version = s.to_string();
+    }
+    if let Some(b) = obj.get("clipboard_enabled").and_then(|v| v.as_bool()) {
+        cfg.clipboard_enabled = b;
+    }
+    if let Some(arr) = obj.get("disabled_widgets").and_then(|v| v.as_array()) {
+        let parsed: Vec<PanelMode> = arr
+            .iter()
+            .filter_map(|v| serde_json::from_value::<PanelMode>(v.clone()).ok())
+            .collect();
+        cfg.disabled_widgets = AppConfig::sanitize_disabled_widgets(&parsed, cfg.picker_modes());
+    } else {
+        cfg.disabled_widgets =
+            AppConfig::sanitize_disabled_widgets(&cfg.disabled_widgets, cfg.picker_modes());
     }
 
     LoadedSettings {
@@ -724,6 +744,8 @@ mod tests {
             daily_focus_sessions: 3,
             daily_focus_minutes: 150,
             last_seen_changelog_version: "0.3.6".to_string(),
+            clipboard_enabled: true,
+            disabled_widgets: vec![PanelMode::Notes, PanelMode::Today],
         }
     }
 
@@ -833,6 +855,8 @@ mod tests {
         )
         .unwrap();
         let legacy = load_config_from_path(&legacy_path, &AppConfig::default());
+        assert!(!legacy.clipboard_enabled);
+        assert!(legacy.disabled_widgets.is_empty());
         assert_eq!(legacy.open_mode, IslandOpenMode::Hover);
         assert!(!legacy.auto_hide_maximized);
         assert!(!legacy.auto_hide_fullscreen);

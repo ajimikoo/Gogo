@@ -26,6 +26,7 @@ mod d2d;
 mod notes;
 mod region;
 mod shell;
+mod today;
 mod widgets;
 
 pub use capture::{query_dwm_timing_info, CaptureProvenance};
@@ -101,6 +102,8 @@ pub struct Host {
     dpi: f32,
     canvas_px: (i32, i32),
     shown: bool,
+    smart_peek_bridge: bool,
+    prev_smart_peek_bridge: bool,
     state: Option<UiState>,
     prev_visual_state: Option<i32>,
     last_motion: Option<(MotionState, Motion)>,
@@ -172,6 +175,8 @@ impl Host {
             dpi: 1.0,
             canvas_px: (0, 0),
             shown: false,
+            smart_peek_bridge: false,
+            prev_smart_peek_bridge: false,
             state: None,
             prev_visual_state: None,
             last_motion: None,
@@ -361,6 +366,16 @@ impl Host {
         }
     }
 
+    /// Keeps the Win32 input region covering the top-center Smart Peek trigger zone
+    /// while a suppressed window is temporarily peeked open (prevents `WM_MOUSELEAVE`
+    /// oscillation in Click mode, on outer trigger edges, and across Capsule's top gap).
+    pub fn set_smart_peek_bridge(&mut self, active: bool) {
+        if self.smart_peek_bridge != active {
+            self.smart_peek_bridge = active;
+            self.dirty = true;
+        }
+    }
+
     fn transition_duration_ms(&self, u: &UiState, motion: Motion) -> u64 {
         if u.reduced_motion {
             return 0;
@@ -413,7 +428,9 @@ impl Host {
                 0.0
             },
         };
-        let region_target = if is_smart_peek {
+        let smart_peek_bridge = self.smart_peek_bridge;
+        let bridge_changed = self.prev_smart_peek_bridge != smart_peek_bridge;
+        let trigger_target = {
             let canvas_w_px = (u.canvas_w * dpi).round().max(1.0);
             let trig_w = (crate::core::layout::SMART_PEEK_TRIGGER_WIDTH_DIP * dpi)
                 .round()
@@ -433,6 +450,32 @@ impl Host {
                 s: -1.0,
                 notch: 0.0,
                 expand: 0.0,
+            }
+        };
+        let region_target = if is_smart_peek {
+            trigger_target
+        } else if smart_peek_bridge {
+            let target_encloses_trigger = target.x <= trigger_target.x
+                && target.x + target.w >= trigger_target.x + trigger_target.w
+                && target.y <= trigger_target.y
+                && target.y + target.h >= trigger_target.y + trigger_target.h;
+            if target_encloses_trigger {
+                target
+            } else {
+                let x0 = target.x.min(trigger_target.x);
+                let y0 = target.y.min(trigger_target.y);
+                let x1 = (target.x + target.w).max(trigger_target.x + trigger_target.w);
+                let y1 = (target.y + target.h).max(trigger_target.y + trigger_target.h);
+                ShellTarget {
+                    x: x0,
+                    y: y0,
+                    w: (x1 - x0).max(1.0),
+                    h: (y1 - y0).max(1.0),
+                    r: 0.0,
+                    s: -1.0,
+                    notch: 0.0,
+                    expand: 0.0,
+                }
             }
         } else {
             target
@@ -469,7 +512,11 @@ impl Host {
                 self.shell
                     .animate_to(target, motion, duration_ms, &self.counters)?;
             let reg_t0 = Instant::now();
-            if shell_changed || duration_ms == 0 || self.region.needs_initial_region() {
+            if shell_changed
+                || bridge_changed
+                || duration_ms == 0
+                || self.region.needs_initial_region()
+            {
                 // Leave room for the elastic peak in a single SetWindowRgn call until settle.
                 let peak = (!is_smart_peek
                     && duration_ms > 0
@@ -539,6 +586,7 @@ impl Host {
 
         let changed = result?;
         self.prev_visual_state = Some(vs);
+        self.prev_smart_peek_bridge = smart_peek_bridge;
         self.last_motion = Some((state, motion));
         if changed {
             self.last_submitted_outcome = Some(outcome);
@@ -1076,6 +1124,8 @@ pub fn run_memory_checkpoint_profile(
         dpi: 1.0,
         canvas_px: (0, 0),
         shown: false,
+        smart_peek_bridge: false,
+        prev_smart_peek_bridge: false,
         state: None,
         prev_visual_state: None,
         last_motion: None,
@@ -1247,6 +1297,28 @@ pub fn run_memory_checkpoint_profile(
 mod recovery_tests {
     use super::*;
     use std::cell::Cell;
+    use windows::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+
+    // The test binary skips app startup. Match its DPI awareness before creating
+    // the HWND so Windows does not rescale the fixed-pixel WGC fixtures.
+    struct CaptureDpi(DPI_AWARENESS_CONTEXT);
+
+    impl CaptureDpi {
+        fn enter() -> Self {
+            Self(unsafe {
+                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            })
+        }
+    }
+
+    impl Drop for CaptureDpi {
+        fn drop(&mut self) {
+            unsafe { SetThreadDpiAwarenessContext(self.0) };
+        }
+    }
 
     thread_local! {static FAILURE:Cell<Option<&'static str>>=const { Cell::new(None) };}
 
@@ -1264,6 +1336,7 @@ mod recovery_tests {
     #[ignore = "requires interactive Windows Graphics Capture"]
     fn notch_top_stays_solid_after_smart_peek() {
         use std::time::{Duration, Instant};
+        let _dpi = CaptureDpi::enter();
         let mut host = Host::new().unwrap();
         host.set_canvas(540., 282., 1.).unwrap();
         host.set_position_px(80, 80);
@@ -1279,6 +1352,7 @@ mod recovery_tests {
         };
         u.layout.ui_scale = 1.;
         let mut failures = Vec::new();
+        let recorder = host.recorder().unwrap();
         for (state, w, h, r) in [
             (visual_state::COMPACT_MUSIC, 190., 36., 18.),
             (visual_state::SMART_PEEK, 92., 6., 3.),
@@ -1293,13 +1367,21 @@ mod recovery_tests {
             u.shoulder = 14.;
             host.apply(&u);
             assert!(host.render_now_timed().presented);
-            let recorder = host.recorder().unwrap();
+            // Wait until the compositor spring settles plus a DWM frame margin so
+            // slow/busy desktops never inspect a mid-flight frame from the previous size.
             let start = Instant::now();
+            let mut settled_at: Option<Instant> = None;
             let mut last = None;
-            while start.elapsed() < Duration::from_millis(750) {
+            while start.elapsed() < Duration::from_millis(1500) {
                 capture::pump_capture();
                 if let Some(frame) = recorder.next().unwrap() {
                     last = Some(frame);
+                }
+                if !host.is_animating() {
+                    let done = *settled_at.get_or_insert_with(Instant::now);
+                    if done.elapsed() >= Duration::from_millis(180) && last.is_some() {
+                        break;
+                    }
                 }
             }
             if state == visual_state::SMART_PEEK {
@@ -1329,6 +1411,7 @@ mod recovery_tests {
     #[ignore = "requires interactive Windows Graphics Capture"]
     fn notch_rim_is_continuous_across_shoulders_walls_and_corners() {
         use std::time::{Duration, Instant};
+        let _dpi = CaptureDpi::enter();
         let mut host = Host::new().unwrap();
         host.set_canvas(540., 282., 1.).unwrap();
         host.set_position_px(80, 80);
@@ -1424,6 +1507,7 @@ mod recovery_tests {
     fn live_text_stays_visible_across_ticks() {
         use crate::ui::{view_model::lyric_status, UiRect};
         use std::time::{Duration, Instant};
+        let _dpi = CaptureDpi::enter();
         let mut host = Host::new().unwrap();
         host.set_canvas(540., 282., 1.).unwrap();
         host.set_position_px(80, 80);
@@ -1501,9 +1585,15 @@ mod recovery_tests {
             assert!(host.render_now_timed().presented);
             let recorder = host.recorder().unwrap();
             let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(650) {
+            let mut baseline_seen = false;
+            while start.elapsed() < Duration::from_millis(900) {
                 capture::pump_capture();
-                recorder.next().unwrap();
+                if recorder.next().unwrap().is_some() {
+                    baseline_seen = true;
+                }
+                if baseline_seen && start.elapsed() >= Duration::from_millis(650) {
+                    break;
+                }
             }
             u.timer_text = "09:53".into();
             u.clock_text = if expanded {
@@ -1525,7 +1615,7 @@ mod recovery_tests {
             let start = Instant::now();
             let mut samples = Vec::new();
             let mut centers = Vec::new();
-            while start.elapsed() < Duration::from_millis(450) {
+            while start.elapsed() < Duration::from_millis(650) {
                 capture::pump_capture();
                 if let Some((stride, _, pixels)) = recorder.next().unwrap() {
                     let mut bright = 0;

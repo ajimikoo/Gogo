@@ -4,7 +4,7 @@ use HitZone::*;
 
 impl App {
     fn activate(&mut self, z: HitZone) {
-        if self.activate_notes(z) {
+        if self.activate_today(z) || self.activate_notes(z) {
             return;
         }
         let Some(event) = zone_activation_event(z, self.sm.state()) else {
@@ -31,12 +31,19 @@ impl App {
         focus_rect(&g, self.sm.state(), self.focus).unwrap_or_default()
     }
 
+    fn peek_bridge_active(&self) -> bool {
+        let s = self.sm.state();
+        s.fullscreen_peeked
+            && !matches!(s.visual_state, VisualState::Hidden | VisualState::SmartPeek)
+    }
+
     fn inside(&self, x: i32, y: i32) -> bool {
         let g = self.motion.live_contour_geometry(&self.geometry(), now());
-        point_in_surface_contour(
+        crate::core::layout::point_in_surface_contour_with_peek_bridge(
             &g,
             (x - g.surface_px.x) as f32 / g.dpi_scale,
             (y - g.surface_px.y) as f32 / g.dpi_scale,
+            self.peek_bridge_active(),
         )
     }
 
@@ -66,7 +73,12 @@ impl App {
         let t = now();
         let live = self.motion.live_contour_geometry(&g, t);
         let (local_x, local_y) = (x as f32 / g.dpi_scale, y as f32 / g.dpi_scale);
-        let inside = point_in_surface_contour(&live, local_x, local_y);
+        let inside = crate::core::layout::point_in_surface_contour_with_peek_bridge(
+            &live,
+            local_x,
+            local_y,
+            self.peek_bridge_active(),
+        );
         if id == WM_MOUSEMOVE && !inside {
             self.arm_shell(ShellTaskId::HoverOpen, None);
             self.hover(false);
@@ -100,14 +112,17 @@ impl App {
                 // so staying inside smoothly glides Smart Peek -> Compact -> Expanded.
                 self.hover(true);
                 let s = self.sm.state();
-                if self.services.is_some()
-                    && s.fullscreen_peeked
-                    && !s.panel_open
-                    && s.hover_inside
-                    && delay_ms > 0
-                {
-                    self.arm_shell(ShellTaskId::HoverOpen, Some(t + delay_ms as u64));
+                if s.fullscreen_peeked && !s.panel_open && s.hover_inside {
+                    if self.services.is_some() && delay_ms > 0 {
+                        self.arm_shell(ShellTaskId::HoverOpen, Some(t + delay_ms as u64));
+                    } else if delay_ms == 0 {
+                        self.dispatch(PointerHoverChanged(true));
+                    }
                 }
+            } else if s.fullscreen_peeked && !s.panel_open {
+                // Re-entering a peeked island during the brief post-collapse retract window
+                // cancels retract immediately and glides straight back to Expanded.
+                self.hover(true);
             } else {
                 let use_hover_delay = self.services.is_some() && !s.panel_open && delay_ms > 0;
                 if use_hover_delay {
@@ -169,7 +184,7 @@ impl App {
         }
         let s = self.sm.state();
         match id {
-            WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open => return,
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open || s.today_composer.is_open() => return,
             WM_MOUSEWHEEL => {
                 let delta = (w.0 >> 16) as i16 as i32;
                 if self.note_wheel(zone, delta, &g) {
@@ -179,8 +194,10 @@ impl App {
                 if s.visual_state == VisualState::Expanded
                     && !s.mode_grid_open
                     && s.active_tab == PanelTab::Tasks
+                    && s.today_tab == crate::core::today::TodayTab::Tasks
+                    && !s.today_composer.is_open()
                     && s.tasks.total_count() > crate::core::tasks::VISIBLE_TASK_ROWS
-                    && matches!(zone, TaskRow(_) | HitZone::TaskDelete(_))
+                    && zone != Outside
                 {
                     if delta != 0 {
                         if (delta > 0 && self.task_wheel_accum < 0)
@@ -237,6 +254,10 @@ impl App {
                 return;
             }
             WM_LBUTTONDOWN => {
+                if let TodayComposerField(idx) = zone {
+                    self.today_composer_field_click(idx);
+                    return;
+                }
                 if zone == NoteEditor {
                     self.focus = Outside;
                     let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -418,6 +439,9 @@ impl App {
         if self.note_key(key, &g) {
             return;
         }
+        if self.today_composer_key(key) {
+            return;
+        }
         let s = self.sm.state();
         if s.tasks.input_focused && s.active_tab == PanelTab::Tasks {
             match key {
@@ -455,6 +479,21 @@ impl App {
             }
             VK_SPACE | VK_RETURN if self.focus.is_control() => self.activate(self.focus),
             VK_SPACE | VK_RETURN if s.mode_grid_open => self.dispatch(GridConfirmFocused),
+            VK_LEFT | VK_RIGHT
+                if s.mode_grid_open && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 =>
+            {
+                let from = if self.focus.is_grid_cell_zone() {
+                    self.focus.grid_cell_index()
+                } else {
+                    s.grid_focus_idx
+                };
+                let step = if key == VK_LEFT { -1 } else { 1 };
+                let to = (from + step).clamp(0, s.grid_modes.len() as i32 - 1);
+                self.focus = Outside;
+                self.dispatch(MoveWidget(from as usize, to as usize));
+                self.sm.state_mut().grid_keyboard_focus = true;
+                self.draw();
+            }
             VK_LEFT | VK_RIGHT if s.mode_grid_open => {
                 self.focus = Outside;
                 self.dispatch(GridNavigate(if key == VK_LEFT { -1 } else { 1 }))
@@ -480,6 +519,13 @@ impl App {
                     }
                     _ => self.dispatch(CycleModeStep(dir)),
                 }
+            }
+            VK_PRIOR | VK_NEXT
+                if s.active_tab == PanelTab::Tasks
+                    && s.today_tab == crate::core::today::TodayTab::Tasks
+                    && !s.mode_grid_open =>
+            {
+                self.dispatch(TaskScrollDelta(if key == VK_PRIOR { -4 } else { 4 }));
             }
             VK_1 => self.dispatch(SelectTab(PanelTab::Music)),
             VK_2 => self.dispatch(SelectTab(PanelTab::Time)),
@@ -548,6 +594,11 @@ impl App {
                 TaskKey::Shell(ShellTaskId::CompositorSettle) => {
                     self.overlay.compositor_settle_region();
                 }
+                TaskKey::Shell(ShellTaskId::TodayBoundary) => self.refresh_today(),
+                TaskKey::Shell(ShellTaskId::CalendarSync) => {
+                    self.start_calendar_sync();
+                    self.refresh_today();
+                }
                 TaskKey::Shell(ShellTaskId::SaveNote) => {
                     self.flush_note();
                     self.redraw_notes();
@@ -609,6 +660,15 @@ impl App {
                 self.mouse(id, w, l)
             }
             0x02a3 => {
+                // Avoid dropping hover during Smart Peek bridge transitions if a
+                // shrinking region fires a spurious WM_MOUSELEAVE while the cursor
+                // is still inside the island or top-edge trigger bridge.
+                if self.peek_bridge_active() {
+                    let (x, y) = cursor_pos();
+                    if self.inside(x, y) {
+                        return None;
+                    }
+                }
                 self.arm_shell(ShellTaskId::HoverOpen, None);
                 self.hover(false);
             }
@@ -624,6 +684,7 @@ impl App {
             WM_SETCURSOR => unsafe {
                 let cursor = if GetCapture() == self.hwnd && self.pressed == NoteEditor
                     || self.sm.state().notes_visible() && self.sm.state().hovered_zone == NoteEditor
+                    || matches!(self.sm.state().hovered_zone, TodayComposerField(_))
                 {
                     IDC_IBEAM
                 } else if self.hand {
@@ -637,14 +698,20 @@ impl App {
             WM_TIMER => self.timer(w.0),
             WM_KEYDOWN => self.key(VIRTUAL_KEY(w.0 as u16)),
             WM_CLIPBOARDUPDATE => self.clipboard_updated(),
-            WM_UNICHAR if w.0 == 0xffff && self.sm.state().notes.editing => return Some(1),
+            WM_UNICHAR
+                if w.0 == 0xffff
+                    && (self.sm.state().notes.editing
+                        || self.sm.state().today_composer.is_open()) =>
+            {
+                return Some(1)
+            }
             WM_UNICHAR => {
-                if !self.note_char(id, w.0) {
+                if !self.note_char(id, w.0) && !self.today_composer_char(id, w.0) {
                     return None;
                 }
             }
             WM_CHAR => {
-                if self.note_char(id, w.0) {
+                if self.note_char(id, w.0) || self.today_composer_char(id, w.0) {
                     return Some(0);
                 }
                 let s = self.sm.state();
@@ -684,15 +751,29 @@ impl App {
                 return None;
             }
             WM_KILLFOCUS if self.sm.state().notes.editing => self.note_focus_lost(),
+            WM_KILLFOCUS if self.sm.state().today_composer.is_open() => {
+                self.pending_high_surrogate = None;
+                if !self.sm.state().today_composer.has_unsaved_text() {
+                    self.close_today_composer(false);
+                }
+            }
             WM_ACTIVATE if w.0 as u16 == 0 => {
                 if self.sm.state().notes.editing {
                     self.note_focus_lost();
+                }
+                if self.sm.state().today_composer.is_open() {
+                    self.pending_high_surrogate = None;
+                    if !self.sm.state().today_composer.has_unsaved_text() {
+                        self.close_today_composer(false);
+                    }
                 }
                 self.pending_high_surrogate = None;
                 if self.sm.state().tasks.input_focused {
                     self.dispatch(AppEvent::TaskInputFocus(false));
                 }
-                if self.sm.state().panel_pinned {
+                if self.sm.state().panel_pinned
+                    && !self.sm.state().today_composer.has_unsaved_text()
+                {
                     self.dispatch(ClickedOutside);
                 }
             }
@@ -702,7 +783,11 @@ impl App {
                 let _ = self.position();
                 self.sync_foreground_window_state();
             }
-            WM_TIMECHANGE | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => self.system_update(),
+            WM_TIMECHANGE => {
+                self.system_update();
+                self.refresh_today();
+            }
+            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => self.system_update(),
             WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
                 match (id, w.0 as u32) {
                     (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => {
@@ -735,6 +820,7 @@ impl App {
                         }
                         self.system_update();
                         self.maybe_auto_check_updates();
+                        self.resume_today();
                     }
                     _ => {
                         if let Some(sys) = &self.services {
@@ -744,6 +830,7 @@ impl App {
                 }
                 return Some(1);
             }
+            TODAY => self.today_message(),
             FOREGROUND => self.sync_foreground_window_state(),
             FOREGROUND_ACTIVATED => {
                 self.sync_foreground_window_state();
@@ -764,6 +851,20 @@ impl App {
             SETTINGS => {
                 for a in ACTIONS.with(|q| q.take()) {
                     match a {
+                        SettingsAction::SetCalendarUrl(url) => self.set_calendar_url(&url),
+                        SettingsAction::RemoveCalendarUrl => self.remove_calendar_url(),
+                        SettingsAction::SetCalendarAutoSync(auto) => {
+                            self.set_calendar_auto_sync(auto)
+                        }
+                        SettingsAction::SyncCalendarNow => {
+                            self.start_calendar_sync();
+                            self.sync_settings_window();
+                            self.refresh_today();
+                        }
+                        SettingsAction::ImportCalendarIcs => self.import_calendar_from_dialog(),
+                        SettingsAction::ClearImportedCalendarEvents => {
+                            self.clear_imported_calendar_events()
+                        }
                         SettingsAction::Close => {
                             if let Some(win) = &mut self.settings {
                                 win.hide();
@@ -771,12 +872,7 @@ impl App {
                         }
                         SettingsAction::SetStartupEnabled(enabled) => {
                             let _ = set_startup_enabled(enabled);
-                            if let Some(win) = &mut self.settings {
-                                win.apply(&widgets::settings_with_update(
-                                    &self.sm.state().config,
-                                    &self.updater.status(),
-                                ));
-                            }
+                            self.sync_settings_window();
                         }
                         SettingsAction::CheckUpdate => {
                             // Manual check from About NEVER installs, restarts, or opens a link.
@@ -787,12 +883,7 @@ impl App {
                                 self.updater.check_now();
                                 self.dispatch(RecordUpdateCheck(unix_now_sec()));
                             }
-                            if let Some(win) = &mut self.settings {
-                                win.apply(&widgets::settings_with_update(
-                                    &self.sm.state().config,
-                                    &self.updater.status(),
-                                ));
-                            }
+                            self.sync_settings_window();
                         }
                         SettingsAction::ApplyUpdate => {
                             match self.updater.status() {
@@ -812,12 +903,7 @@ impl App {
                                 }
                                 _ => {}
                             }
-                            if let Some(win) = &mut self.settings {
-                                win.apply(&widgets::settings_with_update(
-                                    &self.sm.state().config,
-                                    &self.updater.status(),
-                                ));
-                            }
+                            self.sync_settings_window();
                         }
                         SettingsAction::OpenRepo => {
                             let url_w = windows::core::HSTRING::from(
@@ -851,12 +937,7 @@ impl App {
                         }
                         SettingsAction::MarkChangelogSeen => {
                             self.dispatch(MarkChangelogSeen(env!("CARGO_PKG_VERSION").to_string()));
-                            if let Some(win) = &mut self.settings {
-                                win.apply(&widgets::settings_with_update(
-                                    &self.sm.state().config,
-                                    &self.updater.status(),
-                                ));
-                            }
+                            self.sync_settings_window();
                         }
                         other => {
                             if matches!(other, SettingsAction::ResetDefaults) {
@@ -884,12 +965,7 @@ impl App {
                     }
                 }
                 self.sync_tray();
-                if let Some(win) = &mut self.settings {
-                    win.apply(&widgets::settings_with_update(
-                        &self.sm.state().config,
-                        &status,
-                    ));
-                }
+                self.sync_settings_window();
                 if matches!(status, UpdateStatus::ReadyToRestart { .. }) {
                     unsafe {
                         PostQuitMessage(0);
@@ -1343,6 +1419,83 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
             )?;
         }
     }
+    let g = geom();
+    click_rect(g.header_mode_hit, g.dpi_scale);
+    unsafe {
+        SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RIGHT.0 as usize)), None);
+        SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0 as usize)), None);
+    }
+    check(
+        |s| {
+            s.active_mode == PanelMode::Today && s.today_tab == crate::core::today::TodayTab::Agenda
+        },
+        "keyboard opens Today Agenda",
+    )?;
+    // Verify inline Quick event composer retargets motion so fields & buttons are clickable.
+    let g = geom();
+    click_rect(g.today.empty_add, g.dpi_scale);
+    check(
+        |s| s.today_composer.is_open(),
+        "Quick event opens inline composer",
+    )?;
+    let g = geom();
+    click_rect(g.today.composer_fields[3], g.dpi_scale);
+    check(
+        |s| s.today_composer.active_field() == Some(3),
+        "Quick event composer field click",
+    )?;
+    let g = geom();
+    click_rect(g.today.picker_toggles[2], g.dpi_scale);
+    check(
+        |s| s.today_composer.is_picker_open(),
+        "Quick event opens inline date/time picker",
+    )?;
+    let g = geom();
+    click_rect(g.today.time_presets[1], g.dpi_scale);
+    check(
+        |s| {
+            s.today_composer
+                .field(1)
+                .is_some_and(|v| v.ends_with("14:00"))
+        },
+        "Quick event inline time preset click",
+    )?;
+    let g = geom();
+    click_rect(g.today.composer_cancel, g.dpi_scale);
+    check(
+        |s| !s.today_composer.is_open(),
+        "Quick event composer cancel click",
+    )?;
+    let g = geom();
+    click_rect(g.today.tabs[1], g.dpi_scale);
+    check(
+        |s| s.today_tab == crate::core::today::TodayTab::Tasks,
+        "Today Tasks segment",
+    )?;
+    // Verify inline New task composer fields & Save button are clickable.
+    let g = geom();
+    click_rect(g.today.empty_add, g.dpi_scale);
+    check(
+        |s| s.today_composer.is_open(),
+        "New task opens inline composer",
+    )?;
+    unsafe {
+        for ch in "Test checklist".encode_utf16() {
+            SendMessageW(hwnd, WM_CHAR, Some(WPARAM(ch as usize)), None);
+        }
+    }
+    let g = geom();
+    click_rect(g.today.composer_save, g.dpi_scale);
+    check(
+        |s| !s.today_composer.is_open() && s.tasks.total_count() == 1,
+        "New task composer save click",
+    )?;
+    let g = geom();
+    click_rect(g.task_rows[0], g.dpi_scale);
+    check(|s| s.tasks.completed_count() == 1, "Today task complete")?;
+    let g = geom();
+    click_rect(g.task_clear_done, g.dpi_scale);
+    check(|s| s.tasks.items.is_empty(), "Today clear completed")?;
     let g = geom();
     click_rect(g.header_mode_hit, g.dpi_scale);
     let g = geom();

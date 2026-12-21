@@ -16,8 +16,8 @@
 //!   (`RevealGroup::delay_ms`) completely driven by the Windows Compositor.
 
 use super::components::{
-    paint_glyph_dc, paint_gradient_tile_dc, paint_note_dc, paint_pill_dc, paint_text_dc,
-    upload_rgba_cover_surface, ElementId, Ink,
+    paint_composer_field_dc, paint_glyph_dc, paint_gradient_tile_dc, paint_note_dc, paint_pill_dc,
+    paint_text_dc, upload_rgba_cover_surface, ElementId, Ink,
 };
 use super::counters::CounterBank;
 use super::d2d::{BrushCache, CoverLru, SurfaceCache, TextFormatCache, MAX_SURFACE_CACHE};
@@ -484,14 +484,7 @@ fn should_spatial_reveal(
     }
     if matches!(
         id,
-        ElementId::HoverPill(_)
-            | ElementId::FocusRing
-            | ElementId::TimeMainDisplay
-            | ElementId::TaskInputCaret
-            | ElementId::TaskRowBg(_)
-            | ElementId::TaskRowDivider(_)
-            | ElementId::TaskRowStrike(_)
-            | ElementId::TaskScrollThumb
+        ElementId::HoverPill(_) | ElementId::FocusRing | ElementId::TimeMainDisplay
     ) {
         return false;
     }
@@ -505,12 +498,15 @@ fn should_spatial_reveal(
 
 // The ring's geometry stays on the compositor between countdown ticks.
 struct ProgressRing {
+    large: bool,
     running_until: Option<(Instant, u32, bool)>,
     arc: CompositionEllipseGeometry,
+    track_brush: CompositionColorBrush,
     brush: CompositionColorBrush,
 }
 impl ProgressRing {
-    fn new(c: &Compositor, sprite: &SpriteVisual, size: Vector2) -> Result<Self> {
+    fn new(c: &Compositor, sprite: &SpriteVisual, size: Vector2, dpi: f32) -> Result<Self> {
+        let (large, stroke, radius_scalar) = super::components::ring_metrics(size.x, dpi);
         let host = c.CreateShapeVisual()?;
         let scale = c.CreateExpressionAnimationWithExpression(&HSTRING::from(
             "Vector3(parentRing.Size.X/baseSize,parentRing.Size.Y/baseSize,1.0)",
@@ -523,8 +519,8 @@ impl ProgressRing {
             y: size.y / 2.,
         };
         let radius = Vector2 {
-            x: size.x * 0.43,
-            y: size.x * 0.43,
+            x: radius_scalar,
+            y: radius_scalar,
         };
         host.SetCenterPoint(Vector3 {
             x: center.x,
@@ -539,18 +535,13 @@ impl ProgressRing {
             let shape = c.CreateSpriteShapeWithGeometry(&arc)?;
             let brush = c.CreateColorBrushWithColor(color)?;
             shape.SetStrokeBrush(&brush)?;
-            shape.SetStrokeThickness(size.x * 0.115)?;
+            shape.SetStrokeThickness(stroke)?;
             shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
             shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
             host.Shapes()?.Append(&shape)?;
             Ok((arc, brush))
         };
-        circle(Color {
-            A: 54,
-            R: 136,
-            G: 136,
-            B: 144,
-        })?;
+        let (_, track_brush) = circle(Color::default())?;
         let (arc, brush) = circle(Color::default())?;
         sprite.Children()?.RemoveAll()?;
         let wrapper = c.CreateContainerVisual()?;
@@ -558,7 +549,9 @@ impl ProgressRing {
         wrapper.StartAnimation(&HSTRING::from("Scale"), &scale)?;
         sprite.Children()?.InsertAtTop(&wrapper)?;
         Ok(Self {
+            large,
             arc,
+            track_brush,
             brush,
             running_until: None,
         })
@@ -585,6 +578,12 @@ impl ProgressRing {
         } else {
             super::components::FOCUS_AMBER
         };
+        self.track_brush.SetColor(Color {
+            A: 48,
+            R: r,
+            G: g,
+            B: b,
+        })?;
         self.brush.SetColor(Color {
             A: a,
             R: r,
@@ -691,8 +690,17 @@ fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> 
         TimeModePill(1) | TimeBtnLabel(1) => Z::BreakMode,
         TimeToggleBg | TimeBtnLabel(2) => Z::TimerToggle,
         TimePreset(i) | TimePresetText(i) => Z::FocusPreset(i),
-        TaskSubmitBg | TaskSubmitIcon => Z::TaskSubmit,
-        TaskClearDone => Z::TaskClearDone,
+        TodayLabel(0) => Z::TodayAgenda,
+        TodayLabel(1) => Z::TodayTasks,
+        TodayLabel(2) => Z::TodayAdd,
+        TodayLabel(3) => Z::TodayRefresh,
+        TodayLabel(6) => Z::TaskClearDone,
+        TodayPlate(5) | TodayLabel(7) => Z::TodayCalendar,
+        TodayPlate(4) | TodayLabel(8) => Z::TodayJoin,
+        TodayPlate(2) | TodayLabel(19) => Z::TodayEmptyAdd,
+        TodayLabel(47) => Z::TodayComposerDelete,
+        TodayLabel(48) | TodayPlate(15) => Z::TodayComposerCancel,
+        TodayLabel(49) | TodayPlate(16) => Z::TodayComposerSave,
         TaskRowCheck(i) => Z::TaskRow(i),
         SeekThumb => Z::SeekBar,
         MusicVolThumb => Z::MusicVolumeTrack,
@@ -1253,7 +1261,10 @@ impl ContentScene {
                 .get(&item.id)
                 .is_none_or(|l| !l.visible || l.opacity_track.sample(now) == 0.);
             let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
-            let px_dim = if matches!(item.ink, Ink::Text { .. } | Ink::NoteText(..)) {
+            let px_dim = if matches!(
+                item.ink,
+                Ink::Text { .. } | Ink::NoteText(..) | Ink::ComposerField(..)
+            ) {
                 (w_px.ceil().max(1.0) as i32, h_px.ceil().max(1.0) as i32)
             } else {
                 (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32)
@@ -1263,7 +1274,11 @@ impl ContentScene {
             let snap_px = !item.id.animates_size()
                 && matches!(
                     item.ink,
-                    Ink::Text { .. } | Ink::NoteText(..) | Ink::Glyph(_, _) | Ink::Pill { .. }
+                    Ink::Text { .. }
+                        | Ink::NoteText(..)
+                        | Ink::ComposerField(..)
+                        | Ink::Glyph(_, _)
+                        | Ink::Pill { .. }
                 );
             let target_off = Vector3 {
                 x: if snap_px { ox.round() } else { ox },
@@ -1748,8 +1763,9 @@ impl ContentScene {
                     CounterBank::inc(&counters.animation_starts);
                 }
                 if item.id == ElementId::TimeRing {
-                    if self.ring.is_none() {
-                        self.ring = Some(ProgressRing::new(c, sprite, target_sz)?);
+                    let large = super::components::ring_metrics(target_sz.x, dpi).0;
+                    if self.ring.as_ref().is_none_or(|r| r.large != large) {
+                        self.ring = Some(ProgressRing::new(c, sprite, target_sz, dpi)?);
                     }
                     if let Some(ring) = &mut self.ring {
                         ring.sync(c, ui)?;
@@ -2195,6 +2211,15 @@ impl ContentScene {
                 counters,
                 |dc, ox, oy| paint_note_dc(write, dc, ox, oy, px_dim, note, *color, dpi),
             ),
+            Ink::ComposerField(field, color) => paint_owned_text(
+                c,
+                graphics,
+                sprite,
+                owned_surface,
+                px_dim,
+                counters,
+                |dc, ox, oy| paint_composer_field_dc(write, dc, ox, oy, px_dim, field, *color, dpi),
+            ),
             Ink::Text {
                 text,
                 size,
@@ -2624,9 +2649,25 @@ mod tests {
         use super::super::components::GlyphKind::*;
         let id = |g| Ink::Glyph(g, (255, 255, 255, 255)).retained_id(ElementId::HudIcon);
         assert_ne!(id(Pause), id(Mic(true)));
-        assert_ne!(id(Battery), id(Complete));
+        assert_ne!(id(Battery), id(ClosingRing(2)));
         assert_eq!(id(Mic(true)), id(Mic(false)));
         assert_eq!(id(Battery), id(Cell(35, true)));
+    }
+    #[test]
+    fn ring_metrics_separate_expanded_and_compact_ratios() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.001, "{a} != {b}");
+        let (large, sw, r) = super::super::components::ring_metrics(96., 1.);
+        assert!(large);
+        near(sw, 7.2);
+        near(r, 0.452 * 96. - 3.6);
+        let (large_2x, sw_2x, r_2x) = super::super::components::ring_metrics(96. * 2., 2.);
+        assert!(large_2x);
+        near(sw_2x, 14.4);
+        near(r_2x, (0.452 * 96. - 3.6) * 2.);
+        let (compact, csw, cr) = super::super::components::ring_metrics(17., 1.);
+        assert!(!compact);
+        near(csw, 17. * 0.125);
+        near(cr, 0.452 * 17. - csw * 0.5);
     }
     #[test]
     fn retarget_shared_anchor_carries_both_velocity_components() {

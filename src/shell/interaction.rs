@@ -76,13 +76,13 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
         HitZone::TaskClearDone => Some(AppEvent::TaskClearCompleted),
         HitZone::TaskRow(idx) => state
             .tasks
-            .visible_slice()
-            .get(idx as usize)
+            .visible_ordered()
+            .nth(idx as usize)
             .map(|item| AppEvent::TaskToggle(item.id)),
         HitZone::TaskDelete(idx) => state
             .tasks
-            .visible_slice()
-            .get(idx as usize)
+            .visible_ordered()
+            .nth(idx as usize)
             .map(|item| AppEvent::TaskDelete(item.id)),
         HitZone::HeaderMode => Some(AppEvent::ToggleModeGrid),
         HitZone::HeaderPin => Some(AppEvent::TogglePinClicked),

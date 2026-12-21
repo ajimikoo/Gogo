@@ -28,68 +28,48 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         w: (view.body.width - 44. * f).max(1.),
         h: height * f,
     };
-    // Keep the full 32 DIP hit targets around the slimmer visual control.
-    let tabs = layout.tabs.map(|tab| {
-        let r = rel(tab);
-        UiRect {
-            y: r.y + f,
-            h: r.h - 2. * f,
-            ..r
-        }
-    });
     let pill = RevealGroup::Primary;
     let label = RevealGroup::Controls;
     let selected = usize::from(state.tab == NotesTab::Clipboard);
-
-    let corner = 9. * f;
-    b.pill(
-        ElementId::NotesTabs,
+    let tab_titles = [labels.note_tab, labels.clipboard_tab];
+    let spans = crate::shell::geometry::typographic_tab_spans(tab_titles);
+    let tabs: [UiRect; 2] = std::array::from_fn(|i| {
+        let (x, w) = spans[i];
         UiRect {
-            w: tabs[0].w + tabs[1].w,
-            ..tabs[0]
-        },
-        p.surface,
-        corner,
-        None,
-        pill,
-    );
-    // Split the padded track once so the highlight and labels share centers.
-    let inset = 3. * f;
-    let segments = std::array::from_fn::<_, 2, _>(|i| UiRect {
-        x: tabs[i].x + if i == 0 { inset } else { 0. },
-        y: tabs[i].y + inset,
-        w: tabs[i].w - inset,
-        h: tabs[i].h - 2. * inset,
+            x: x * f,
+            y: 44. * f,
+            w: w * f,
+            h: 20. * f,
+        }
     });
-    let r = segments[selected];
-    b.pill(
-        ElementId::NotesTabSelected,
-        r,
-        p.selected,
-        corner - inset,
-        None,
-        pill,
-    );
-    for (i, text) in [labels.note_tab, labels.clipboard_tab]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, text) in tab_titles.into_iter().enumerate() {
+        let active = selected == i;
         b.text(
             ElementId::NotesTabLabel(i as u8),
-            segments[i],
+            tabs[i],
             text,
-            12. * f,
-            500,
-            if selected == i {
-                p.primary
-            } else {
-                p.secondary
-            },
+            14. * f,
+            if active { 600 } else { 400 },
+            if active { p.tab_active } else { p.tab_inactive },
             TextAlign::Center,
             false,
             label,
         );
     }
+    let active_tab = tabs[selected];
+    b.pill(
+        ElementId::NotesTabSelected,
+        UiRect {
+            x: active_tab.x + (active_tab.w - 18. * f) * 0.5,
+            y: 68. * f,
+            w: 18. * f,
+            h: 2.5 * f,
+        },
+        p.tab_active,
+        1.25 * f,
+        None,
+        pill,
+    );
 
     if state.tab == NotesTab::Note {
         b.pill(
@@ -270,16 +250,19 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         let i = i as u8;
         let hovered = [u.hovered_zone, view.keyboard_focus].iter().any(|z|
             matches!(*z, HitZone::ClipboardRow(row) | HitZone::ClipboardDelete(row) if i == row));
-        if hovered {
-            b.pill(
-                ElementId::ClipboardRowBg(i),
-                r,
-                p.surface,
-                11. * f,
-                None,
-                pill,
-            );
-        } else if i > 0 {
+        // Always emit row chrome before text/icons so retained compositor layers keep
+        // ClipboardRowBg and ClipboardDivider behind ClipboardPreview, ClipboardAge,
+        // ClipboardDelete, and ClipboardCopy. (SceneBuilder::push drops opacity <= 0.005,
+        // so use transparent fill/color with opacity 1.0 when inactive.)
+        b.pill(
+            ElementId::ClipboardRowBg(i),
+            r,
+            if hovered { p.surface } else { (0, 0, 0, 0) },
+            11. * f,
+            None,
+            pill,
+        );
+        if i > 0 {
             b.solid(
                 ElementId::ClipboardDivider(i),
                 UiRect {
@@ -288,7 +271,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
                     w: r.w - 24. * f,
                     h: f,
                 },
-                p.divider,
+                if hovered { (0, 0, 0, 0) } else { p.divider },
                 pill,
             );
         }
@@ -437,8 +420,9 @@ fn footer(
 struct Palette {
     primary: Rgba,
     secondary: Rgba,
+    tab_active: Rgba,
+    tab_inactive: Rgba,
     surface: Rgba,
-    selected: Rgba,
     note: Rgba,
     divider: Rgba,
     button: Rgba,
@@ -451,8 +435,9 @@ impl Palette {
             Self {
                 primary: (24, 24, 31, 255),
                 secondary: (83, 83, 94, 255),
+                tab_active: (24, 24, 31, 255),
+                tab_inactive: (142, 142, 147, 255),
                 surface: (132, 129, 121, 36),
-                selected: (255, 255, 255, 255),
                 note: (255, 255, 255, 245),
                 divider: (110, 108, 105, 35),
                 button: (25, 25, 32, 255),
@@ -462,8 +447,9 @@ impl Palette {
             Self {
                 primary: (255, 255, 255, 255),
                 secondary: (170, 170, 181, 255),
+                tab_active: (255, 255, 255, 255),
+                tab_inactive: (110, 110, 115, 255),
                 surface: (30, 30, 34, 235),
-                selected: (70, 70, 75, 255),
                 note: (22, 22, 24, 248),
                 divider: (170, 170, 181, 38),
                 button: (245, 245, 248, 255),
@@ -485,7 +471,8 @@ mod tests {
     };
 
     #[test]
-    fn note_segments_mirror_each_other_at_every_scale() {
+    fn note_typographic_tabs_and_indicator_match_spec() {
+        use crate::core::model::SurfaceSkin;
         let mut state = AppState {
             active_mode: PanelMode::Notes,
             active_tab: PanelTab::Notes,
@@ -493,38 +480,74 @@ mod tests {
             panel_open: true,
             ..Default::default()
         };
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} != {b}");
         for scale in crate::core::model::PanelScale::ALL {
+            let f = scale.factor();
             state.config.scale = scale;
-            for tab in [NotesTab::Note, NotesTab::Clipboard] {
-                state.notes.tab = tab;
-                let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
-                let ui = snapshot_with_target(&state, &g, &g, 2);
-                let scene = super::super::widgets::build_full_scene(&ui);
-                let rect = |id| scene.iter().find(|item| item.id == id).unwrap().rect;
-                let track = rect(ElementId::NotesTabs);
-                let left = rect(ElementId::NotesTabLabel(0));
-                let right = rect(ElementId::NotesTabLabel(1));
-                let active = rect(ElementId::NotesTabSelected);
-                let near = |a: f32, b: f32| assert!((a - b).abs() < 0.001);
-                let pad = 3. * scale.factor();
-                let radius = |id| match &scene.iter().find(|item| item.id == id).unwrap().ink {
-                    Ink::Pill { radius, .. } => *radius,
-                    _ => panic!("expected a rounded segment"),
-                };
-                near(track.h, 30. * scale.factor());
-                near(radius(ElementId::NotesTabs), 9. * scale.factor());
-                near(radius(ElementId::NotesTabSelected), 6. * scale.factor());
-                near(left.x - track.x, pad);
-                near(track.x + track.w - right.x - right.w, pad);
-                near(left.x + left.w, right.x);
-                near(left.w, right.w);
-                near(active.y - track.y, pad);
-                near(track.y + track.h - active.y - active.h, pad);
-                let label = if tab == NotesTab::Note { left } else { right };
-                near(active.x, label.x);
-                near(active.w, label.w);
-                near(active.y, label.y);
-                near(active.h, label.h);
+            for (lang, skin, active_col, inactive_col) in [
+                (
+                    Language::En,
+                    SurfaceSkin::AppleOled,
+                    (255, 255, 255, 255),
+                    (110, 110, 115, 255),
+                ),
+                (
+                    Language::Id,
+                    SurfaceSkin::WarmPaper,
+                    (24, 24, 31, 255),
+                    (142, 142, 147, 255),
+                ),
+            ] {
+                state.config.language = lang;
+                state.config.surface_skin = skin;
+                for tab in [NotesTab::Note, NotesTab::Clipboard] {
+                    state.notes.tab = tab;
+                    let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
+                    let ui = snapshot_with_target(&state, &g, &g, 2);
+                    let scene = super::super::widgets::build_full_scene(&ui);
+                    let item = |id| scene.iter().find(|item| item.id == id).unwrap();
+                    let left = item(ElementId::NotesTabLabel(0));
+                    let right = item(ElementId::NotesTabLabel(1));
+                    let ind = item(ElementId::NotesTabSelected);
+                    let selected = usize::from(tab == NotesTab::Clipboard);
+                    near(left.rect.x, 24. * f);
+                    near(left.rect.y, 44. * f);
+                    near(left.rect.h, 20. * f);
+                    near(right.rect.y, 44. * f);
+                    near(right.rect.h, 20. * f);
+                    near(right.rect.x - (left.rect.x + left.rect.w), 12. * f);
+                    let active_rect = if selected == 0 { left.rect } else { right.rect };
+                    near(ind.rect.w, 18. * f);
+                    near(ind.rect.h, 2.5 * f);
+                    near(ind.rect.y, 68. * f);
+                    near(ind.rect.x, active_rect.x + (active_rect.w - 18. * f) * 0.5);
+                    assert!(matches!(
+                        &ind.ink,
+                        Ink::Pill { fill, radius, border: None, .. }
+                            if *fill == active_col && (*radius - 1.25 * f).abs() < 0.01
+                    ));
+                    for (idx, tab_item) in [left, right].into_iter().enumerate() {
+                        let expected_w = if idx == selected { 600 } else { 400 };
+                        let expected_c = if idx == selected {
+                            active_col
+                        } else {
+                            inactive_col
+                        };
+                        assert!(matches!(
+                            &tab_item.ink,
+                            Ink::Text { size, weight, color, .. }
+                                if (*size - 14. * f).abs() < 0.01
+                                    && *weight == expected_w
+                                    && *color == expected_c
+                        ));
+                    }
+                    // Hit target remains generous (32 DIP) and covers the labels.
+                    assert!((g.notes.tabs[0].height - 32. * f).abs() < 0.01);
+                    assert!((g.notes.tabs[1].height - 32. * f).abs() < 0.01);
+                    assert!((g.notes.tabs[0].right() - g.notes.tabs[1].x).abs() < 0.01);
+                    let action = UiRect::from_body_rel(g.notes.action, g.local_body);
+                    assert!(right.rect.x + right.rect.w < action.x);
+                }
             }
         }
     }
@@ -576,6 +599,67 @@ mod tests {
             ] {
                 state.visual_state = visual;
                 assert!(scene(&state).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_row_bg_and_divider_stay_behind_row_content_across_hover() {
+        let mut state = AppState {
+            active_mode: PanelMode::Notes,
+            active_tab: PanelTab::Notes,
+            visual_state: VisualState::Expanded,
+            panel_open: true,
+            ..Default::default()
+        };
+        state.notes.tab = NotesTab::Clipboard;
+        state.notes.history.enabled = true;
+        state.notes.history.record("first entry".into(), 1);
+        state.notes.history.record("second entry".into(), 2);
+
+        for hovered_zone in [
+            HitZone::Outside,
+            HitZone::ClipboardRow(0),
+            HitZone::ClipboardRow(1),
+            HitZone::ClipboardDelete(1),
+        ] {
+            let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
+            let mut ui = snapshot_with_target(&state, &g, &g, 2);
+            ui.hovered_zone = hovered_zone;
+            let scene = super::super::widgets::build_full_scene(&ui);
+            let pos = |id| scene.iter().position(|item| item.id == id);
+            let ink = |id| &scene.iter().find(|item| item.id == id).unwrap().ink;
+            let p = Palette::new(false);
+
+            for row in 0..2u8 {
+                let is_hovered = matches!(
+                    hovered_zone,
+                    HitZone::ClipboardRow(r) | HitZone::ClipboardDelete(r) if r == row
+                );
+                let bg = pos(ElementId::ClipboardRowBg(row)).expect("row bg always emitted");
+                let preview = pos(ElementId::ClipboardPreview(row)).expect("preview");
+                let age = pos(ElementId::ClipboardAge(row)).expect("age");
+                let copy = pos(ElementId::ClipboardCopy(row)).expect("copy");
+                assert!(bg < preview && bg < age && bg < copy);
+                let expected_bg = if is_hovered { p.surface } else { (0, 0, 0, 0) };
+                assert!(matches!(
+                    ink(ElementId::ClipboardRowBg(row)),
+                    Ink::Pill { fill, .. } if *fill == expected_bg
+                ));
+                if row > 0 {
+                    let div =
+                        pos(ElementId::ClipboardDivider(row)).expect("divider always emitted");
+                    assert!(div < preview && div < age && div < copy);
+                    let expected_div = if is_hovered { (0, 0, 0, 0) } else { p.divider };
+                    assert!(matches!(
+                        ink(ElementId::ClipboardDivider(row)),
+                        Ink::Solid(color) if *color == expected_div
+                    ));
+                }
+                if is_hovered {
+                    let delete = pos(ElementId::ClipboardDelete(row)).expect("delete on hover");
+                    assert!(bg < delete);
+                }
             }
         }
     }

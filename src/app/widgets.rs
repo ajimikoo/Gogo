@@ -32,14 +32,7 @@ pub fn snapshot_with_target(
             let acc = mode.accent();
             GridModeView {
                 kind: mode as i32,
-                name: if mode == PanelMode::Focus {
-                    "Pomodoro"
-                } else if mode == PanelMode::Today {
-                    strings.tasks_title
-                } else {
-                    strings.mode_names[m_idx]
-                }
-                .into(),
+                name: strings.mode_names[m_idx].into(),
                 accent: (acc.r, acc.g, acc.b),
                 selected: mode == s.active_mode,
                 focused: s.grid_keyboard_focus && s.grid_focus_idx == idx as i32,
@@ -65,11 +58,7 @@ pub fn snapshot_with_target(
         multi_session: s.has_multi_sessions(),
         mode_grid_open: s.mode_grid_open,
         pages_visible: s.pages_until.is_some_and(|end| now < end),
-        active_mode_name: if s.active_mode == PanelMode::Today {
-            strings.tasks_title.into()
-        } else {
-            strings.mode_names[mode_idx].into()
-        },
+        active_mode_name: strings.mode_names[mode_idx].into(),
         skin: if s.high_contrast {
             SurfaceSkin::AppleOled
         } else {
@@ -97,6 +86,15 @@ pub fn snapshot_with_target(
         shape: c.shape as i32,
         active_tab: s.active_tab as i32,
         tasks: s.tasks.clone(),
+        compact_today: s.compact_today(),
+        today: target.today,
+        today_tab: s.today_tab,
+        today_composer: s.today_composer.clone(),
+        agenda: s.agenda.iter().take(3).cloned().collect(),
+        agenda_now: s.agenda_now,
+        calendar_syncing: s.calendar_syncing,
+        calendar_status: s.calendar_status,
+        calendar_synced_at: s.calendar_synced_at,
         notes: s.notes_visible().then(|| crate::ui::view_model::NotesView {
             state: s.notes.clone(),
             rects: target.notes,
@@ -428,9 +426,18 @@ pub fn project_update_ui(
     }
 }
 
+#[cfg(test)]
 pub fn settings_with_update(
     c: &AppConfig,
     update: &crate::platform::updater::UpdateStatus,
+) -> SettingsState {
+    settings_with_state(c, update, CalendarSettingsState::default())
+}
+
+pub fn settings_with_state(
+    c: &AppConfig,
+    update: &crate::platform::updater::UpdateStatus,
+    calendar: CalendarSettingsState,
 ) -> SettingsState {
     let monitors = refresh_monitors()
         .into_iter()
@@ -456,6 +463,11 @@ pub fn settings_with_update(
         shape: c.shape as i32,
         skin: c.surface_skin.normalize_supported() as i32,
         widget_order: c.widget_order,
+        picker_order: c.picker_modes(),
+        disabled_widgets: AppConfig::sanitize_disabled_widgets(
+            &c.disabled_widgets,
+            c.picker_modes(),
+        ),
         scale: c.scale as i32,
         language: c.language as i32,
         hide_when_idle: c.hide_when_idle,
@@ -482,6 +494,7 @@ pub fn settings_with_update(
         has_new_changelog,
         available_update_version,
         available_update_notes,
+        calendar,
         labels,
     }
 }
@@ -500,6 +513,8 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
             .normalize_supported(),
         ),
         A::SetWidgetOrder(order) => SetWidgetOrder(order),
+        A::MoveWidgetOrder(from, to) => MoveWidgetOrder(from, to),
+        A::SetWidgetEnabled(mode, enabled) => SetWidgetEnabled(mode, enabled),
         A::SetShape(v) => SetShape(if v == 1 {
             OverlayShape::Capsule
         } else {
@@ -773,6 +788,16 @@ mod tests {
         assert!(setting_event(SettingsAction::OpenRepo, &cfg).is_none());
         assert!(setting_event(SettingsAction::OpenChangelog, &cfg).is_none());
         assert!(setting_event(SettingsAction::MarkChangelogSeen, &cfg).is_none());
+        assert!(setting_event(
+            SettingsAction::SetCalendarUrl("https://example.test/a.ics".into()),
+            &cfg
+        )
+        .is_none());
+        assert!(setting_event(SettingsAction::RemoveCalendarUrl, &cfg).is_none());
+        assert!(setting_event(SettingsAction::SetCalendarAutoSync(true), &cfg).is_none());
+        assert!(setting_event(SettingsAction::SyncCalendarNow, &cfg).is_none());
+        assert!(setting_event(SettingsAction::ImportCalendarIcs, &cfg).is_none());
+        assert!(setting_event(SettingsAction::ClearImportedCalendarEvents, &cfg).is_none());
         assert!(setting_event(SettingsAction::Close, &cfg).is_none());
         assert_eq!(
             setting_event(SettingsAction::SetOpenMode(IslandOpenMode::Click), &cfg),

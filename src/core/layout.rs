@@ -28,8 +28,8 @@ pub const EXPANDED_WIDTH_DIP: f32 = 412.0;
 pub const GENERAL_PANEL_HEIGHT_DIP: f32 = 190.0;
 pub const MUSIC_PANEL_HEIGHT_DIP: f32 = 208.;
 pub const MUSIC_LYRICS_HEIGHT_DIP: f32 = 214.;
-pub const GRID_PANEL_HEIGHT_DIP: f32 = 156.0;
-pub const GRID_SHORT_HEIGHT_DIP: f32 = 156.0;
+pub const GRID_PANEL_HEIGHT_DIP: f32 = 154.0;
+pub const GRID_SHORT_HEIGHT_DIP: f32 = 154.0;
 pub const EXPANDED_RADIUS_DIP: f32 = 28.0;
 pub const PAUSED_WIDTH_DIP: f32 = 174.;
 pub const TIMER_WIDTH_DIP: f32 = 434.;
@@ -42,6 +42,10 @@ pub const TASKS_ALL_DONE_HEIGHT_DIP: f32 = 104.0;
 pub const TASKS_ROW_HEIGHT_DIP: f32 = 37.0;
 pub const TASKS_ACTIVE_HEIGHT_DIP: f32 = 272.0;
 pub const TASKS_BASE_HEIGHT_DIP: f32 = 124.0;
+pub const TODAY_TASK_COMPOSER_HEIGHT_DIP: f32 = 242.0;
+pub const TODAY_TASK_PICKER_HEIGHT_DIP: f32 = 432.0;
+pub const TODAY_EVENT_COMPOSER_HEIGHT_DIP: f32 = 370.0;
+pub const TODAY_EVENT_PICKER_HEIGHT_DIP: f32 = 462.0;
 pub const WIDE_LYRICS_WIDTH_DIP: f32 = 624.;
 pub const IDLE_WIDTH_DIP: f32 = 116.;
 pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 190.;
@@ -198,6 +202,27 @@ pub enum HitZone {
     BreakMode,
     PomodoroDismiss,
     PomodoroContinue,
+    TodayAgenda,
+    TodayTasks,
+    TodayAdd,
+    TodayEmptyAdd,
+    TodayRefresh,
+    TodayJoin,
+    TodayCalendar,
+    TodayEdit(u8),
+    TodayComposerField(u8),
+    TodayComposerSave,
+    TodayComposerCancel,
+    TodayComposerDelete,
+    TodayDueToday,
+    TodayDueTomorrow,
+    TodayDueClear,
+    TodayPickerToggle(u8),
+    TodayCalPrevMonth,
+    TodayCalNextMonth,
+    TodayCalDay(u8),
+    TodayTimeStep(i8),
+    TodayTimePreset(u8),
     TaskInput,
     TaskSubmit,
     TaskClearDone,
@@ -439,6 +464,128 @@ pub struct OverlayGeometry {
     pub task_deletes: [RectDip; 4],
     pub grid_cells: [RectDip; 8],
     pub notes: NotesRects,
+    pub today: TodayRects,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TodayRects {
+    pub body: RectDip,
+    pub tabs: [RectDip; 2],
+    pub add: RectDip,
+    pub empty_add: RectDip,
+    pub refresh: RectDip,
+    pub join: RectDip,
+    pub calendar: RectDip,
+    pub edit_events: [RectDip; 3],
+    pub edit_tasks: [RectDip; 4],
+    pub composer_open: bool,
+    pub composer_fields: [RectDip; 5],
+    pub composer_save: RectDip,
+    pub composer_cancel: RectDip,
+    pub composer_delete: RectDip,
+    pub due_today: RectDip,
+    pub due_tomorrow: RectDip,
+    pub due_clear: RectDip,
+    pub picker_toggles: [RectDip; 6],
+    pub cal_prev: RectDip,
+    pub cal_next: RectDip,
+    pub cal_days: [RectDip; 42],
+    pub time_minus: RectDip,
+    pub time_plus: RectDip,
+    pub time_presets: [RectDip; 4],
+}
+
+impl Default for TodayRects {
+    fn default() -> Self {
+        Self {
+            body: RectDip::default(),
+            tabs: [RectDip::default(); 2],
+            add: RectDip::default(),
+            empty_add: RectDip::default(),
+            refresh: RectDip::default(),
+            join: RectDip::default(),
+            calendar: RectDip::default(),
+            edit_events: [RectDip::default(); 3],
+            edit_tasks: [RectDip::default(); 4],
+            composer_open: false,
+            composer_fields: [RectDip::default(); 5],
+            composer_save: RectDip::default(),
+            composer_cancel: RectDip::default(),
+            composer_delete: RectDip::default(),
+            due_today: RectDip::default(),
+            due_tomorrow: RectDip::default(),
+            due_clear: RectDip::default(),
+            picker_toggles: [RectDip::default(); 6],
+            cal_prev: RectDip::default(),
+            cal_next: RectDip::default(),
+            cal_days: [RectDip::default(); 42],
+            time_minus: RectDip::default(),
+            time_plus: RectDip::default(),
+            time_presets: [RectDip::default(); 4],
+        }
+    }
+}
+
+impl TodayRects {
+    fn controls(&self) -> impl Iterator<Item = (HitZone, RectDip)> + '_ {
+        [
+            (HitZone::TodayAgenda, self.tabs[0]),
+            (HitZone::TodayTasks, self.tabs[1]),
+            (HitZone::TodayAdd, self.add),
+            (HitZone::TodayEmptyAdd, self.empty_add),
+            (HitZone::TodayRefresh, self.refresh),
+            (HitZone::TodayJoin, self.join),
+            (HitZone::TodayCalendar, self.calendar),
+            (HitZone::TodayComposerDelete, self.composer_delete),
+            (HitZone::TodayComposerCancel, self.composer_cancel),
+            (HitZone::TodayComposerSave, self.composer_save),
+            (HitZone::TodayDueToday, self.due_today),
+            (HitZone::TodayDueTomorrow, self.due_tomorrow),
+            (HitZone::TodayDueClear, self.due_clear),
+            (HitZone::TodayCalPrevMonth, self.cal_prev),
+            (HitZone::TodayCalNextMonth, self.cal_next),
+            (HitZone::TodayTimeStep(-1), self.time_minus),
+            (HitZone::TodayTimeStep(1), self.time_plus),
+        ]
+        .into_iter()
+        .chain(
+            self.picker_toggles
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, rect)| (HitZone::TodayPickerToggle(i as u8), rect)),
+        )
+        .chain(
+            self.cal_days
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, rect)| (HitZone::TodayCalDay(i as u8), rect)),
+        )
+        .chain(
+            self.time_presets
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, rect)| (HitZone::TodayTimePreset(i as u8), rect)),
+        )
+        .chain(
+            self.edit_events
+                .iter()
+                .chain(&self.edit_tasks)
+                .copied()
+                .enumerate()
+                .map(|(i, rect)| (HitZone::TodayEdit(i as u8), rect)),
+        )
+        .chain(
+            self.composer_fields
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, rect)| (HitZone::TodayComposerField(i as u8), rect)),
+        )
+        .filter(|(_, rect)| rect.width > 0.)
+    }
 }
 
 pub fn tasks_panel_height_dip(total_count: usize, all_done: bool) -> f32 {
@@ -462,7 +609,7 @@ pub fn expanded_metrics_dip(
         PanelLayoutVariant::General => (EXPANDED_WIDTH_DIP, GENERAL_PANEL_HEIGHT_DIP),
         PanelLayoutVariant::Music => (EXPANDED_WIDTH_DIP, MUSIC_PANEL_HEIGHT_DIP),
         PanelLayoutVariant::MusicWideLyrics => (WIDE_LYRICS_WIDTH_DIP, MUSIC_LYRICS_HEIGHT_DIP),
-        PanelLayoutVariant::Grid | PanelLayoutVariant::GridWide => (296., GRID_PANEL_HEIGHT_DIP),
+        PanelLayoutVariant::Grid | PanelLayoutVariant::GridWide => (412., GRID_PANEL_HEIGHT_DIP),
     };
     StateMetricsDip {
         width: w * f,
@@ -517,6 +664,7 @@ pub fn base_metrics_dip(
         let mut metrics = expanded_metrics_dip(shape, variant, scale);
         if mode_grid_open && visible_grid_count <= 4 {
             metrics.height = GRID_SHORT_HEIGHT_DIP * f;
+            metrics.corner_radius = 32. * f;
         }
         if mode_grid_open && visible_grid_count == 3 {
             metrics.width = EXPANDED_WIDTH_DIP * f;
@@ -620,7 +768,7 @@ pub fn max_surface_bounds_dip(
     );
     let pad = SHADOW_PADDING_DIP;
     let max_w = (wide_notch.width + wide_notch.shoulder * 2.).min(700.);
-    let max_h = 302. * scale.factor() + wide_caps.top_gap;
+    let max_h = TODAY_EVENT_PICKER_HEIGHT_DIP.max(302.) * scale.factor() + wide_caps.top_gap;
     let total_w = (max_w + pad * 2.0).min(work_area.width.max(160.0));
     let total_h = (max_h + pad).min(work_area.height.max(64.0));
     let max_x = work_area.x + work_area.width - total_w;
@@ -719,6 +867,7 @@ pub fn compute_geometry_ext(
         0,
         0,
         false,
+        0,
     )
 }
 #[allow(clippy::too_many_arguments)]
@@ -740,9 +889,10 @@ fn geometry_with_status(
     missing_lyrics: bool,
     hud: Option<super::model::HudKind>,
     bt_empty: bool,
-    tasks_total: usize,
-    tasks_completed: usize,
-    tasks_all_done: bool,
+    _tasks_total: usize,
+    _tasks_completed: usize,
+    _tasks_all_done: bool,
+    today_composer_mode: u8,
 ) -> OverlayGeometry {
     let mut g = OverlayGeometry {
         shape,
@@ -780,7 +930,13 @@ fn geometry_with_status(
     let f = scale.factor();
     if state == VisualState::Expanded && !mode_grid_open && active_tab == PanelTab::Tasks {
         m.width = TASKS_WIDTH_DIP * f;
-        m.height = tasks_panel_height_dip(tasks_total, tasks_all_done) * f;
+        m.height = match today_composer_mode {
+            1 => TODAY_TASK_COMPOSER_HEIGHT_DIP,
+            2 => TODAY_EVENT_COMPOSER_HEIGHT_DIP,
+            3 => TODAY_TASK_PICKER_HEIGHT_DIP,
+            4 => TODAY_EVENT_PICKER_HEIGHT_DIP,
+            _ => 292.,
+        } * f;
     }
     let lyrics_open = lyrics_open
         && active_tab == PanelTab::Music
@@ -906,7 +1062,7 @@ fn geometry_with_status(
     }
 
     if state == VisualState::Expanded {
-        let head_pad = 16. * f;
+        let head_pad = if mode_grid_open { 14. } else { 16. } * f;
         let pad_h = if work_area.width <= 400. { 16. } else { 24. } * f;
 
         let cx = g.local_body.center_x();
@@ -962,11 +1118,11 @@ fn geometry_with_status(
         let rows = if count > 4 { 2 } else { 1 };
         let gap = if count <= 3 { 10. } else { 8. } * f;
         let cols_first = count.clamp(1, 4);
-        let cell_w = (if count <= 3 { 118. } else { 88. } * f)
+        let cell_w = (if count <= 3 { 118. } else { 86. } * f)
             .min((body_w - head_pad * 2.0 + gap) / cols_first as f32 - gap);
-        let cell_h = (if count <= 3 { 93. } else { 86. } * f)
+        let cell_h = (if count <= 3 { 93. } else { 84. } * f)
             .min((body_h - 48.0 * f - gap * (rows - 1) as f32) / rows as f32);
-        let grid_y0 = ly + 42. * f;
+        let grid_y0 = ly + 48. * f;
         for i in 0..count {
             let row = i / 4;
             let columns = (count - row * 4).min(4);
@@ -1150,27 +1306,6 @@ fn geometry_with_status(
             control(mid + 19.5 + 5., 136.5, 76., 32.),
         ];
         g.timer_reset = control(mid + 19.5 + 5., 136.5, 36., 32.);
-
-        // Quick Tasks / Mini Checklist layout (Rev 2: pad_x = 20, header y=10..32)
-        let content_w = (width - 40.).max(80.);
-        if tasks_total == 0 {
-            g.task_input = control(20., 44., content_w, 34.);
-            g.task_submit = control(20. + content_w - 31., 47., 28., 28.);
-        } else if tasks_all_done {
-            g.task_clear_done = control(width - 20. - 78., 46., 78., 30.);
-        } else {
-            if tasks_completed > 0 {
-                g.task_clear_done = control(width - 20. - 104., 42., 104., 22.);
-            }
-            g.task_input = control(20., 70., content_w, 34.);
-            g.task_submit = control(20. + content_w - 31., 73., 28., 28.);
-            let visible_rows = tasks_total.min(super::tasks::VISIBLE_TASK_ROWS);
-            for i in 0..visible_rows {
-                let row_y = 110. + i as f32 * TASKS_ROW_HEIGHT_DIP;
-                g.task_rows[i] = control(20., row_y, content_w, TASKS_ROW_HEIGHT_DIP);
-                g.task_deletes[i] = control(20. + content_w - 28., row_y + 4.5, 28., 28.);
-            }
-        }
     }
     g
 }
@@ -1196,6 +1331,9 @@ pub fn compute_geometry_for_state_with_width(
 ) -> OverlayGeometry {
     let f = state.config.scale.factor();
     let compact_width_override_dip = match state.visual_state {
+        VisualState::CompactMusic if state.compact_today().is_some() => {
+            state.compact_today().unwrap().width() * f
+        }
         VisualState::CompactMusic => match state.signal() {
             super::model::Signal::Pause => PAUSED_WIDTH_DIP * f,
             super::model::Signal::Timer => COMPACT_MUSIC_WIDTH_DIP * f,
@@ -1226,6 +1364,21 @@ pub fn compute_geometry_for_state_with_width(
         state.tasks.total_count(),
         state.tasks.completed_count(),
         state.tasks.all_done(),
+        if state.today_composer.is_task() {
+            if state.today_composer.is_picker_open() {
+                3
+            } else {
+                1
+            }
+        } else if state.today_composer.is_event() {
+            if state.today_composer.is_picker_open() {
+                4
+            } else {
+                2
+            }
+        } else {
+            0
+        },
     );
     let timer_running = state.timer.running;
     let timer_elapsed = state.timer.remaining_ms < state.timer.configured_sec as u64 * 1000;
@@ -1250,20 +1403,19 @@ pub fn compute_geometry_for_state_with_width(
             width: w * f,
             height: h * f,
         };
-        let content = (width - 40.).max(1.);
-        let tab = (content * 0.55).min(204.) / 2.;
+        let content = (width - 44.).max(1.);
         let action_w = (content * 0.42).min(104.);
         let enable_w = content.min(130.);
         let clipboard = state.notes.tab == NotesTab::Clipboard;
         let history_enabled = state.notes.history.enabled;
         let visible_rows = state.notes.history.visible().count();
         let mut notes = NotesRects {
-            tabs: [rect(20., 44., tab, 32.), rect(20. + tab, 44., tab, 32.)],
-            action: rect(width - 20. - action_w, 44., action_w, 32.),
-            card: rect(20., 88., content, if clipboard { 128. } else { 116. }),
-            text: rect(35., 100., (content - 33.).max(1.), 92.),
-            status: rect(24., 212., (content - action_w - 8.).max(1.), 28.),
-            footer: rect(width - 20. - action_w, 212., action_w, 28.),
+            tabs: [rect(20., 40., 68., 32.), rect(88., 40., 84., 32.)],
+            action: rect(width - 22. - action_w, 44., action_w, 32.),
+            card: rect(22., 88., content, if clipboard { 128. } else { 116. }),
+            text: rect(37., 100., (content - 33.).max(1.), 92.),
+            status: rect(26., 212., (content - action_w - 8.).max(1.), 28.),
+            footer: rect(width - 22. - action_w, 212., action_w, 28.),
             enable: rect((width - enable_w) * 0.5, 187., enable_w, 34.),
             clipboard,
             history_enabled,
@@ -1278,14 +1430,153 @@ pub fn compute_geometry_for_state_with_width(
         if clipboard && history_enabled {
             for i in 0..visible_rows {
                 let y = 88. + i as f32 * 42.;
-                notes.rows[i] = rect(20., y, content, 40.);
-                notes.deletes[i] = rect(width - 79., y + 4., 28., 32.);
+                notes.rows[i] = rect(22., y, content, 40.);
+                notes.deletes[i] = rect(width - 81., y + 4., 28., 32.);
             }
         }
         g.notes = notes;
     }
-    if state.tasks.draft.is_empty() {
-        g.task_submit = RectDip::default();
+    if state.visual_state == VisualState::Expanded
+        && state.active_tab == PanelTab::Tasks
+        && !state.mode_grid_open
+    {
+        use super::today::TodayTab;
+        let f = g.ui_scale;
+        let body = g.local_body;
+        let rect = |x, y, w, h| RectDip {
+            x: body.x + x * f,
+            y: body.y + y * f,
+            width: w * f,
+            height: h * f,
+        };
+        g.today.body = body;
+        if state.today_composer.is_open() {
+            g.today.composer_open = true;
+            let picker_open = state.today_composer.is_picker_open();
+            let place_picker = |today: &mut TodayRects, cal_y: f32, time_y: f32| {
+                today.cal_prev = rect(22. + 10., cal_y + 4., 26., 24.);
+                today.cal_next = rect(22. + 332., cal_y + 4., 26., 24.);
+                for row in 0..6 {
+                    for col in 0..7 {
+                        today.cal_days[row * 7 + col] = rect(
+                            22. + 16. + col as f32 * 48.,
+                            cal_y + 46. + row as f32 * 20.,
+                            44.,
+                            20.,
+                        );
+                    }
+                }
+                today.time_minus = rect(22. + 8., time_y + 7., 24., 24.);
+                today.time_plus = rect(22. + 88., time_y + 7., 24., 24.);
+                for (i, slot) in today.time_presets.iter_mut().enumerate() {
+                    *slot = rect(22. + 148. + i as f32 * 54., time_y + 7., 48., 24.);
+                }
+            };
+            if state.today_composer.is_task() {
+                let has_due = !state
+                    .today_composer
+                    .field(1)
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty();
+                if picker_open {
+                    g.today.composer_fields[0] = rect(22., 66., 368., 30.);
+                    g.today.picker_toggles[0] = rect(22., 106., 136., 28.);
+                    g.today.picker_toggles[1] = rect(164., 106., 68., 28.);
+                    g.today.due_clear = rect(310., 106., 80., 28.);
+                    place_picker(&mut g.today, 144., 320.);
+                    if state.today_composer.is_editing() {
+                        g.today.composer_delete = rect(22., 388., 72., 30.);
+                    }
+                    g.today.composer_cancel = rect(236., 388., 70., 30.);
+                    g.today.composer_save = rect(314., 388., 76., 30.);
+                } else {
+                    g.today.composer_fields[0] = rect(22., 82., 368., 32.);
+                    g.today.due_today = rect(22., 138., 58., 30.);
+                    g.today.due_tomorrow = rect(86., 138., 76., 30.);
+                    g.today.picker_toggles[0] = rect(168., 138., 116., 30.);
+                    g.today.picker_toggles[1] = rect(290., 138., 74., 30.);
+                    if has_due {
+                        g.today.due_clear = rect(366., 138., 26., 30.);
+                    }
+                    if state.today_composer.is_editing() {
+                        g.today.composer_delete = rect(22., 196., 72., 30.);
+                    }
+                    g.today.composer_cancel = rect(236., 196., 70., 30.);
+                    g.today.composer_save = rect(314., 196., 76., 30.);
+                }
+            } else if picker_open {
+                g.today.composer_fields[0] = rect(22., 66., 368., 30.);
+                g.today.picker_toggles[2] = rect(168., 104., 130., 28.);
+                g.today.picker_toggles[3] = rect(304., 104., 86., 28.);
+                g.today.picker_toggles[4] = rect(168., 138., 130., 28.);
+                g.today.picker_toggles[5] = rect(304., 138., 86., 28.);
+                place_picker(&mut g.today, 174., 350.);
+                if state.today_composer.is_editing() {
+                    g.today.composer_delete = rect(22., 418., 72., 30.);
+                }
+                g.today.composer_cancel = rect(236., 418., 70., 30.);
+                g.today.composer_save = rect(314., 418., 76., 30.);
+            } else {
+                g.today.composer_fields[0] = rect(22., 82., 368., 30.);
+                g.today.picker_toggles[2] = rect(168., 122., 130., 30.);
+                g.today.picker_toggles[3] = rect(304., 122., 86., 30.);
+                g.today.picker_toggles[4] = rect(168., 160., 130., 30.);
+                g.today.picker_toggles[5] = rect(304., 160., 86., 30.);
+                g.today.composer_fields[3] = rect(22., 215., 368., 30.);
+                g.today.composer_fields[4] = rect(22., 267., 368., 30.);
+                if state.today_composer.is_editing() {
+                    g.today.composer_delete = rect(22., 326., 72., 30.);
+                }
+                g.today.composer_cancel = rect(236., 326., 70., 30.);
+                g.today.composer_save = rect(314., 326., 76., 30.);
+            }
+        } else {
+            g.today.tabs = [rect(20., 40., 66., 32.), rect(86., 40., 60., 32.)];
+            g.today.add = rect(356., 44., 34., 30.);
+            if state.today_tab == TodayTab::Agenda {
+                if !state.calendar_syncing {
+                    g.today.refresh = rect(316., 44., 34., 30.);
+                }
+                if let Some(event) = state.agenda.first() {
+                    if event.can_join(state.agenda_now) {
+                        g.today.join = rect(291., 133., 87., 29.);
+                    }
+                    for (i, event) in state.agenda.iter().take(3).enumerate() {
+                        if event.editable {
+                            g.today.edit_events[i] = if i == 0 {
+                                rect(
+                                    22.,
+                                    88.,
+                                    if g.today.join.width > 0. { 263. } else { 368. },
+                                    84.,
+                                )
+                            } else {
+                                rect(22., 174. + (i - 1) as f32 * 37., 368., 37.)
+                            };
+                        }
+                    }
+                } else {
+                    g.today.calendar = rect(66., 211., 136., 32.);
+                    g.today.empty_add = rect(210., 211., 136., 32.);
+                }
+            } else if state.tasks.items.is_empty() {
+                g.today.empty_add = rect(143., 203., 126., 32.);
+            } else {
+                for i in 0..state
+                    .tasks
+                    .total_count()
+                    .min(super::tasks::VISIBLE_TASK_ROWS)
+                {
+                    let y = 85. + i as f32 * 37.;
+                    g.task_rows[i] = rect(22., y, 32., 37.);
+                    g.today.edit_tasks[i] = rect(54., y, 336., 37.);
+                }
+                if state.tasks.completed_count() > 0 {
+                    g.task_clear_done = rect(225., 248., 165., 30.);
+                }
+            }
+        }
     }
     g
 }
@@ -1326,6 +1617,26 @@ pub fn smart_peek_trigger_rect_dip(g: &OverlayGeometry) -> RectDip {
         width: w,
         height: SMART_PEEK_TRIGGER_HEIGHT_DIP,
     }
+}
+
+/// Contour hit-test that optionally keeps the top-center Smart Peek trigger zone
+/// active as a hover bridge while a suppressed window is peeked open. This avoids
+/// bounce/flicker during the `48x3.5 -> Idle/Compact` morph, on the outer edges of
+/// the `240x24` trigger, and across Capsule's `12 DIP` top gap.
+pub fn point_in_surface_contour_with_peek_bridge(
+    g: &OverlayGeometry,
+    px: f32,
+    py: f32,
+    peek_bridge: bool,
+) -> bool {
+    if !g.visible {
+        return false;
+    }
+    if g.state == VisualState::SmartPeek {
+        return smart_peek_trigger_rect_dip(g).contains(px, py);
+    }
+    point_in_surface_contour(g, px, py)
+        || (peek_bridge && smart_peek_trigger_rect_dip(g).contains(px, py))
 }
 
 pub fn point_in_surface_contour(g: &OverlayGeometry, px: f32, py: f32) -> bool {
@@ -1483,7 +1794,7 @@ pub fn hit_test_local_dip_with(
         if mode_grid_open {
             let n = visible_grid_count.clamp(0, 8);
             for i in 0..n {
-                if g.grid_cells[i as usize].contains(px, py) {
+                if point_in_rounded_rect(px, py, g.grid_cells[i as usize], 18. * g.ui_scale) {
                     return grid_zone_for_index(i);
                 }
             }
@@ -1548,6 +1859,10 @@ pub fn hit_test_local_dip_with(
             }
             PanelTab::Notes => return g.notes.hit_test(px, py),
             PanelTab::Tasks => {
+                if let Some((zone, _)) = g.today.controls().find(|(_, rect)| rect.contains(px, py))
+                {
+                    return zone;
+                }
                 if g.task_submit.contains(px, py) {
                     return HitZone::TaskSubmit;
                 }
@@ -1632,6 +1947,7 @@ pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZo
                 .filter(|(zone, _)| *zone != HitZone::NoteEditor),
         ),
         PanelTab::Tasks => {
+            out.extend(g.today.controls());
             if g.task_clear_done.width > 0. {
                 out.push((HitZone::TaskClearDone, g.task_clear_done));
             }
@@ -1821,7 +2137,7 @@ mod tests {
 
         let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
         assert!((g.local_body.width - 412.0).abs() < 1e-3);
-        assert!((g.local_body.height - 272.0).abs() < 1e-3);
+        assert!((g.local_body.height - 292.0).abs() < 1e-3);
 
         assert!(point_in_surface_contour(
             &g,
@@ -1836,61 +2152,222 @@ mod tests {
     }
 
     #[test]
-    fn empty_draft_hides_task_submit_from_hit_test_and_focus_order() {
+    fn compact_today_widths_are_not_silently_clamped() {
+        use super::super::today::CompactToday::*;
+        for activity in [
+            TimerAgenda,
+            Join,
+            Agenda,
+            AgendaMusic,
+            AgendaBattery,
+            Due,
+            Tasks,
+            TasksMusic,
+            Done,
+        ] {
+            let w = activity.width();
+            assert!(
+                (COMPACT_LYRICS_MIN_WIDTH_DIP..=COMPACT_LYRICS_MAX_WIDTH_DIP).contains(&w),
+                "{activity:?} width {w} outside [{COMPACT_LYRICS_MIN_WIDTH_DIP}, {COMPACT_LYRICS_MAX_WIDTH_DIP}]"
+            );
+        }
+    }
+
+    #[test]
+    fn today_controls_switch_with_the_selected_segment() {
+        use super::super::today::TodayTab;
         let mut state = AppState {
             panel_open: true,
             visual_state: VisualState::Expanded,
             active_tab: PanelTab::Tasks,
-            active_mode: super::super::model::PanelMode::Today,
             ..Default::default()
         };
-        let wa = WorkAreaDip::default();
-
-        let empty_g = compute_geometry_for_state(&state, wa, 1.0);
-        assert_eq!(empty_g.task_submit.width, 0.0);
+        assert!(state.tasks.add_task("Buy milk"));
+        let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
+        assert!(g.today.calendar.width > 0.);
+        assert_eq!(g.task_rows[0].width, 0.);
+        state.today_tab = TodayTab::Tasks;
+        let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
+        assert_eq!(g.today.calendar.width, 0.);
+        let row = g.task_rows[0];
         assert_eq!(
-            hit_test_local_dip(
-                &empty_g,
-                empty_g.task_input.right() - 10.0,
-                empty_g.task_input.center_y(),
-                PanelTab::Tasks
-            ),
-            HitZone::TaskInput
+            hit_test_local_dip(&g, row.center_x(), row.center_y(), PanelTab::Tasks),
+            HitZone::TaskRow(0)
         );
-        assert!(!interactive_controls(&empty_g, &state)
-            .iter()
-            .any(|(z, _)| *z == HitZone::TaskSubmit));
-
-        // Even with raw geometry that includes task_submit, interactive_controls gates on draft.
-        let raw_g = compute_geometry(
-            OverlayShape::Notch,
-            VisualState::Expanded,
-            PanelScale::Standard,
-            wa,
-            1.0,
-            false,
-            PanelTab::Tasks,
-            false,
-        );
-        assert!(raw_g.task_submit.width > 0.0);
-        assert!(!interactive_controls(&raw_g, &state)
-            .iter()
-            .any(|(z, _)| *z == HitZone::TaskSubmit));
-
-        state.tasks.draft = "Buy milk".into();
-        let filled_g = compute_geometry_for_state(&state, wa, 1.0);
-        assert!(filled_g.task_submit.width > 0.0);
+        let edit = g.today.edit_tasks[0];
         assert_eq!(
-            hit_test_local_dip(
-                &filled_g,
-                filled_g.task_submit.center_x(),
-                filled_g.task_submit.center_y(),
-                PanelTab::Tasks
-            ),
-            HitZone::TaskSubmit
+            hit_test_local_dip(&g, edit.center_x(), edit.center_y(), PanelTab::Tasks),
+            HitZone::TodayEdit(3)
         );
-        assert!(interactive_controls(&filled_g, &state)
-            .iter()
-            .any(|(z, _)| *z == HitZone::TaskSubmit));
+        assert!(interactive_controls(&g, &state).contains(&(HitZone::TodayTasks, g.today.tabs[1])));
+        assert!((g.today.tabs[0].height - 32. * g.ui_scale).abs() < 0.001);
+        assert!((g.today.tabs[1].height - 32. * g.ui_scale).abs() < 0.001);
+        assert!((g.today.tabs[0].right() - g.today.tabs[1].x).abs() < 0.001);
+    }
+
+    #[test]
+    fn today_inline_composer_hits_and_bounds_across_scales() {
+        use super::super::today::TodayComposer;
+        for scale in PanelScale::ALL {
+            let f = scale.factor();
+            let mut state = AppState {
+                panel_open: true,
+                visual_state: VisualState::Expanded,
+                active_tab: PanelTab::Tasks,
+                ..Default::default()
+            };
+            state.config.scale = scale;
+
+            // New task composer (title field + quick chips + date/time toggles)
+            state.today_composer = TodayComposer::open_task(None, String::new(), None);
+            let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
+            assert!((g.local_body.height - TODAY_TASK_COMPOSER_HEIGHT_DIP * f).abs() < 0.01);
+            assert!(g.surface_dip.height >= g.local_body.bottom() + SHADOW_PADDING_DIP - 0.01);
+            assert_eq!(g.today.composer_delete.width, 0.);
+            let r = g.today.composer_fields[0];
+            assert_eq!(
+                hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Tasks),
+                HitZone::TodayComposerField(0)
+            );
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.due_today.center_x(),
+                    g.today.due_today.center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayDueToday
+            );
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.picker_toggles[0].center_x(),
+                    g.today.picker_toggles[0].center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayPickerToggle(0)
+            );
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.composer_cancel.center_x(),
+                    g.today.composer_cancel.center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayComposerCancel
+            );
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.composer_save.center_x(),
+                    g.today.composer_save.center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayComposerSave
+            );
+            assert_eq!(g.today.tabs[0].width, 0.);
+
+            // Task composer with inline calendar & time picker open
+            state
+                .today_composer
+                .toggle_picker(crate::core::today::TodayPickerTarget::TaskDue);
+            let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
+            assert!((g.local_body.height - TODAY_TASK_PICKER_HEIGHT_DIP * f).abs() < 0.01);
+            assert!(g.surface_dip.height >= g.local_body.bottom() + SHADOW_PADDING_DIP - 0.01);
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.cal_days[10].center_x(),
+                    g.today.cal_days[10].center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayCalDay(10)
+            );
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.time_presets[1].center_x(),
+                    g.today.time_presets[1].center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayTimePreset(1)
+            );
+
+            // Edit event composer (text fields 0, 3, 4 + Start/End chips + Delete)
+            state.today_composer = TodayComposer::Event {
+                uid: "manual:1".into(),
+                editing: true,
+                title: "Sync".into(),
+                start: "2026-12-21 09:00".into(),
+                end: "2026-12-21 09:30".into(),
+                location: String::new(),
+                link: String::new(),
+                active_field: 0,
+                caret: 4,
+                all_selected: false,
+                error: None,
+                picker: None,
+            };
+            let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
+            assert!((g.local_body.height - TODAY_EVENT_COMPOSER_HEIGHT_DIP * f).abs() < 0.01);
+            assert!(g.surface_dip.height >= g.local_body.bottom() + SHADOW_PADDING_DIP - 0.01);
+            for i in [0usize, 3, 4] {
+                let r = g.today.composer_fields[i];
+                assert!(r.right() <= g.local_body.right());
+                assert_eq!(
+                    hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Tasks),
+                    HitZone::TodayComposerField(i as u8)
+                );
+            }
+            for i in 2..=5 {
+                let r = g.today.picker_toggles[i];
+                assert_eq!(
+                    hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Tasks),
+                    HitZone::TodayPickerToggle(i as u8)
+                );
+            }
+            assert_eq!(
+                hit_test_local_dip(
+                    &g,
+                    g.today.composer_delete.center_x(),
+                    g.today.composer_delete.center_y(),
+                    PanelTab::Tasks
+                ),
+                HitZone::TodayComposerDelete
+            );
+            assert!(g.today.composer_save.bottom() <= g.local_body.bottom());
+        }
+    }
+
+    #[test]
+    fn picker_matches_figcraft_geometry_and_hit_targets_at_each_scale() {
+        for scale in PanelScale::ALL {
+            let mut state = AppState {
+                visual_state: VisualState::Expanded,
+                mode_grid_open: true,
+                ..Default::default()
+            };
+            state.config.scale = scale;
+            let f = scale.factor();
+            for dpi in [1., 1.25, 1.75] {
+                let g = compute_geometry_for_state(&state, WorkAreaDip::default(), dpi);
+                assert!((g.local_body.width - 412. * f).abs() < 0.01);
+                assert!((g.local_body.height - 154. * f).abs() < 0.01);
+                for (i, cell) in g.grid_cells[..4].iter().enumerate() {
+                    assert!((cell.x - g.local_body.x - (22. + 94. * i as f32) * f).abs() < 0.01);
+                    assert!((cell.y - g.local_body.y - 48. * f).abs() < 0.01);
+                    assert!((cell.width - 86. * f).abs() < 0.01);
+                    assert!((cell.height - 84. * f).abs() < 0.01);
+                    assert_eq!(
+                        hit_test_local_dip(&g, cell.center_x(), cell.center_y(), PanelTab::Music),
+                        grid_zone_for_index(i as i32)
+                    );
+                    assert_eq!(
+                        hit_test_local_dip(&g, cell.x + f, cell.y + f, PanelTab::Music),
+                        HitZone::Body
+                    );
+                }
+            }
+        }
     }
 }
