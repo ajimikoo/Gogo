@@ -197,11 +197,38 @@ pub fn classify_change_line(raw: &str, heading_hint: Option<ChangeCategory>) -> 
     ChangeEntry { category, text }
 }
 
+fn is_iso_date(candidate: &str) -> bool {
+    candidate.len() == 10
+        && candidate.as_bytes()[4] == b'-'
+        && candidate.as_bytes()[7] == b'-'
+        && candidate
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+}
+
 fn parse_release_heading(line: &str) -> Option<(String, Option<String>)> {
     let rest = line.trim().strip_prefix("## ")?.trim();
-    let after_open = rest.strip_prefix('[')?;
-    let close = after_open.find(']')?;
-    let raw_ver = after_open[..close].trim();
+    let (raw_ver, tail) = if let Some(after_open) = rest.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let ver = after_open[..close].trim();
+        let after_bracket = after_open[close + 1..].trim();
+        // Skip optional Release Please compare link `](https://...)` before `(YYYY-MM-DD)`.
+        let tail = if let Some(after_link_open) = after_bracket.strip_prefix('(') {
+            after_link_open
+                .find(')')
+                .map(|idx| after_link_open[idx + 1..].trim())
+                .unwrap_or(after_bracket)
+        } else {
+            after_bracket
+        };
+        (ver, tail)
+    } else {
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let ver = parts.next()?.trim();
+        let tail = parts.next().unwrap_or("").trim();
+        (ver, tail)
+    };
     if raw_ver.eq_ignore_ascii_case("unreleased") || raw_ver.is_empty() {
         return None;
     }
@@ -209,17 +236,15 @@ fn parse_release_heading(line: &str) -> Option<(String, Option<String>)> {
     if !version.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         return None;
     }
-    let tail = after_open[close + 1..].trim();
     let date = tail
         .strip_prefix('-')
         .map(str::trim)
-        .filter(|d| {
-            d.len() == 10
-                && d.as_bytes()[4] == b'-'
-                && d.as_bytes()[7] == b'-'
-                && d.bytes()
-                    .enumerate()
-                    .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+        .filter(|d| is_iso_date(d))
+        .or_else(|| {
+            tail.strip_prefix('(')
+                .and_then(|t| t.strip_suffix(')'))
+                .map(str::trim)
+                .filter(|d| is_iso_date(d))
         })
         .map(str::to_string);
     Some((version, date))
@@ -527,6 +552,43 @@ Buka **Settings -> Tentang** untuk memeriksa pembaruan.
         assert!(!preview.contains("**"));
         assert!(!preview.contains('`'));
         assert!(!preview.contains("https://"));
+    }
+
+    #[test]
+    fn parses_release_please_and_legacy_headings() {
+        let md = "\
+# Changelog
+
+## [0.5.0](https://github.com/ajimikoo/Gogo/compare/v0.4.0...v0.5.0) (2026-12-21)
+
+### Added
+
+* **today:** inline calendar and time picker ([abc1234](https://github.com/ajimikoo/Gogo/commit/abc1234))
+
+### Fixed
+
+* **notes:** keep hover plate behind clipboard row text
+
+## 0.4.1 (2026-12-20)
+
+### Fixed
+
+* patch fix
+
+## [v0.4.0] (Pre-release · Prototipe)
+
+- feat(ui): legacy entry (#36)
+";
+        let releases = applicable_changelog_releases(md, "0.5.0", 3);
+        assert_eq!(releases.len(), 3);
+        assert_eq!(releases[0].version, "0.5.0");
+        assert_eq!(releases[0].date.as_deref(), Some("2026-12-21"));
+        assert_eq!(releases[0].entries[0].category, ChangeCategory::New);
+        assert_eq!(releases[0].entries[1].category, ChangeCategory::Fixed);
+        assert_eq!(releases[1].version, "0.4.1");
+        assert_eq!(releases[1].date.as_deref(), Some("2026-12-20"));
+        assert_eq!(releases[2].version, "0.4.0");
+        assert_eq!(releases[2].date, None);
     }
 
     #[test]

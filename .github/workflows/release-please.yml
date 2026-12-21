@@ -1,0 +1,85 @@
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: gogoisland-release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Maintain Release PR (Release Please)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Run Release Please (PR only; release.yml publishes)
+        id: rp
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
+
+      - name: Sync VERSION file onto Release PR branch
+        if: steps.rp.outputs.prs_created == 'true' || steps.rp.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RP_PR_JSON: ${{ steps.rp.outputs.pr }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PR_BRANCH=""
+          if [[ -n "$RP_PR_JSON" ]]; then
+            PR_BRANCH="$(jq -r '.headBranchName // empty' <<<"$RP_PR_JSON")"
+          fi
+          if [[ -z "$PR_BRANCH" ]]; then
+            PR_BRANCH="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head release-please--branches--main --state open --json headRefName --jq '.[0].headRefName // empty')"
+          fi
+          if [[ -z "$PR_BRANCH" ]]; then
+            echo "No active Release Please PR branch found; skipping VERSION sync."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "$PR_BRANCH"
+          git checkout -B "$PR_BRANCH" "origin/$PR_BRANCH"
+
+          CARGO_VER="$(awk '
+            /^\[package\]/ { in_pkg=1; next }
+            /^\[/ { in_pkg=0 }
+            in_pkg && /^version[[:space:]]*=/ {
+              match($0, /"[0-9]+\.[0-9]+\.[0-9]+"/)
+              if (RSTART > 0) {
+                print substr($0, RSTART+1, RLENGTH-2)
+                exit
+              }
+            }
+          ' Cargo.toml)"
+
+          if [[ ! "$CARGO_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Failed to read valid semver from Cargo.toml (got '$CARGO_VER')." >&2
+            exit 1
+          fi
+
+          CURRENT_VER=""
+          if [[ -f VERSION ]]; then
+            CURRENT_VER="$(tr -d '[:space:]' < VERSION)"
+          fi
+
+          if [[ "$CURRENT_VER" == "$CARGO_VER" ]]; then
+            echo "VERSION already synchronized at $CARGO_VER."
+            exit 0
+          fi
+
+          printf '%s\n' "$CARGO_VER" > VERSION
+          git add VERSION
+          git commit -m "chore(release): sync VERSION to $CARGO_VER"
+          git push origin "$PR_BRANCH"
