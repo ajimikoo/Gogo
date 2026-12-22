@@ -57,7 +57,9 @@ jobs:
 
       - name: Run unit & integration tests (non-hardware-gated)
         shell: pwsh
-        run: cargo test --locked -- --skip removed_renderer_flag_is_rejected --skip compositor_overlay_clicks_drive_widgets --skip compositor_proof_proves_zero_per_frame_shell_rasterization --skip native_overlay_disarms_idle_win32_timer
+        run: |
+          cargo test --locked --lib -- --test-threads=1
+          cargo test --locked --tests -- --skip removed_renderer_flag_is_rejected --skip compositor_overlay_clicks_drive_widgets --skip compositor_proof_proves_zero_per_frame_shell_rasterization --skip native_overlay_disarms_idle_win32_timer
 
       - name: Build Release binary & verify portable package
         shell: pwsh
