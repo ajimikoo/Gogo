@@ -185,6 +185,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -271,3 +272,16 @@ jobs:
             $editArgs += "--latest"
           }
           gh @editArgs
+
+      - name: Mark merged Release Please PR as tagged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.validate-and-package.outputs.version }}"
+          $prs = gh pr list --repo "$env:GITHUB_REPOSITORY" --base main --state merged --label "autorelease: pending" --json number,title | ConvertFrom-Json
+          foreach ($pr in $prs) {
+            if ($pr.title -match "(?<!\d)$([regex]::Escape($ver))(?!\d)") {
+              gh pr edit $pr.number --repo "$env:GITHUB_REPOSITORY" --remove-label "autorelease: pending" --add-label "autorelease: tagged"
+            }
+          }
