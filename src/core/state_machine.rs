@@ -25,6 +25,7 @@ pub struct StateMachine {
     state: AppState,
     hover_leave_deadline_ms: Option<u64>,
     peek_retract_deadline_ms: Option<u64>,
+    control_center_return: Option<PanelMode>,
 }
 
 fn grid_index_for_mode(grid_modes: &[PanelMode], mode: PanelMode) -> i32 {
@@ -60,7 +61,7 @@ impl StateMachine {
         initial.config.widget_order = super::model::visible_order(initial.config.widget_order);
         initial.config.disabled_widgets = AppConfig::sanitize_disabled_widgets(
             &initial.config.disabled_widgets,
-            initial.config.picker_modes(),
+            &initial.config.picker_modes(),
         );
         initial.grid_modes = initial.config.enabled_picker_modes();
         if !initial.grid_modes.contains(&initial.active_mode) {
@@ -77,6 +78,7 @@ impl StateMachine {
             state: initial,
             hover_leave_deadline_ms: None,
             peek_retract_deadline_ms: None,
+            control_center_return: None,
         };
         sm.state.visual_state = sm.resolve_visual_state();
         sm
@@ -285,7 +287,7 @@ impl StateMachine {
         }
     }
 
-    fn sync_legacy_widget_order_from_picker(&mut self, order: [PanelMode; 4]) {
+    fn sync_legacy_widget_order_from_picker(&mut self, order: &[PanelMode]) {
         let legacy: Vec<PanelTab> = order
             .iter()
             .copied()
@@ -300,7 +302,7 @@ impl StateMachine {
     fn sync_grid_modes(&mut self, fx: &mut AppEffects) {
         let order = self.state.config.picker_modes();
         self.state.config.disabled_widgets =
-            AppConfig::sanitize_disabled_widgets(&self.state.config.disabled_widgets, order);
+            AppConfig::sanitize_disabled_widgets(&self.state.config.disabled_widgets, &order);
         self.state.grid_modes = self.state.config.enabled_picker_modes();
         if !self.state.grid_modes.contains(&self.state.active_mode) {
             let fallback = self.state.grid_modes[0];
@@ -339,6 +341,8 @@ impl StateMachine {
         self.state.grid_focus_idx = grid_index_for_mode(&self.state.grid_modes, mode);
 
         if self.state.active_mode != mode {
+            self.control_center_return =
+                (mode == PanelMode::ControlCenter).then_some(self.state.active_mode);
             if mode != PanelMode::Today {
                 self.state.tasks.input_focused = false;
                 self.state.today_composer = super::today::TodayComposer::None;
@@ -374,6 +378,22 @@ impl StateMachine {
         effects: &mut AppEffects,
         now_ms: u64,
     ) {
+        if !self.state.panel_open && self.state.active_mode == PanelMode::ControlCenter {
+            let fallback = self
+                .control_center_return
+                .take()
+                .filter(|mode| self.state.grid_modes.contains(mode))
+                .or_else(|| {
+                    self.state
+                        .grid_modes
+                        .iter()
+                        .copied()
+                        .find(|mode| *mode != PanelMode::ControlCenter)
+                });
+            if let Some(mode) = fallback {
+                self.apply_mode_selection(mode, effects, now_ms, false);
+            }
+        }
         // Independent pending decisions survive preemption, preserving the underlying view.
         let confirming = self.state.hud.as_ref().is_some_and(|h| {
             matches!(
@@ -1123,7 +1143,7 @@ impl StateMachine {
                             }
                         }
                     }
-                    self.sync_legacy_widget_order_from_picker(full);
+                    self.sync_legacy_widget_order_from_picker(&full);
                     self.state.config.picker_order = Some(full);
                     fx.header_changed = true;
                     self.state.grid_focus_idx = *to as i32;
@@ -1131,20 +1151,16 @@ impl StateMachine {
                 }
             }
             AppEvent::MoveWidgetOrder(from, to) => {
-                if *from < 4 && *to < 4 && from != to {
-                    let mut full = self.state.config.picker_modes();
-                    let mut vec = full.to_vec();
-                    let mode = vec.remove(*from);
-                    vec.insert(*to, mode);
-                    if let Ok(arr) = <[PanelMode; 4]>::try_from(vec.as_slice()) {
-                        full = arr;
-                        self.state.config.picker_order = Some(full);
-                        self.sync_legacy_widget_order_from_picker(full);
-                        self.sync_grid_modes(fx);
-                        fx.grid_changed = true;
-                        fx.header_changed = true;
-                        fx.save_config = true;
-                    }
+                let mut order = self.state.config.picker_modes();
+                if *from < order.len() && *to < order.len() && from != to {
+                    let mode = order.remove(*from);
+                    order.insert(*to, mode);
+                    self.sync_legacy_widget_order_from_picker(&order);
+                    self.state.config.picker_order = Some(order);
+                    self.sync_grid_modes(fx);
+                    fx.grid_changed = true;
+                    fx.header_changed = true;
+                    fx.save_config = true;
                 }
             }
             AppEvent::SetWidgetEnabled(mode, enabled) => {
@@ -1154,7 +1170,7 @@ impl StateMachine {
                 let order = self.state.config.picker_modes();
                 let mut disabled = AppConfig::sanitize_disabled_widgets(
                     &self.state.config.disabled_widgets,
-                    order,
+                    &order,
                 );
                 if *enabled {
                     let before = disabled.len();
@@ -1173,7 +1189,7 @@ impl StateMachine {
                     }
                     disabled.push(*mode);
                     self.state.config.disabled_widgets =
-                        AppConfig::sanitize_disabled_widgets(&disabled, order);
+                        AppConfig::sanitize_disabled_widgets(&disabled, &order);
                     self.sync_grid_modes(fx);
                     fx.grid_changed = true;
                     fx.header_changed = true;
@@ -1265,10 +1281,16 @@ impl StateMachine {
                         let cur =
                             grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                         let step = if *delta >= 0 { 1 } else { -1 };
-                        let next = ((cur + step) % count_i + count_i) % count_i;
-                        let mode = self.state.grid_modes[next as usize];
-                        self.apply_mode_selection(mode, fx, now_ms, false);
-                        fx.mode_switch_dir = step;
+                        let next = (1..count_i)
+                            .map(|offset| {
+                                let index = (cur + step * offset).rem_euclid(count_i) as usize;
+                                self.state.grid_modes[index]
+                            })
+                            .find(|mode| *mode != PanelMode::ControlCenter);
+                        if let Some(mode) = next {
+                            self.apply_mode_selection(mode, fx, now_ms, false);
+                            fx.mode_switch_dir = step;
+                        }
                     }
                 }
             }
@@ -2474,16 +2496,19 @@ mod tests {
         assert_eq!(sm.state().active_mode, PanelMode::Music);
         assert_eq!(
             sm.state().grid_modes,
-            vec![PanelMode::Music, PanelMode::Focus, PanelMode::Notes]
+            vec![PanelMode::Music, PanelMode::Focus, PanelMode::ControlCenter]
         );
 
         // Attempting to re-select disabled Today is ignored.
         sm.handle_event(&AppEvent::SelectMode(PanelMode::Today), 30);
         assert_eq!(sm.state().active_mode, PanelMode::Music);
 
-        // Disable Focus and Notes, leaving only Music.
+        // Notes starts disabled. Disable Focus and Control Center, leaving only Music.
         sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Focus, false), 40);
-        sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Notes, false), 50);
+        sm.handle_event(
+            &AppEvent::SetWidgetEnabled(PanelMode::ControlCenter, false),
+            50,
+        );
         assert_eq!(sm.state().grid_modes, vec![PanelMode::Music]);
 
         // Cannot disable the last remaining widget (Music).
@@ -2502,37 +2527,39 @@ mod tests {
     }
 
     #[test]
-    fn move_widget_order_reorders_all_four_and_preserves_disabled_widgets() {
+    fn control_center_moves_in_settings_and_picker_and_reset_restores_defaults() {
         let mut sm = StateMachine::new(AppState::default());
         sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Today, false), 10);
-        // Move Notes (idx 3) to index 0.
-        let fx = sm.handle_event(&AppEvent::MoveWidgetOrder(3, 0), 20);
+        let fx = sm.handle_event(&AppEvent::MoveWidgetOrder(4, 0), 20);
         assert!(fx.save_config);
         assert_eq!(
             sm.state().config.picker_modes(),
             [
-                PanelMode::Notes,
+                PanelMode::ControlCenter,
                 PanelMode::Music,
                 PanelMode::Focus,
-                PanelMode::Today
+                PanelMode::Today,
+                PanelMode::Notes
             ]
         );
         // grid_modes reflects new order minus disabled Today.
         assert_eq!(
             sm.state().grid_modes,
-            vec![PanelMode::Notes, PanelMode::Music, PanelMode::Focus]
+            vec![PanelMode::ControlCenter, PanelMode::Music, PanelMode::Focus]
         );
 
-        // Drag-reorder inside picker swaps Music/Focus while keeping disabled Today in slot 3.
+        // Drag inside the picker moves Control Center while disabled widgets keep their slots.
         sm.handle_event(&AppEvent::ToggleModeGrid, 30);
-        sm.handle_event(&AppEvent::MoveWidget(2, 1), 40);
+        sm.handle_event(&AppEvent::MoveWidget(0, 2), 40);
+        sm.handle_event(&AppEvent::MoveWidget(1, 0), 45);
         assert_eq!(
             sm.state().config.picker_modes(),
             [
-                PanelMode::Notes,
                 PanelMode::Focus,
                 PanelMode::Music,
-                PanelMode::Today
+                PanelMode::ControlCenter,
+                PanelMode::Today,
+                PanelMode::Notes
             ]
         );
         // Legacy widget_order stays synced when Focus precedes Music.
@@ -2540,5 +2567,37 @@ mod tests {
             sm.state().config.widget_order,
             [PanelTab::Time, PanelTab::Music, PanelTab::Device]
         );
+        sm.handle_event(
+            &AppEvent::ResetDefaults {
+                language: super::super::model::Language::En,
+            },
+            50,
+        );
+        assert_eq!(
+            sm.state().config.picker_modes(),
+            super::super::model::DEFAULT_PICKER_ORDER
+        );
+        assert_eq!(
+            sm.state().grid_modes,
+            [
+                PanelMode::Music,
+                PanelMode::Focus,
+                PanelMode::Today,
+                PanelMode::ControlCenter,
+            ]
+        );
+    }
+
+    #[test]
+    fn control_center_picker_selection_closes_to_previous_mode() {
+        let mut sm = StateMachine::default();
+        sm.handle_event(&AppEvent::ToggleModeGrid, 10);
+        sm.handle_event(&AppEvent::GridNavigate(-1), 20);
+        sm.handle_event(&AppEvent::GridConfirmFocused, 30);
+        assert_eq!(sm.state().active_tab, PanelTab::ControlCenter);
+        assert!(!sm.state().mode_grid_open);
+        sm.handle_event(&AppEvent::EscapePressed, 40);
+        assert!(!sm.state().panel_open);
+        assert_eq!(sm.state().active_mode, PanelMode::Music);
     }
 }

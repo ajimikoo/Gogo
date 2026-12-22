@@ -844,7 +844,7 @@ impl Renderer {
             },
             p,
         );
-        self.card(98., 216., p);
+        self.card(98., 54. * s.picker_order.len() as f32, p);
         for (i, &mode) in s.picker_order.iter().enumerate() {
             let y = 98. + i as f32 * 54.;
             if i != 0 {
@@ -876,6 +876,18 @@ impl Renderer {
                         "Agenda kalender dan tugas bertanggal"
                     },
                 ),
+                PanelMode::ControlCenter => (
+                    if en {
+                        "Control Center"
+                    } else {
+                        "Pusat Kontrol"
+                    },
+                    if en {
+                        "Connectivity, audio, display, and power"
+                    } else {
+                        "Konektivitas, audio, layar, dan daya"
+                    },
+                ),
                 _ => (
                     if en { "Notes" } else { "Catatan" },
                     if en {
@@ -898,7 +910,7 @@ impl Renderer {
                 false,
             );
             self.text(
-                rect(INNER_X, y + 28., 440., 15.),
+                rect(INNER_X, y + 28., 494., 15.),
                 sub,
                 11.,
                 false,
@@ -912,7 +924,7 @@ impl Renderer {
         }
 
         self.footnote(
-            322.,
+            376.,
             if en {
                 "Turn off widgets you don’t use. At least one widget stays enabled. Disabled widgets are hidden from the picker."
             } else {
@@ -922,8 +934,8 @@ impl Renderer {
         );
 
         let music_enabled = !s.disabled_widgets.contains(&PanelMode::Music);
-        self.head(362., if en { "Music lyrics" } else { "Lirik musik" }, p);
-        self.card(384., 98., p);
+        self.head(416., if en { "Music lyrics" } else { "Lirik musik" }, p);
+        self.card(438., 98., p);
         let title_col = if music_enabled {
             p.text_primary
         } else {
@@ -935,7 +947,7 @@ impl Renderer {
             p.text_disabled
         };
         self.text(
-            rect(INNER_X, 384., 360., 46.),
+            rect(INNER_X, 438., 360., 46.),
             if en {
                 "Show synced lyrics"
             } else {
@@ -946,9 +958,9 @@ impl Renderer {
             title_col,
             false,
         );
-        self.divider(430., p);
+        self.divider(484., p);
         self.text(
-            rect(INNER_X, 440., 360., 17.),
+            rect(INNER_X, 494., 360., 17.),
             &l.row_lyrics_online,
             13.,
             false,
@@ -956,7 +968,7 @@ impl Renderer {
             false,
         );
         self.text(
-            rect(INNER_X, 458., 490., 15.),
+            rect(INNER_X, 512., 490., 15.),
             if en {
                 "Fetches timed lyrics from LRCLIB when no local .lrc file is found"
             } else {
@@ -1469,6 +1481,13 @@ fn widget_display_name(mode: PanelMode, en: bool) -> &'static str {
                 "Today"
             } else {
                 "Hari Ini"
+            }
+        }
+        PanelMode::ControlCenter => {
+            if en {
+                "Control Center"
+            } else {
+                "Pusat Kontrol"
             }
         }
         _ => {

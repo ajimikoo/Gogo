@@ -96,21 +96,21 @@ impl App {
         }
     }
 
-    pub(super) fn note_click(&mut self, g: &OverlayGeometry, x: f32, y: f32, extend: bool) {
+    fn begin_note_editor(&mut self) -> bool {
         if !self.sm.state().notes.editing {
             unsafe {
                 let previous = GetForegroundWindow();
                 // The overlay remains WS_EX_NOACTIVATE. Only an editor click opts into focus.
                 let _ = SetForegroundWindow(self.hwnd);
                 if GetForegroundWindow() != self.hwnd {
-                    return;
+                    return false;
                 }
                 let _ = SetFocus(Some(self.hwnd));
                 if GetFocus() != self.hwnd {
                     if previous != self.hwnd && IsWindow(Some(previous)).as_bool() {
                         let _ = SetForegroundWindow(previous);
                     }
-                    return;
+                    return false;
                 }
                 if previous != self.hwnd {
                     self.notes_host.previous_foreground = previous;
@@ -119,6 +119,13 @@ impl App {
             let notes = &mut self.sm.state_mut().notes;
             notes.editing = true;
             notes.clipboard_error = false;
+        }
+        true
+    }
+
+    pub(super) fn note_click(&mut self, g: &OverlayGeometry, x: f32, y: f32, extend: bool) {
+        if !self.begin_note_editor() {
+            return;
         }
         let notes = &mut self.sm.state_mut().notes;
         let r = g.notes.text;
@@ -140,7 +147,11 @@ impl App {
             return false;
         }
         match zone {
-            NoteEditor => return true,
+            NoteEditor => {
+                if self.begin_note_editor() {
+                    self.reveal_note_caret(&self.geometry());
+                }
+            }
             NotesTab | ClipboardTab => {
                 if self.sm.state().notes.editing {
                     self.stop_note_editor();
@@ -244,35 +255,39 @@ impl App {
     }
 
     fn invalidate_clipboard_hover(&mut self) {
-        let is_row = |z| matches!(z, HitZone::ClipboardRow(_) | HitZone::ClipboardDelete(_));
-        if is_row(self.sm.state().hovered_zone) {
-            self.sm.state_mut().hovered_zone = HitZone::Outside;
-        }
-        if is_row(self.focus) {
-            self.focus = HitZone::Outside;
-        }
-        // A queued update may replace the row between mouse-down and mouse-up.
-        if is_row(self.pressed) {
-            self.pressed = HitZone::Outside;
-            unsafe {
-                if GetCapture() == self.hwnd {
-                    let _ = ReleaseCapture();
-                }
+        self.invalidate_row_targets(|z| {
+            matches!(z, HitZone::ClipboardRow(_) | HitZone::ClipboardDelete(_))
+        });
+    }
+
+    fn scroll_note(&mut self, g: &OverlayGeometry, delta: f32) {
+        let notes = &mut self.sm.state_mut().notes;
+        let text_height =
+            crate::ui::note_layout::measured_height(&notes.text, g.notes.text.width / g.ui_scale);
+        let max_scroll = (text_height - g.notes.text.height / g.ui_scale).max(0.);
+        notes.scroll = (notes.scroll.min(max_scroll) + delta).clamp(0., max_scroll);
+    }
+
+    pub(super) fn page_notes(&mut self, up: bool, g: &OverlayGeometry) {
+        let step = if up { -1 } else { 1 };
+        match self.sm.state().notes.tab {
+            NotesTab::Note => self.scroll_note(g, step as f32 * g.notes.text.height / g.ui_scale),
+            NotesTab::Clipboard => {
+                self.sm
+                    .state_mut()
+                    .notes
+                    .history
+                    .scroll_by(step * crate::core::notes::VISIBLE_CLIPBOARD_ROWS as i32);
+                self.invalidate_clipboard_hover();
             }
         }
+        self.redraw_notes();
     }
 
     pub(super) fn note_wheel(&mut self, zone: HitZone, delta: i32, g: &OverlayGeometry) -> bool {
         match zone {
             HitZone::NoteEditor => {
-                let notes = &mut self.sm.state_mut().notes;
-                if let Some(layout) = NoteLayout::open(&notes.text, g.notes.text.width / g.ui_scale)
-                {
-                    let max_scroll = layout.max_scroll(g.notes.text.height / g.ui_scale);
-                    notes.scroll = (notes.scroll.min(max_scroll)
-                        - delta as f32 / 120. * LINE_HEIGHT * 3.)
-                        .clamp(0., max_scroll);
-                }
+                self.scroll_note(g, -delta as f32 / 120. * LINE_HEIGHT * 3.);
             }
             HitZone::ClipboardList | HitZone::ClipboardRow(_) | HitZone::ClipboardDelete(_) => {
                 let accum = &mut self.notes_host.history_wheel;
@@ -300,7 +315,7 @@ impl App {
             let (_, y) = layout.caret_point(notes.caret);
             notes.scroll = notes
                 .scroll
-                .clamp(y + LINE_HEIGHT - viewport, y)
+                .clamp((y + LINE_HEIGHT - viewport).min(y), y)
                 .clamp(0., layout.max_scroll(viewport));
         }
     }

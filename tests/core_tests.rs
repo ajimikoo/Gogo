@@ -3482,6 +3482,7 @@ fn notes_preserve_tabs_draft_and_viewports_through_hover_click_and_widget_switch
 
     for mode in [IslandOpenMode::Hover, IslandOpenMode::Click] {
         let mut sm = StateMachine::default();
+        sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Notes, true), 0);
         sm.state_mut().config.open_mode = mode;
         let open = match mode {
             IslandOpenMode::Hover => AppEvent::PointerHoverChanged(true),
@@ -3535,10 +3536,20 @@ fn notes_preserve_tabs_draft_and_viewports_through_hover_click_and_widget_switch
 }
 
 #[test]
-fn four_widget_picker_reaches_notes_by_keyboard_and_mouse() {
+fn picker_reaches_notes_and_control_center_by_keyboard_and_mouse() {
     use gogoisland::shell::interaction::zone_activation_event;
 
     let mut sm = StateMachine::default();
+    assert_eq!(
+        sm.state().grid_modes,
+        [
+            PanelMode::Music,
+            PanelMode::Focus,
+            PanelMode::Today,
+            PanelMode::ControlCenter,
+        ]
+    );
+    sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Notes, true), 0);
     sm.handle_event(&AppEvent::SummonFromKeyboard, 10);
     sm.handle_event(&AppEvent::ToggleModeGrid, 20);
     assert_eq!(sm.state().grid_modes, DEFAULT_PICKER_ORDER);
@@ -3554,7 +3565,7 @@ fn four_widget_picker_reaches_notes_by_keyboard_and_mouse() {
     sm.handle_event(&AppEvent::ToggleModeGrid, 50);
     sm.handle_event(&AppEvent::GridNavigate(-1), 60);
     sm.handle_event(&AppEvent::GridConfirmFocused, 70);
-    assert_eq!(sm.state().active_tab, PanelTab::Notes);
+    assert_eq!(sm.state().active_tab, PanelTab::ControlCenter);
 }
 
 #[test]

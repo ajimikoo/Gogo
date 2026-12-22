@@ -90,7 +90,17 @@ pub fn snapshot_with_target(
         today: target.today,
         today_tab: s.today_tab,
         today_composer: s.today_composer.clone(),
-        agenda: s.agenda.iter().take(3).cloned().collect(),
+        agenda: if s.visual_state == VisualState::Expanded && s.active_tab == PanelTab::Tasks {
+            s.visible_agenda().to_vec()
+        } else {
+            s.agenda
+                .iter()
+                .take(crate::core::layout::AGENDA_VISIBLE_ROWS)
+                .cloned()
+                .collect()
+        },
+        agenda_scroll: s.agenda_scroll.min(s.agenda_max_scroll()),
+        agenda_max_scroll: s.agenda_max_scroll(),
         agenda_now: s.agenda_now,
         calendar_syncing: s.calendar_syncing,
         calendar_status: s.calendar_status,
@@ -466,7 +476,7 @@ pub fn settings_with_state(
         picker_order: c.picker_modes(),
         disabled_widgets: AppConfig::sanitize_disabled_widgets(
             &c.disabled_widgets,
-            c.picker_modes(),
+            &c.picker_modes(),
         ),
         scale: c.scale as i32,
         language: c.language as i32,

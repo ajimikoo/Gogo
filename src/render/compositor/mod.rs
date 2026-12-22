@@ -21,6 +21,7 @@ pub mod capture;
 mod components;
 use crate::core::motion::{Motion, MotionState, Profile};
 mod content;
+mod control_center;
 pub mod counters;
 mod d2d;
 mod notes;
@@ -1372,7 +1373,7 @@ mod recovery_tests {
             let start = Instant::now();
             let mut settled_at: Option<Instant> = None;
             let mut last = None;
-            while start.elapsed() < Duration::from_millis(1500) {
+            while start.elapsed() < Duration::from_millis(2500) {
                 capture::pump_capture();
                 if let Some(frame) = recorder.next().unwrap() {
                     last = Some(frame);

@@ -20,17 +20,21 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
         visual_state::IDLE | visual_state::COMPACT_MUSIC => build_compact_music(&mut b, u),
         visual_state::HUD => build_hud(&mut b, u),
         visual_state::EXPANDED => {
-            build_expanded_header(&mut b, u);
-            if u.mode_grid_open {
-                build_mode_grid(&mut b, u);
-            } else if u.active_tab == 1 {
-                build_expanded_time(&mut b, u);
-            } else if u.active_tab == 3 {
-                super::today::build(&mut b, u);
-            } else if u.active_tab == crate::core::model::PanelTab::Notes as i32 {
-                super::notes::build(&mut b, u);
+            if let Some(view) = &u.control_center {
+                super::control_center::build(&mut b, u, view);
             } else {
-                build_expanded_music(&mut b, u);
+                build_expanded_header(&mut b, u);
+                if u.mode_grid_open {
+                    build_mode_grid(&mut b, u);
+                } else if u.active_tab == 1 {
+                    build_expanded_time(&mut b, u);
+                } else if u.active_tab == 3 {
+                    super::today::build(&mut b, u);
+                } else if u.active_tab == crate::core::model::PanelTab::Notes as i32 {
+                    super::notes::build(&mut b, u);
+                } else {
+                    build_expanded_music(&mut b, u);
+                }
             }
         }
         _ => {}
@@ -54,6 +58,7 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
                     | ElementId::ModeGridTile(_)
                     | ElementId::ModeGridIcon(_)
                     | ElementId::ModeGridLabel(_)
+                    | ElementId::ControlCenter(..)
             ) {
                 continue;
             }
@@ -1138,6 +1143,9 @@ fn widget_icon(kind: i32) -> GlyphKind {
         1 => GlyphKind::PickerFocus,
         2 => GlyphKind::Calendar,
         n if n == crate::core::model::PanelMode::Notes as i32 => GlyphKind::PickerNotes,
+        n if n == crate::core::model::PanelMode::ControlCenter as i32 => {
+            GlyphKind::PickerControlCenter
+        }
         _ => GlyphKind::Device,
     }
 }
@@ -1316,6 +1324,9 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
     if !u.mode_grid_open && !u.grid_items.is_empty() {
         let gap = 5. * f;
         let dot_h = 4. * f;
+        let empty_music =
+            u.active_tab == crate::core::model::PanelTab::Music as i32 && !u.has_media;
+        let dots_y = u.body_h - if empty_music { 12. } else { 10. } * f;
         let total_w: f32 = u
             .grid_items
             .iter()
@@ -1330,7 +1341,7 @@ fn build_expanded_header(b: &mut SceneBuilder, u: &UiState) {
                 ElementId::HeaderModeDot(i as u8),
                 UiRect {
                     x,
-                    y: u.body_h - 10. * f,
+                    y: dots_y,
                     w,
                     h: dot_h,
                 },
@@ -1488,9 +1499,10 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
             false,
             RevealGroup::Primary,
         );
+        return;
     }
-    if u.has_media {
-        // Shared album cover (80x80, r=18)
+    // Shared album cover (80x80, r=18)
+    {
         let cover_radius = if u.layout.cover_radius > 0.0 {
             u.layout.cover_radius
         } else {
@@ -1766,9 +1778,8 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
         // Seek bar + elapsed/remaining times inside #details
         let st = u.layout.seek_track;
         let seek_hover = u.hovered_zone == crate::core::layout::HitZone::SeekBar;
-        let track_h = if seek_hover && u.has_media { 6.0 } else { 3.0 } * f;
+        let track_h = if seek_hover { 6.0 } else { 3.0 } * f;
         let ty = st.y + (st.h - track_h) * 0.5;
-        let scrub_op = if u.has_media { 1.0 } else { 0.34 };
         b.push(
             ElementId::SeekTrack,
             UiRect {
@@ -1787,7 +1798,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 border: None,
                 border_width: 0.0,
             },
-            scrub_op,
+            1.,
             RevealGroup::Controls,
         );
         let frac = if u.duration_sec > 0 {
@@ -1811,11 +1822,11 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                     border: None,
                     border_width: 0.0,
                 },
-                scrub_op,
+                1.,
                 RevealGroup::Controls,
             );
         }
-        if seek_hover && u.can_seek && u.has_media {
+        if seek_hover && u.can_seek {
             let thumb_sz = 10.0 * f;
             b.pill(
                 ElementId::SeekThumb,
@@ -1848,17 +1859,13 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 align: TextAlign::Left,
                 wrap: false,
             },
-            scrub_op,
+            1.,
             RevealGroup::Controls,
         );
-        let remain_text = if u.has_media {
-            format!(
-                "−{}",
-                format_media_time(u.duration_sec.saturating_sub(u.position_sec))
-            )
-        } else {
-            "0:00".into()
-        };
+        let remain_text = format!(
+            "−{}",
+            format_media_time(u.duration_sec.saturating_sub(u.position_sec))
+        );
         b.push(
             ElementId::TimeDuration,
             UiRect {
@@ -1876,7 +1883,7 @@ fn build_expanded_music(b: &mut SceneBuilder, u: &UiState) {
                 align: TextAlign::Right,
                 wrap: false,
             },
-            scrub_op,
+            1.,
             RevealGroup::Controls,
         );
     }
@@ -1933,9 +1940,9 @@ fn transport(b: &mut SceneBuilder, u: &UiState) {
         ),
     ];
     for (idx, rect, glyph, op, zone) in buttons {
-        let lyric_active = u.has_media && idx == 0 && u.lyrics_enabled;
-        let vol_active = u.has_media && idx == 4 && u.music_volume_open;
-        let hovered = u.has_media && u.hovered_zone == zone;
+        let lyric_active = idx == 0 && u.lyrics_enabled;
+        let vol_active = idx == 4 && u.music_volume_open;
+        let hovered = u.hovered_zone == zone;
         if hovered {
             b.pill(
                 ElementId::HoverPill(10 + idx),
@@ -1955,13 +1962,6 @@ fn transport(b: &mut SceneBuilder, u: &UiState) {
         } else {
             WHITE
         };
-        let btn_op = if u.has_media {
-            op
-        } else if idx == 2 {
-            0.72
-        } else {
-            0.34
-        };
         b.push(
             ElementId::PlaybackBtnIcon(idx),
             centered(
@@ -1975,7 +1975,7 @@ fn transport(b: &mut SceneBuilder, u: &UiState) {
                 },
             ),
             Ink::Glyph(glyph, fg),
-            btn_op,
+            op,
             RevealGroup::Controls,
         );
     }
@@ -2629,25 +2629,21 @@ mod tests {
             (g, build_full_scene(&ui))
         };
         let (g, items) = scene(&state);
-        assert_eq!((g.metrics.width, g.metrics.height), (412., 208.));
-        assert!(items
-            .iter()
-            .any(|i| matches!(&i.ink,Ink::Text{text,..}if text=="Tidak ada musik")));
         assert_eq!(
-            items
-                .iter()
-                .filter(|i| matches!(i.id, ElementId::PlaybackBtnIcon(_)) && i.opacity < 0.4)
-                .count(),
-            4
+            (g.metrics.width, g.metrics.height),
+            (412., MUSIC_EMPTY_HEIGHT_DIP)
         );
         assert!(items
             .iter()
-            .any(|i| i.id == ElementId::PlaybackBtnIcon(2) && (i.opacity - 0.72).abs() < 0.01));
+            .any(|i| matches!(&i.ink,Ink::Text{text,..}if text=="Tidak ada musik")));
+        assert!(!items
+            .iter()
+            .any(|i| matches!(i.id, ElementId::PlaybackBtnIcon(_))));
         assert_eq!(
             hit_test_local_dip(
                 &g,
-                g.play_hit.center_x(),
-                g.play_hit.center_y(),
+                g.cover_x + g.cover_size * 0.5,
+                g.cover_y + g.cover_size * 0.5,
                 PanelTab::Music
             ),
             HitZone::Body
@@ -3075,7 +3071,7 @@ mod tests {
                 .iter()
                 .filter(|i| matches!(i.id, ElementId::PlaybackBtnIcon(_)))
                 .count(),
-            5
+            0
         );
 
         // Mode Grid
@@ -3230,6 +3226,67 @@ mod tests {
                     cue_w <= available_w,
                     "cue '{cue}' ({cue_w} DIP) overflows HUD detail width {available_w} DIP"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn adaptive_empty_panels_fit_localized_copy_without_playback_controls() {
+        use crate::app::widgets::snapshot_with_target;
+        use crate::core::model::{
+            AppState, Language, PanelMode, PanelScale, PanelTab, VisualState,
+        };
+        use crate::shell::geometry::{compute_geometry_for_state, measure_weighted};
+
+        for language in [Language::En, Language::Id] {
+            let mut state = AppState {
+                visual_state: VisualState::Expanded,
+                panel_open: true,
+                ..Default::default()
+            };
+            state.config.language = language;
+            state.config.scale = PanelScale::Standard;
+            for (mode, tab, id, expected_height) in [
+                (
+                    PanelMode::Music,
+                    PanelTab::Music,
+                    ElementId::NoMediaHint,
+                    128.,
+                ),
+                (
+                    PanelMode::Today,
+                    PanelTab::Tasks,
+                    ElementId::TodayLabel(6),
+                    192.,
+                ),
+                (
+                    PanelMode::Notes,
+                    PanelTab::Notes,
+                    ElementId::NotesPlaceholder,
+                    156.,
+                ),
+            ] {
+                state.active_mode = mode;
+                state.active_tab = tab;
+                state.notes.tab = crate::core::notes::NotesTab::Clipboard;
+                state.notes.history.enabled = true;
+                let g = compute_geometry_for_state(&state, Default::default(), 1.75);
+                let u = snapshot_with_target(&state, &g, &g, 0);
+                assert_eq!(u.body_h, expected_height);
+                let scene = build_full_scene(&u);
+                let label = scene.iter().find(|item| item.id == id).unwrap();
+                let Ink::Text {
+                    text, size, weight, ..
+                } = &label.ink
+                else {
+                    panic!("Expected text for {id:?}");
+                };
+                assert!(measure_weighted(text, *size, i32::from(*weight)).unwrap() <= label.rect.w);
+                assert!(label.rect.y + label.rect.h <= g.local_body.height);
+                assert!(!scene.iter().any(|item| matches!(
+                    item.id,
+                    ElementId::PlaybackBtnIcon(_) | ElementId::SeekTrack
+                )));
             }
         }
     }

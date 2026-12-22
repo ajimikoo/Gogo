@@ -614,7 +614,7 @@ fn unavailable_audio_status() -> DeviceStatus {
     }
 }
 
-fn read_friendly_name(endpoint: &IMMDevice) -> Option<String> {
+pub(super) fn read_friendly_name(endpoint: &IMMDevice) -> Option<String> {
     unsafe {
         let props = endpoint.OpenPropertyStore(STGM_READ).ok()?;
         let key = PROPERTYKEY {
@@ -668,7 +668,7 @@ pub struct PolicyTable {
     preceding: [usize; 10],
     set_default: unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> windows::core::HRESULT,
 }
-fn endpoint_id(d: &IMMDevice) -> Option<String> {
+pub(super) fn endpoint_id(d: &IMMDevice) -> Option<String> {
     unsafe {
         let id = d.GetId().ok()?;
         let s = id.to_string().ok();
@@ -694,7 +694,13 @@ fn cycle_output(h: &EndpointHandles) -> bool {
         if ids.len() < 2 {
             return false;
         }
-        let id = HSTRING::from(&ids[(index + 1) % ids.len()]);
+        set_default_output(&ids[(index + 1) % ids.len()])
+    }
+}
+
+pub(super) fn set_default_output(id: &str) -> bool {
+    let id = HSTRING::from(id);
+    unsafe {
         let Ok(policy) = CoCreateInstance::<_, IPolicyConfig>(
             &GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9),
             None::<&IUnknown>,
@@ -839,7 +845,7 @@ fn refresh_wireless(d: &mut DeviceStatus) {
     d.peripherals = devices;
 }
 
-fn read_bt_batteries(devices: &mut [Peripheral]) {
+pub(super) fn read_bt_batteries(devices: &mut [Peripheral]) {
     use windows::Win32::{
         Devices::{DeviceAndDriverInstallation::*, Properties::DEVPROP_TYPE_BYTE},
         Foundation::DEVPROPKEY,

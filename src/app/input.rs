@@ -23,12 +23,11 @@ impl App {
         }
     }
 
-    pub(super) fn focus_rect(&self) -> RectDip {
+    pub(super) fn focus_rect(&self, g: &OverlayGeometry) -> RectDip {
         if self.focus == Outside {
             return RectDip::default();
         }
-        let g = self.geometry();
-        focus_rect(&g, self.sm.state(), self.focus).unwrap_or_default()
+        focus_rect(g, self.sm.state(), self.focus).unwrap_or_default()
     }
 
     fn peek_bridge_active(&self) -> bool {
@@ -79,7 +78,7 @@ impl App {
             local_y,
             self.peek_bridge_active(),
         );
-        if id == WM_MOUSEMOVE && !inside {
+        if id == WM_MOUSEMOVE && !inside && !self.center_visible() {
             self.arm_shell(ShellTaskId::HoverOpen, None);
             self.hover(false);
             return;
@@ -143,6 +142,17 @@ impl App {
         }
         let s = self.sm.state();
         let clickable = self.motion.controls_clickable(&g, t, s.panel_open);
+        if self.center_mouse(
+            id,
+            w,
+            (local_x - g.local_body.x) / g.ui_scale,
+            (local_y - g.local_body.y) / g.ui_scale,
+            inside,
+            clickable,
+        ) {
+            return;
+        }
+        let s = self.sm.state();
         let mut zone = hit_test_local_dip_with(
             &g,
             local_x,
@@ -194,24 +204,23 @@ impl App {
                 if s.visual_state == VisualState::Expanded
                     && !s.mode_grid_open
                     && s.active_tab == PanelTab::Tasks
-                    && s.today_tab == crate::core::today::TodayTab::Tasks
-                    && !s.today_composer.is_open()
-                    && s.tasks.total_count() > crate::core::tasks::VISIBLE_TASK_ROWS
-                    && zone != Outside
+                    && (match s.today_tab {
+                        crate::core::today::TodayTab::Tasks => {
+                            s.tasks.total_count() > crate::core::tasks::VISIBLE_TASK_ROWS
+                        }
+                        crate::core::today::TodayTab::Agenda => s.agenda_max_scroll() > 0,
+                    })
+                    && clickable
+                    && g.today.list.contains(local_x, local_y)
                 {
-                    if delta != 0 {
-                        if (delta > 0 && self.task_wheel_accum < 0)
-                            || (delta < 0 && self.task_wheel_accum > 0)
-                        {
-                            self.task_wheel_accum = 0;
-                        }
-                        self.task_wheel_accum += delta;
-                        while self.task_wheel_accum.abs() >= 120 {
-                            let step = if self.task_wheel_accum > 0 { -1 } else { 1 };
-                            let sign = self.task_wheel_accum.signum();
-                            self.task_wheel_accum -= 120 * sign;
-                            self.dispatch(AppEvent::TaskScrollDelta(step));
-                        }
+                    if self.task_wheel_accum.signum() != delta.signum() {
+                        self.task_wheel_accum = 0;
+                    }
+                    self.task_wheel_accum += delta;
+                    let steps = self.task_wheel_accum / 120;
+                    self.task_wheel_accum %= 120;
+                    if steps != 0 {
+                        self.scroll_today(-steps);
                     }
                 } else {
                     self.task_wheel_accum = 0;
@@ -228,11 +237,7 @@ impl App {
                         && t - self.last_wheel >= 240
                     {
                         self.last_wheel = t;
-                        self.dispatch(if s.mode_grid_open {
-                            GridNavigate(-delta.signum())
-                        } else {
-                            CycleModeStep(-delta.signum())
-                        });
+                        self.picker_wheel(-delta.signum());
                     }
                 }
                 return;
@@ -245,11 +250,7 @@ impl App {
                 {
                     self.last_wheel = t;
                     let step = delta.signum();
-                    self.dispatch(if s.mode_grid_open {
-                        GridNavigate(step)
-                    } else {
-                        CycleModeStep(step)
-                    });
+                    self.picker_wheel(step);
                 }
                 return;
             }
@@ -434,7 +435,24 @@ impl App {
         }
     }
 
+    fn picker_wheel(&mut self, step: i32) {
+        let s = self.sm.state();
+        if !s.mode_grid_open {
+            self.dispatch(CycleModeStep(step));
+        } else if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+            let from = s.grid_focus_idx;
+            let to = (from + step).clamp(0, s.grid_modes.len() as i32 - 1);
+            self.sm.state_mut().grid_keyboard_focus = true;
+            self.dispatch(MoveWidget(from as usize, to as usize));
+        } else {
+            self.dispatch(GridNavigate(step));
+        }
+    }
+
     fn key(&mut self, key: VIRTUAL_KEY) {
+        if self.center_key(key) {
+            return;
+        }
         let g = self.geometry();
         if self.note_key(key, &g) {
             return;
@@ -477,7 +495,11 @@ impl App {
                 self.ui_content_dirty = true;
                 self.draw();
             }
-            VK_SPACE | VK_RETURN if self.focus.is_control() => self.activate(self.focus),
+            VK_SPACE | VK_RETURN
+                if self.focus.is_control() && focus_rect(&g, s, self.focus).is_some() =>
+            {
+                self.activate(self.focus)
+            }
             VK_SPACE | VK_RETURN if s.mode_grid_open => self.dispatch(GridConfirmFocused),
             VK_LEFT | VK_RIGHT
                 if s.mode_grid_open && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 =>
@@ -520,12 +542,17 @@ impl App {
                     _ => self.dispatch(CycleModeStep(dir)),
                 }
             }
-            VK_PRIOR | VK_NEXT
-                if s.active_tab == PanelTab::Tasks
-                    && s.today_tab == crate::core::today::TodayTab::Tasks
-                    && !s.mode_grid_open =>
-            {
-                self.dispatch(TaskScrollDelta(if key == VK_PRIOR { -4 } else { 4 }));
+            VK_PRIOR | VK_NEXT if g.today.list.width > 0. => {
+                let rows = match s.today_tab {
+                    crate::core::today::TodayTab::Tasks => crate::core::tasks::VISIBLE_TASK_ROWS,
+                    crate::core::today::TodayTab::Agenda => {
+                        crate::core::layout::AGENDA_VISIBLE_ROWS
+                    }
+                } as i32;
+                self.scroll_today(if key == VK_PRIOR { -rows } else { rows });
+            }
+            VK_PRIOR | VK_NEXT if s.notes_visible() => {
+                self.page_notes(key == VK_PRIOR, &g);
             }
             VK_1 => self.dispatch(SelectTab(PanelTab::Music)),
             VK_2 => self.dispatch(SelectTab(PanelTab::Time)),
@@ -533,6 +560,23 @@ impl App {
             VK_4 => self.dispatch(SelectTab(PanelTab::Notes)),
             VK_M => self.dispatch(CycleModeStep(1)),
             _ => {}
+        }
+    }
+
+    pub(super) fn invalidate_row_targets(&mut self, is_row: impl Fn(HitZone) -> bool) {
+        if is_row(self.sm.state().hovered_zone) {
+            self.sm.state_mut().hovered_zone = Outside;
+        }
+        if is_row(self.focus) {
+            self.focus = Outside;
+        }
+        if is_row(self.pressed) {
+            self.pressed = Outside;
+            unsafe {
+                if GetCapture() == self.hwnd {
+                    let _ = ReleaseCapture();
+                }
+            }
         }
     }
 
@@ -673,6 +717,7 @@ impl App {
                 self.hover(false);
             }
             WM_CAPTURECHANGED => {
+                self.center_capture_lost();
                 let active = self.pressed.is_control();
                 self.pressed = Outside;
                 self.compact_press = false;
@@ -685,6 +730,8 @@ impl App {
                 let cursor = if GetCapture() == self.hwnd && self.pressed == NoteEditor
                     || self.sm.state().notes_visible() && self.sm.state().hovered_zone == NoteEditor
                     || matches!(self.sm.state().hovered_zone, TodayComposerField(_))
+                    || self.control_center.panel.hovered
+                        == Some(crate::ui::control_center::Action::Password)
                 {
                     IDC_IBEAM
                 } else if self.hand {
@@ -711,6 +758,9 @@ impl App {
                 }
             }
             WM_CHAR => {
+                if self.center_char(w.0) {
+                    return Some(0);
+                }
                 if self.note_char(id, w.0) || self.today_composer_char(id, w.0) {
                     return Some(0);
                 }
@@ -751,6 +801,7 @@ impl App {
                 return None;
             }
             WM_KILLFOCUS if self.sm.state().notes.editing => self.note_focus_lost(),
+            WM_KILLFOCUS if self.center_visible() => self.center_lost_focus(),
             WM_KILLFOCUS if self.sm.state().today_composer.is_open() => {
                 self.pending_high_surrogate = None;
                 if !self.sm.state().today_composer.has_unsaved_text() {
@@ -772,6 +823,7 @@ impl App {
                     self.dispatch(AppEvent::TaskInputFocus(false));
                 }
                 if self.sm.state().panel_pinned
+                    && !self.center_pairing()
                     && !self.sm.state().today_composer.has_unsaved_text()
                 {
                     self.dispatch(ClickedOutside);
@@ -789,6 +841,9 @@ impl App {
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => self.system_update(),
             WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
+                if id == WM_POWERBROADCAST {
+                    self.center_power_changed();
+                }
                 match (id, w.0 as u32) {
                     (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => {
                         self.arm_shell(ShellTaskId::HoverOpen, None);
@@ -831,6 +886,7 @@ impl App {
                 return Some(1);
             }
             TODAY => self.today_message(),
+            CONTROL_CENTER => self.center_message(),
             FOREGROUND => self.sync_foreground_window_state(),
             FOREGROUND_ACTIVATED => {
                 self.sync_foreground_window_state();
@@ -841,6 +897,7 @@ impl App {
                 let y = (l.0 >> 16) as i16 as i32;
                 let s = self.sm.state();
                 if s.config.open_mode == IslandOpenMode::Click
+                    && !self.center_pairing()
                     && !s.panel_pinned
                     && (s.panel_open || s.fullscreen_peeked)
                     && !self.inside(x, y)
@@ -1375,10 +1432,11 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
                 && s.grid_modes.contains(&PanelMode::Music)
                 && s.grid_modes.contains(&PanelMode::Focus)
                 && s.grid_modes.contains(&PanelMode::Today)
-                && s.grid_modes.contains(&PanelMode::Notes)
+                && !s.grid_modes.contains(&PanelMode::Notes)
+                && s.grid_modes.last() == Some(&PanelMode::ControlCenter)
                 && !s.grid_modes.contains(&PanelMode::Device)
         },
-        "four widgets",
+        "four default widgets",
     )?;
     // Verify right-click directly on the island surface is ignored (no island context menu).
     let g = geom();
@@ -1392,6 +1450,44 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         |s| s.active_tab == PanelTab::Time && s.panel_open,
         "no_island_rclick_menu",
     )?;
+    APP.with(|a| {
+        a.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .dispatch(SetWidgetEnabled(PanelMode::Notes, true));
+    });
+    let g = geom();
+    click_rect(g.header_mode_hit, g.dpi_scale);
+    check(
+        |s| s.mode_grid_open && s.grid_modes.len() == 5,
+        "five enabled widgets",
+    )?;
+    let g = geom();
+    click_rect(g.grid_cells[4], g.dpi_scale);
+    check(
+        |s| s.active_mode == PanelMode::ControlCenter,
+        "open Control Center from picker",
+    )?;
+    let g = geom();
+    click_rect(
+        RectDip {
+            x: g.local_body.x + 384. * g.ui_scale,
+            y: g.local_body.y + 6. * g.ui_scale,
+            width: 32. * g.ui_scale,
+            height: 36. * g.ui_scale,
+        },
+        g.dpi_scale,
+    );
+    check(
+        |s| !s.panel_open && s.active_tab == PanelTab::Time,
+        "close Control Center",
+    )?;
+    APP.with(|a| {
+        let mut a = a.borrow_mut();
+        let app = a.as_mut().unwrap();
+        app.dispatch(SetWidgetEnabled(PanelMode::Notes, false));
+        app.dispatch(SummonFromKeyboard);
+    });
 
     // Exercise both actions with real window messages and an elapsed timer.
     for primary in [true, false] {
@@ -1496,6 +1592,13 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     let g = geom();
     click_rect(g.task_clear_done, g.dpi_scale);
     check(|s| s.tasks.items.is_empty(), "Today clear completed")?;
+    // Notes & Clipboard is disabled by default; enable it for this probe section.
+    APP.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .dispatch(SetWidgetEnabled(PanelMode::Notes, true));
+    });
     let g = geom();
     click_rect(g.header_mode_hit, g.dpi_scale);
     let g = geom();

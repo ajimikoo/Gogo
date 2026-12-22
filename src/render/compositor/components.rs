@@ -85,6 +85,7 @@ pub(super) enum ElementId {
     HeaderClock,
     HeaderPinIcon,
     HeaderSettingsIcon,
+    ControlCenter(u8, u8),
 
     // Lyrics
     LyricsBoxBg,
@@ -295,6 +296,12 @@ pub(super) enum GlyphKind {
     PickerMusic,
     PickerFocus,
     PickerNotes,
+    PickerControlCenter,
+    Wifi,
+    Bluetooth,
+    ChevronBack,
+    Headphones,
+    PowerBolt,
     Gear,
     MeetingCamera,
     Flag,
@@ -1722,6 +1729,72 @@ pub(super) fn paint_glyph_dc(
                 for y in [7.25, 12., 16.75] {
                     stroke24(&[(2.5, y), (21.5, y)], false, sw)?;
                 }
+            }
+            GlyphKind::PickerControlCenter => {
+                for (y, knob) in [(7., 9.), (17., 15.)] {
+                    stroke24(&[(3., y), (knob - 2.5, y)], false, 1.45 * u)?;
+                    stroke24(&[(knob + 2.5, y), (21., y)], false, 1.45 * u)?;
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: p24(knob, y),
+                            radiusX: 2.5 * u,
+                            radiusY: 2.5 * u,
+                        },
+                        &brush,
+                        1.45 * u,
+                        None,
+                    );
+                }
+            }
+            GlyphKind::Wifi => {
+                for radius in [7., 11., 15.] {
+                    arc24(12., 20., radius, 230., 310., 1.4 * u)?;
+                }
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: p24(12., 18.),
+                        radiusX: 1.6 * u,
+                        radiusY: 1.6 * u,
+                    },
+                    &brush,
+                );
+            }
+            GlyphKind::Bluetooth => {
+                stroke24(&[(12., 2.), (17., 7.), (6., 17.)], false, 1.5 * u)?;
+                stroke24(
+                    &[(6., 7.), (17., 17.), (12., 22.), (12., 2.)],
+                    false,
+                    1.5 * u,
+                )?;
+            }
+            GlyphKind::ChevronBack => {
+                stroke24(&[(15., 5.), (8., 12.), (15., 19.)], false, 1.5 * u)?;
+            }
+            GlyphKind::Headphones => {
+                arc24(12., 12., 7.5, 180., 360., 1.5 * u)?;
+                for x in [4.5, 19.5] {
+                    let inner = if x < 12. { x + 3. } else { x - 3. };
+                    stroke24(
+                        &[(x, 12.), (x, 19.), (inner, 19.), (inner, 13.), (x, 13.)],
+                        false,
+                        1.5 * u,
+                    )?;
+                }
+            }
+            GlyphKind::PowerBolt => {
+                stroke24(
+                    &[
+                        (12., 2.),
+                        (6., 13.),
+                        (11., 13.),
+                        (8., 22.),
+                        (19., 10.),
+                        (13., 10.),
+                        (17., 2.),
+                    ],
+                    true,
+                    1.35 * u,
+                )?;
             }
             GlyphKind::Gear => {
                 let points: Vec<_> = (0..32)

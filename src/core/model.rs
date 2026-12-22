@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-pub const MODE_COUNT: usize = 9;
+pub const MODE_COUNT: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OverlayShape {
@@ -61,6 +61,7 @@ pub enum PanelTab {
     Device,
     Tasks,
     Notes,
+    ControlCenter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +75,7 @@ pub enum PanelMode {
     Device,
     System,
     Notes,
+    ControlCenter,
 }
 
 impl PanelMode {
@@ -87,6 +89,7 @@ impl PanelMode {
         PanelMode::Device,
         PanelMode::System,
         PanelMode::Notes,
+        PanelMode::ControlCenter,
     ];
 
     pub fn implemented(self) -> bool {
@@ -130,6 +133,11 @@ impl PanelMode {
                 g: 132,
                 b: 255,
             },
+            PanelMode::ControlCenter => Rgb {
+                r: 10,
+                g: 132,
+                b: 255,
+            },
             PanelMode::Notes | PanelMode::System => Rgb {
                 r: 0xBA,
                 g: 0x9D,
@@ -144,6 +152,7 @@ impl PanelMode {
             PanelMode::Focus => PanelTab::Time,
             PanelMode::Today => PanelTab::Tasks,
             PanelMode::Notes => PanelTab::Notes,
+            PanelMode::ControlCenter => PanelTab::ControlCenter,
             _ => PanelTab::Music,
         }
     }
@@ -155,6 +164,7 @@ impl PanelMode {
             PanelTab::Device => PanelMode::Device,
             PanelTab::Tasks => PanelMode::Today,
             PanelTab::Notes => PanelMode::Notes,
+            PanelTab::ControlCenter => PanelMode::ControlCenter,
         }
     }
 
@@ -518,19 +528,28 @@ pub const WIDGET_ORDERS: [[PanelTab; 3]; 6] = {
         [Device, Time, Music],
     ]
 };
-pub const DEFAULT_PICKER_ORDER: [PanelMode; 4] = [
+const REGULAR_PICKER_MODES: [PanelMode; 4] = [
     PanelMode::Music,
     PanelMode::Focus,
     PanelMode::Today,
     PanelMode::Notes,
 ];
+pub const DEFAULT_PICKER_ORDER: [PanelMode; REGULAR_PICKER_MODES.len() + 1] = {
+    let mut order = [PanelMode::ControlCenter; REGULAR_PICKER_MODES.len() + 1];
+    let mut i = 0;
+    while i < REGULAR_PICKER_MODES.len() {
+        order[i] = REGULAR_PICKER_MODES[i];
+        i += 1;
+    }
+    order
+};
 pub const DEFAULT_WIDGET_ORDER: [PanelTab; 3] = WIDGET_ORDERS[0];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub surface_skin: SurfaceSkin,
     pub widget_order: [PanelTab; 3],
-    pub picker_order: Option<[PanelMode; 4]>,
+    pub picker_order: Option<Vec<PanelMode>>,
     pub shape: OverlayShape,
     pub scale: PanelScale,
     pub hide_when_idle: bool,
@@ -563,22 +582,20 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    pub fn picker_modes(&self) -> [PanelMode; 4] {
-        self.picker_order
-            .filter(|order| DEFAULT_PICKER_ORDER.iter().all(|mode| order.contains(mode)))
-            .unwrap_or_else(|| {
-                let legacy = visible_order(self.widget_order);
-                [
-                    PanelMode::from_tab(legacy[0]),
-                    PanelMode::from_tab(legacy[1]),
-                    PanelMode::Today,
-                    PanelMode::Notes,
-                ]
-            })
+    pub fn picker_modes(&self) -> Vec<PanelMode> {
+        let legacy = visible_order(self.widget_order);
+        let legacy = [
+            PanelMode::from_tab(legacy[0]),
+            PanelMode::from_tab(legacy[1]),
+        ];
+        merge_picker_order(
+            self.picker_order.as_deref().unwrap_or(&legacy),
+            &DEFAULT_PICKER_ORDER,
+        )
     }
 
     /// Filter to valid picker modes, deduplicate, and ensure at least one widget stays enabled.
-    pub fn sanitize_disabled_widgets(raw: &[PanelMode], order: [PanelMode; 4]) -> Vec<PanelMode> {
+    pub fn sanitize_disabled_widgets(raw: &[PanelMode], order: &[PanelMode]) -> Vec<PanelMode> {
         let mut out = Vec::new();
         for &mode in raw {
             if DEFAULT_PICKER_ORDER.contains(&mode) && !out.contains(&mode) {
@@ -594,9 +611,10 @@ impl AppConfig {
 
     pub fn enabled_picker_modes(&self) -> Vec<PanelMode> {
         let order = self.picker_modes();
-        let disabled = Self::sanitize_disabled_widgets(&self.disabled_widgets, order);
+        let disabled = Self::sanitize_disabled_widgets(&self.disabled_widgets, &order);
         let enabled: Vec<PanelMode> = order
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|m| !disabled.contains(m))
             .collect();
         if enabled.is_empty() {
@@ -608,9 +626,19 @@ impl AppConfig {
 
     pub fn is_widget_enabled(&self, mode: PanelMode) -> bool {
         let order = self.picker_modes();
-        let disabled = Self::sanitize_disabled_widgets(&self.disabled_widgets, order);
+        let disabled = Self::sanitize_disabled_widgets(&self.disabled_widgets, &order);
         DEFAULT_PICKER_ORDER.contains(&mode) && !disabled.contains(&mode)
     }
+}
+
+fn merge_picker_order(saved: &[PanelMode], defaults: &[PanelMode]) -> Vec<PanelMode> {
+    let mut order = Vec::with_capacity(defaults.len());
+    for &mode in saved.iter().chain(defaults) {
+        if defaults.contains(&mode) && !order.contains(&mode) {
+            order.push(mode);
+        }
+    }
+    order
 }
 
 impl Default for AppConfig {
@@ -647,7 +675,7 @@ impl Default for AppConfig {
             daily_focus_minutes: 0,
             last_seen_changelog_version: String::new(),
             clipboard_enabled: false,
-            disabled_widgets: Vec::new(),
+            disabled_widgets: vec![PanelMode::Notes],
         }
     }
 }
@@ -819,6 +847,7 @@ pub struct AppState {
     pub active_mode: PanelMode,
     pub presets_open: bool,
     pub mode_grid_open: bool,
+    pub control_center_height_dip: f32,
     pub grid_keyboard_focus: bool,
     pub grid_focus_idx: i32,
     pub media: Option<MediaTrack>,
@@ -864,6 +893,7 @@ pub struct AppState {
     pub today_tab: super::today::TodayTab,
     pub today_composer: super::today::TodayComposer,
     pub agenda: Vec<super::today::Occurrence>,
+    pub agenda_scroll: usize,
     pub agenda_now: i64,
     pub calendar_syncing: bool,
     pub calendar_status: Option<bool>,
@@ -875,13 +905,14 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            grid_modes: DEFAULT_PICKER_ORDER.to_vec(),
+            grid_modes: AppConfig::default().enabled_picker_modes(),
             config: AppConfig::default(),
             visual_state: VisualState::Idle,
             active_tab: PanelTab::Music,
             active_mode: PanelMode::Music,
             presets_open: false,
             mode_grid_open: false,
+            control_center_height_dip: super::layout::CONTROL_CENTER_HEIGHT_DIP,
             grid_keyboard_focus: false,
             grid_focus_idx: 0,
             media: None,
@@ -926,6 +957,7 @@ impl Default for AppState {
             today_tab: Default::default(),
             today_composer: Default::default(),
             agenda: Vec::new(),
+            agenda_scroll: 0,
             agenda_now: 0,
             calendar_syncing: false,
             calendar_status: None,
@@ -937,6 +969,21 @@ impl Default for AppState {
 }
 
 impl AppState {
+    pub fn agenda_max_scroll(&self) -> usize {
+        self.agenda
+            .len()
+            .saturating_sub(super::layout::AGENDA_VISIBLE_ROWS)
+    }
+
+    pub fn visible_agenda(&self) -> &[super::today::Occurrence] {
+        let start = self.agenda_scroll.min(self.agenda_max_scroll());
+        &self.agenda[start
+            ..self
+                .agenda
+                .len()
+                .min(start + super::layout::AGENDA_VISIBLE_ROWS)]
+    }
+
     pub fn notes_visible(&self) -> bool {
         self.visual_state == VisualState::Expanded
             && self.active_tab == PanelTab::Notes
@@ -1276,17 +1323,16 @@ mod tests {
                     PanelMode::Device,
                     PanelMode::Today
                 ],
-                order
+                &order
             ),
             vec![PanelMode::Notes, PanelMode::Today]
         );
-        // Attempting to disable all 4 keeps order[0] enabled.
-        let sanitized = AppConfig::sanitize_disabled_widgets(&order, order);
+        let sanitized = AppConfig::sanitize_disabled_widgets(&order, &order);
         assert!(!sanitized.contains(&order[0]));
-        assert_eq!(sanitized.len(), 3);
+        assert_eq!(sanitized.len(), order.len() - 1);
 
         let cfg = AppConfig {
-            picker_order: Some([
+            picker_order: Some(vec![
                 PanelMode::Focus,
                 PanelMode::Music,
                 PanelMode::Today,
@@ -1298,5 +1344,20 @@ mod tests {
         assert_eq!(cfg.enabled_picker_modes(), vec![PanelMode::Focus]);
         assert!(cfg.is_widget_enabled(PanelMode::Focus));
         assert!(!cfg.is_widget_enabled(PanelMode::Music));
+    }
+
+    #[test]
+    fn new_default_widgets_precede_control_center_and_preserve_a_saved_position() {
+        use PanelMode::*;
+        let future = [Music, Focus, Today, Notes, System, ControlCenter];
+        assert_eq!(merge_picker_order(&[], &future), future);
+        assert_eq!(
+            merge_picker_order(&[Notes, Music, Focus, Today], &future),
+            [Notes, Music, Focus, Today, System, ControlCenter]
+        );
+        assert_eq!(
+            merge_picker_order(&[Music, ControlCenter, Focus, Today, Notes], &future),
+            [Music, ControlCenter, Focus, Today, Notes, System]
+        );
     }
 }

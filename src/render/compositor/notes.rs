@@ -166,7 +166,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
     if !state.history.enabled {
         b.text(
             ElementId::NotesConsentTitle,
-            line(98., 26.),
+            line(85., 24.),
             labels.consent_title,
             16. * f,
             600,
@@ -177,7 +177,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         );
         b.text(
             ElementId::NotesConsentDetail,
-            line(126., 46.),
+            line(110., 40.),
             labels.consent_detail,
             13. * f,
             400,
@@ -202,7 +202,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         if state.clipboard_error {
             b.text(
                 ElementId::NotesStatus,
-                line(222., 16.),
+                line(184., 17.),
                 labels.listen_failed,
                 11. * f,
                 400,
@@ -218,7 +218,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
     if !layout.has_action {
         b.text(
             ElementId::NotesPlaceholder,
-            line(130., 28.),
+            line(84., 27.),
             labels.history_empty,
             13. * f,
             400,

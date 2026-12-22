@@ -46,6 +46,7 @@ use windows::Win32::{
 };
 
 mod audit;
+mod control_center;
 mod input;
 mod notes;
 #[derive(Clone, Copy)]
@@ -69,6 +70,7 @@ const FOREGROUND: u32 = WM_APP + 20;
 const SETTINGS: u32 = WM_APP + 25;
 const UPDATE: u32 = WM_APP + 26;
 const TODAY: u32 = WM_APP + 29;
+const CONTROL_CENTER: u32 = WM_APP + 30;
 const OUTSIDE_CLICK: u32 = WM_APP + 27;
 const FOREGROUND_ACTIVATED: u32 = WM_APP + 28;
 const SCHEDULER_TIMER: usize = SCHEDULER_TIMER_ID;
@@ -187,6 +189,7 @@ struct App {
     settings: Option<SettingsHost>,
     notes_host: notes::NotesHost,
     today: today::Host,
+    control_center: control_center::Host,
     overlay: crate::render::Backend,
     previous: HWND,
     picker_drag: Option<PickerDrag>,
@@ -456,6 +459,7 @@ pub fn run() -> Result<(), String> {
     let mut app = App {
         hwnd,
         sm: StateMachine::new(s),
+        control_center: control_center::Host::default(),
         motion: Default::default(),
         adaptive: Default::default(),
         monitor,
@@ -760,9 +764,28 @@ impl App {
         }
         let t = now();
         let g = self.geometry();
+        if (self.motion.target_width() - g.metrics.width).abs() >= 0.01
+            || (self.motion.target_height() - g.metrics.height).abs() >= 0.01
+        {
+            let s = self.sm.state();
+            self.motion.set_motion(self.adaptive);
+            self.motion.retarget(
+                &g.metrics,
+                g.shape,
+                g.visible,
+                false,
+                false,
+                s.config.slow_motion,
+                s.effective_reduced_motion(),
+                t,
+            );
+        }
         let moving = !self.motion.is_settled(t);
         self.collapsing &= moving;
         let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, &g, t);
+        if self.center_visible() {
+            ui.control_center = Some(self.control_center.panel.view(self.sm.state()));
+        }
         ui.pressed = self.pressed;
         if let Some(notes) = &mut ui.notes {
             notes.keyboard_focus = self.focus;
@@ -778,7 +801,7 @@ impl App {
             ui.dragged_widget = Some((item.kind, if ui.reduced_motion { 0. } else { d.tilt }));
             ui.grid_items.push(item);
         }
-        let mut focus = self.focus_rect();
+        let mut focus = self.focus_rect(&g);
         if focus.width > 0.0 && focus.height > 0.0 {
             focus.x -= g.local_body.x;
             focus.y -= g.local_body.y;
@@ -1043,6 +1066,7 @@ impl App {
         let note_was_editing = self.sm.state().notes.editing;
         let composer_was_open = self.sm.state().today_composer.is_open();
         let fx = self.sm.handle_event(&event, t);
+        self.sync_center();
         if note_was_editing && (!self.sm.state().notes.editing || fx.open_settings || fx.exit) {
             self.stop_note_editor();
             self.ui_content_dirty = true;
