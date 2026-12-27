@@ -145,6 +145,7 @@ impl IslandWidget for TimeWidget {
                 | AppEvent::TimerReset
                 | AppEvent::TimerSetMinutes(_)
                 | AppEvent::TimerAddMinutes(_)
+                | AppEvent::TimerExtendMinutes(_)
                 | AppEvent::StopwatchToggle
                 | AppEvent::StopwatchReset
                 | AppEvent::TimeSelectStopwatch(_)

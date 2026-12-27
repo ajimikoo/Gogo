@@ -19,21 +19,45 @@ use windows::{
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
-// Laguna Activity-First palette constants for the retained compositor scene.
+// Laguna Obsidian Dark v2 palette tokens for the retained compositor scene.
+pub(super) const SHELL_BLACK: Rgba = (0, 0, 0, 255);
+pub(super) const SURFACE_CONTROL: Rgba = (24, 28, 38, 255); // #181C26
+pub(super) const HOVER_SUBTLE: Rgba = (255, 255, 255, 18); // #FFFFFF12
+pub(super) const HOVER_SUBTLE_LIGHT: Rgba = (15, 23, 42, 16);
+pub(super) const FOOTER_PILL_ACTIVE: Rgba = (255, 255, 255, 26); // #FFFFFF1A
+pub(super) const FOOTER_PILL_ACTIVE_LIGHT: Rgba = (15, 23, 42, 20);
+pub(super) const DIVIDER_SUBTLE: Rgba = (255, 255, 255, 31); // #FFFFFF1F
+pub(super) const RING_TRACK: Rgba = (255, 255, 255, 26); // #FFFFFF1A
+pub(super) const RING_TRACK_LIGHT: Rgba = (15, 23, 42, 26);
+pub(super) const INK_DARK: Rgba = (15, 23, 42, 255); // #0F172A
+
 pub(super) const WHITE: Rgba = (255, 255, 255, 255);
-pub(super) const FG_SECONDARY: Rgba = (162, 162, 170, 255);
-pub(super) const FG_DIM: Rgba = (150, 150, 153, 136);
-pub(super) const SLIDER_TRACK: Rgba = (136, 136, 136, 102);
+pub(super) const FG_SECONDARY: Rgba = (148, 163, 184, 255); // #94A3B8
+pub(super) const FG_MUTED: Rgba = (203, 213, 225, 255); // #CBD5E1
+pub(super) const FG_DIM: Rgba = (100, 116, 139, 255); // #64748B
+pub(super) const SLIDER_TRACK: Rgba = (255, 255, 255, 34); // #FFFFFF22
 pub(super) const RIM_DARK: Rgba = (255, 255, 255, 28);
+
+pub(super) const LAGUNA_BLUE: Rgba = (29, 85, 255, 255); // #1D55FF
+pub(super) const LAGUNA_CYAN: Rgba = (5, 206, 236, 255); // #05CEEC
+pub(super) const ICE_CYAN: Rgba = (164, 246, 255, 255); // #A4F6FF
+pub(super) const ICE_CYAN_LIGHT: Rgba = (2, 132, 199, 255); // readable cyan on light skins
+pub(super) const EMERALD_BREAK: Rgba = (52, 211, 153, 255); // #34D399
+pub(super) const EMERALD_TAG_DARK: Rgba = (110, 231, 183, 255); // #6EE7B7
+pub(super) const EMERALD_TEXT_LIGHT: Rgba = (5, 150, 105, 255);
+pub(super) const SLATE_BLUE_PAUSED: Rgba = (100, 130, 180, 190);
+pub(super) const SLATE_PAUSED_BAR: Rgba = (71, 85, 105, 255); // #475569
+pub(super) const PIP_UPCOMING: Rgba = (255, 255, 255, 36); // #FFFFFF24
+pub(super) const PIP_UPCOMING_LIGHT: Rgba = (15, 23, 42, 32);
 
 pub(super) const CARD_BG_HC: Rgba = (18, 18, 18, 255);
 pub(super) const TRACK_BG: Rgba = (136, 136, 136, 102);
 pub(super) const TRACK_BG_HC: Rgba = (64, 64, 64, 255);
-pub(super) const FOCUS_BLUE: Rgba = (104, 186, 255, 255);
-pub(super) const HUD_CYAN: Rgba = FOCUS_BLUE;
+pub(super) const FOCUS_BLUE: Rgba = LAGUNA_CYAN;
+pub(super) const HUD_CYAN: Rgba = LAGUNA_CYAN;
 pub(super) const FOCUS_AMBER: Rgba = (255, 173, 54, 255);
-pub(super) const POMO_AMBER: Rgba = (255, 173, 54, 255);
-pub(super) const POMO_GREEN: Rgba = (57, 206, 130, 255);
+pub(super) const POMO_AMBER: Rgba = LAGUNA_BLUE;
+pub(super) const POMO_GREEN: Rgba = EMERALD_BREAK;
 pub(super) const BATTERY_GREEN: Rgba = (57, 207, 128, 255);
 pub(super) const BATTERY_LOW: Rgba = (255, 96, 86, 255);
 
@@ -66,10 +90,13 @@ impl RevealGroup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ElementId {
     // Shared & Idle
+    GogoMascot,
     MascotEye(u8),
     ClockDigits(bool),
     CompactLyric,
     CompactColon,
+    CompactTag,
+    DualDivider,
     MiniRing,
     VisualizerBar(u8),
 
@@ -77,14 +104,21 @@ pub(super) enum ElementId {
     Cover,
     TrackTitle,
     TrackArtist,
+    SessionPill,
+    SessionPrev,
+    SessionNext,
+    SessionLabel,
 
-    // Expanded Header
+    // Expanded Header & Footer Switcher
     HeaderModeIcon,
     HeaderModeDot(u8),
     HeaderDate,
     HeaderClock,
     HeaderPinIcon,
     HeaderSettingsIcon,
+    FooterPill,
+    FooterIcon(u8),
+    FooterLiveDot,
     ControlCenter(u8, u8),
 
     // Lyrics
@@ -93,6 +127,8 @@ pub(super) enum ElementId {
     LyricsPrev,
     LyricsActive,
     LyricsNext,
+    LyricsEmptyTitle,
+    LyricsEmptyHint,
 
     // Seek / Music Volume
     SeekTrack,
@@ -105,6 +141,7 @@ pub(super) enum ElementId {
     MusicVolFill,
     MusicVolThumb,
     MusicVolPct,
+    MusicVolClose,
 
     // Playback Controls (5 buttons: Lyrics, Prev, Play/Pause, Next, Volume)
     PlaybackBtnIcon(u8),
@@ -121,15 +158,28 @@ pub(super) enum ElementId {
 
     TimeMainDisplay,
     TimeRing,
+    TimeProgressTrack,
+    TimeProgressFill,
+    TimeDivider,
+    TimeStatusDot,
+    TimeSessionPip(u8),
+    TimeMetaLeft,
+    TimeMetaRight,
     TimeSymbol,
     TimeSessionTag,
     TimeDailyTag,
     TimeStatusText,
     TimePreset(u8),
     TimePresetText(u8),
+    TimePresetUnderline,
+    TimeExtend,
+    TimeStepMinus,
+    TimeStepPlus,
+    BreakSkip,
     ResetIcon,
     TimeModePill(u8),
     TimeToggleBg,
+    TimeToggleIcon,
     TimeBtnLabel(u8),
     DoneAction(u8),
     DoneLabel(u8),
@@ -178,8 +228,9 @@ pub(super) enum ElementId {
     HudValue,
     HudTrack,
     HudFill,
+    HudPct,
 
-    // Per-button hover pill (#8883 / #9992)
+    // Per-button hover pill (#FFFFFF12)
     HoverPill(u8),
 
     // Keyboard Focus Ring (always on top)
@@ -209,6 +260,7 @@ impl ElementId {
                 | Self::MusicVolFill
                 | Self::TrackTitle
                 | Self::TrackArtist
+                | Self::GogoMascot
                 | Self::MascotEye(_)
                 | Self::ModeGridIcon(_)
                 | Self::ModeGridLabel(_)
@@ -219,6 +271,12 @@ impl ElementId {
                 | Self::HeaderClock
                 | Self::HeaderPinIcon
                 | Self::HeaderSettingsIcon
+                | Self::FooterPill
+                | Self::FooterIcon(_)
+                | Self::FooterLiveDot
+                | Self::TodayTabSelected
+                | Self::NotesTabSelected
+                | Self::TimePresetUnderline
                 | Self::SeekTrack
                 | Self::SeekFill
                 | Self::SeekThumb
@@ -232,7 +290,12 @@ impl ElementId {
     pub(super) fn animates_size(self) -> bool {
         matches!(
             self,
-            Self::Cover | Self::TimeRing | Self::SeekFill | Self::HudFill | Self::MusicVolFill
+            Self::Cover
+                | Self::TimeRing
+                | Self::SeekFill
+                | Self::HudFill
+                | Self::MusicVolFill
+                | Self::ControlCenter(_, 2)
         )
     }
 
@@ -256,6 +319,7 @@ impl ElementId {
                 | Self::HeaderDate
                 | Self::HeaderClock
                 | Self::HudValue
+                | Self::HudPct
                 | Self::MusicVolPct
                 | Self::ClipboardPreview(_)
         )
@@ -264,6 +328,7 @@ impl ElementId {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum GlyphKind {
+    GogoMascot,
     Prev,
     Play,
     Pause,
@@ -272,6 +337,7 @@ pub(super) enum GlyphKind {
     Lock(bool),
     Eye(bool),
     Ring(u8),
+    RingLaguna(u8),
     Settings,
     Speaker,
     SpeakerMuted,
@@ -300,6 +366,8 @@ pub(super) enum GlyphKind {
     Wifi,
     Bluetooth,
     ChevronBack,
+    ChevronLeft,
+    ChevronRight,
     Headphones,
     PowerBolt,
     Gear,
@@ -308,6 +376,7 @@ pub(super) enum GlyphKind {
     Notes,
     Copy,
     Plus,
+    Minus,
     ReturnArrow,
     CheckCircle,
     TaskRing { pct: u8, track_alpha: u8 },
@@ -1107,6 +1176,145 @@ pub(super) fn paint_glyph_dc(
             Ok(())
         };
         match kind {
+            GlyphKind::GogoMascot => {
+                // Faithful vector port of assets/logo.svg (viewBox 256x256):
+                // Organic droplet body with curved top tuft, #05CEEC -> #1D55FF gradient,
+                // two bright white oval eyes with #A4F6FF lower water-ripple tint.
+                let k = s / 256.0;
+                let pm = |x: f32, y: f32| Vector2 {
+                    x: x0 + x * k,
+                    y: y0 + y * k,
+                };
+                let stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: d2d_color(LAGUNA_CYAN),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: d2d_color(LAGUNA_BLUE),
+                    },
+                ];
+                let stop_col = ID2D1RenderTarget::CreateGradientStopCollection(
+                    dc,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let grad = dc.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: pm(256.0 * 0.28, 0.0),
+                        endPoint: pm(256.0 * 0.70, 256.0),
+                    },
+                    None,
+                    &stop_col,
+                )?;
+                let body = factory.CreatePathGeometry()?;
+                let sink = body.Open()?;
+                sink.BeginFigure(pm(128.0, 230.0), D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pm(61.0, 230.0),
+                    point2: pm(13.0, 218.0),
+                    point3: pm(13.0, 157.0),
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pm(13.0, 113.0),
+                    point2: pm(40.0, 80.0),
+                    point3: pm(79.0, 65.0),
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pm(89.0, 61.0),
+                    point2: pm(94.0, 52.0),
+                    point3: pm(106.0, 43.0),
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pm(130.0, 23.0),
+                    point2: pm(164.0, 18.0),
+                    point3: pm(190.0, 28.0),
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pm(196.0, 30.0),
+                    point2: pm(196.0, 36.0),
+                    point3: pm(189.0, 38.0),
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pm(171.0, 43.0),
+                    point2: pm(158.0, 53.0),
+                    point3: pm(156.0, 64.0),
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pm(203.0, 71.0),
+                    point2: pm(243.0, 106.0),
+                    point3: pm(243.0, 157.0),
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pm(243.0, 218.0),
+                    point2: pm(195.0, 230.0),
+                    point3: pm(128.0, 230.0),
+                });
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                dc.FillGeometry(&body, &grad, None);
+
+                let white_brush = dc.CreateSolidColorBrush(&d2d_color(WHITE), None)?;
+                let ripple_brush = dc.CreateSolidColorBrush(&d2d_color(ICE_CYAN), None)?;
+                for ex in [89.0f32, 167.0] {
+                    let ey = 148.0f32;
+                    let pe = |dx: f32, dy: f32| pm(ex + dx, ey + dy);
+                    let eye = factory.CreatePathGeometry()?;
+                    let es = eye.Open()?;
+                    es.BeginFigure(pe(-16.0, 0.0), D2D1_FIGURE_BEGIN_FILLED);
+                    es.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pe(-16.0, -22.0),
+                        point2: pe(-11.0, -33.0),
+                        point3: pe(0.0, -33.0),
+                    });
+                    es.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pe(11.0, -33.0),
+                        point2: pe(16.0, -22.0),
+                        point3: pe(16.0, 0.0),
+                    });
+                    es.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pe(16.0, 22.0),
+                        point2: pe(11.0, 33.0),
+                        point3: pe(0.0, 33.0),
+                    });
+                    es.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pe(-11.0, 33.0),
+                        point2: pe(-16.0, 22.0),
+                        point3: pe(-16.0, 0.0),
+                    });
+                    es.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    es.Close()?;
+                    dc.FillGeometry(&eye, &white_brush, None);
+
+                    // Lower water-ripple tint (#A4F6FF)
+                    let ripple = factory.CreatePathGeometry()?;
+                    let rs = ripple.Open()?;
+                    rs.BeginFigure(pe(-15.8, 5.0), D2D1_FIGURE_BEGIN_FILLED);
+                    rs.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                        point1: pe(-8.8, 11.0),
+                        point2: pe(1.0, 5.0),
+                    });
+                    rs.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                        point1: pe(10.8, -1.0),
+                        point2: pe(15.9, 4.0),
+                    });
+                    rs.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pe(15.5, 23.0),
+                        point2: pe(10.0, 33.0),
+                        point3: pe(0.0, 33.0),
+                    });
+                    rs.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pe(-10.0, 33.0),
+                        point2: pe(-15.5, 22.0),
+                        point3: pe(-15.8, 5.0),
+                    });
+                    rs.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    rs.Close()?;
+                    dc.FillGeometry(&ripple, &ripple_brush, None);
+                }
+            }
             GlyphKind::ClosingRing(lit) => {
                 // Focus Section 03 closing ring: 4 outer curved arcs (arcInner = 0.80 -> stroke = 0.10 * s,
                 // centerline radius = 0.45 * s) starting at -84°, 6°, 96°, 186° with 78° sweep (12° gaps),
@@ -1397,9 +1605,10 @@ pub(super) fn paint_glyph_dc(
                 stroke24(&[(5.0, 5.0), (19.0, 19.0)], false, sw24)?;
                 stroke24(&[(5.0, 19.0), (19.0, 5.0)], false, sw24)?;
             }
-            GlyphKind::Ring(pct) => {
+            GlyphKind::Ring(pct) | GlyphKind::RingLaguna(pct) => {
                 let (large, ring_sw, r) = ring_metrics(s, dpi);
-                let track_rgba = (color.0, color.1, color.2, 48);
+                let is_laguna = matches!(kind, GlyphKind::RingLaguna(_));
+                let track_rgba = (255, 255, 255, 26);
                 let track_brush = dc.CreateSolidColorBrush(&d2d_color(track_rgba), None)?;
                 dc.DrawEllipse(
                     &D2D1_ELLIPSE {
@@ -1411,6 +1620,38 @@ pub(super) fn paint_glyph_dc(
                     ring_sw,
                     None,
                 );
+                let stroke_brush: ID2D1Brush = if is_laguna {
+                    let stops = [
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: d2d_color(LAGUNA_BLUE),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: d2d_color(LAGUNA_CYAN),
+                        },
+                    ];
+                    let stop_col = ID2D1RenderTarget::CreateGradientStopCollection(
+                        dc,
+                        &stops,
+                        D2D1_GAMMA_2_2,
+                        D2D1_EXTEND_MODE_CLAMP,
+                    )?;
+                    dc.CreateLinearGradientBrush(
+                        &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: Vector2 { x: cx, y: cy - r },
+                            endPoint: Vector2 {
+                                x: cx + r,
+                                y: cy + r,
+                            },
+                        },
+                        None,
+                        &stop_col,
+                    )?
+                    .into()
+                } else {
+                    brush.clone().into()
+                };
                 if pct >= 100 {
                     dc.DrawEllipse(
                         &D2D1_ELLIPSE {
@@ -1418,7 +1659,7 @@ pub(super) fn paint_glyph_dc(
                             radiusX: r,
                             radiusY: r,
                         },
-                        &brush,
+                        &stroke_brush,
                         ring_sw,
                         None,
                     );
@@ -1441,7 +1682,7 @@ pub(super) fn paint_glyph_dc(
                     }
                     sink.EndFigure(D2D1_FIGURE_END_OPEN);
                     sink.Close()?;
-                    dc.DrawGeometry(&path, &brush, ring_sw, &round);
+                    dc.DrawGeometry(&path, &stroke_brush, ring_sw, &round);
                 }
             }
             GlyphKind::Eye(_) => {}
@@ -1767,8 +2008,15 @@ pub(super) fn paint_glyph_dc(
                     1.5 * u,
                 )?;
             }
-            GlyphKind::ChevronBack => {
-                stroke24(&[(15., 5.), (8., 12.), (15., 19.)], false, 1.5 * u)?;
+            GlyphKind::ChevronBack | GlyphKind::ChevronLeft => {
+                stroke24(&[(15., 5.), (8., 12.), (15., 19.)], false, 1.8 * u)?;
+            }
+            GlyphKind::ChevronRight => {
+                stroke24(&[(9., 5.), (16., 12.), (9., 19.)], false, 1.8 * u)?;
+            }
+            GlyphKind::Minus => {
+                let sw = (1.9 * u).max(1.25 * dpi);
+                stroke24(&[(5.5, 12.0), (18.5, 12.0)], false, sw)?;
             }
             GlyphKind::Headphones => {
                 arc24(12., 12., 7.5, 180., 360., 1.5 * u)?;

@@ -120,6 +120,7 @@ pub fn snapshot_with_target(
         body_h: body.height,
         corner_radius: live.metrics.corner_radius,
         shoulder: live.metrics.shoulder,
+        shoulder_height: live.metrics.shoulder_height,
         top_gap: live.metrics.top_gap,
         clock_text: current_clock().2,
         show_mascot: c.show_mascot,
@@ -146,10 +147,10 @@ pub fn snapshot_with_target(
         ..Default::default()
     };
 
-    if s.active_tab == PanelTab::Music || s.visual_state == VisualState::CompactMusic {
-        if let Some(m) = &s.media {
-            music(&mut ui, s, m, now);
-        }
+    // Always project media live status so Dual Live and the bottom switcher
+    // cyan live dot work regardless of the active expanded tab.
+    if let Some(m) = &s.media {
+        music(&mut ui, s, m, now);
     }
     ui.accent = (10, 132, 255);
     time(&mut ui, s, now);
@@ -187,11 +188,23 @@ fn music(ui: &mut UiState, s: &AppState, m: &MediaTrack, now: u64) {
     ui.title = m.title.clone();
     ui.artist = m.artist.clone();
     ui.source_app = m.source_app.clone();
+    let controllable: Vec<&MediaSessionInfo> =
+        s.sessions.iter().filter(|x| x.controllable).collect();
+    ui.session_count = controllable.len();
+    ui.session_index = if controllable.is_empty() {
+        0
+    } else {
+        controllable
+            .iter()
+            .position(|x| x.id == m.session_id)
+            .map(|i| i + 1)
+            .unwrap_or(1)
+    };
     ui.source_badge_kind = classify_source_badge(&m.source_app);
     ui.cover_seed = m.cover_seed;
     let cover_accent = if m.accent.r == 0 && m.accent.g == 0 && m.accent.b == 0 {
         if m.cover_w > 0 && m.cover_h > 0 && !m.cover_rgba.is_empty() {
-            crate::core::color::accent_from_rgba(&m.cover_rgba, m.cover_w, m.cover_h)
+            crate::core::color::cover_wave_accent_from_rgba(&m.cover_rgba, m.cover_w, m.cover_h)
         } else {
             crate::core::color::FALLBACK_ACCENT
         }
@@ -206,6 +219,30 @@ fn music(ui: &mut UiState, s: &AppState, m: &MediaTrack, now: u64) {
     } else {
         project_position_sec(m, now)
     };
+    let (position_ms, position_anchor_us) = if !m.playing || m.anchor_mono_ms == 0 {
+        let pos = if m.duration_sec > 0 {
+            m.position_sec.min(m.duration_sec)
+        } else {
+            m.position_sec
+        };
+        let ms = pos as u64 * 1000 + m.anchor_fraction_ms as u64;
+        let clamped = if m.duration_sec > 0 {
+            ms.min(m.duration_sec as u64 * 1000)
+        } else {
+            ms
+        };
+        (clamped, m.anchor_mono_ms.saturating_mul(1_000))
+    } else {
+        let ms = m.anchor_position_sec as u64 * 1000 + m.anchor_fraction_ms as u64;
+        let clamped = if !m.simulated && m.duration_sec > 0 {
+            ms.min(m.duration_sec as u64 * 1000)
+        } else {
+            ms
+        };
+        (clamped, m.anchor_mono_ms.saturating_mul(1_000))
+    };
+    ui.position_ms = position_ms;
+    ui.position_anchor_us = position_anchor_us;
     ui.can_play_pause = m.can_play_pause;
     ui.can_prev = m.can_prev;
     ui.can_next = m.can_next;
@@ -251,11 +288,30 @@ fn music(ui: &mut UiState, s: &AppState, m: &MediaTrack, now: u64) {
     }
 }
 
+pub(crate) fn format_focus_end_time(hh: u8, mm: u8, remaining_sec: u64) -> String {
+    let end_min = ((hh as u64) * 60 + mm as u64 + remaining_sec.div_ceil(60)) % (24 * 60);
+    format!("{:02}:{:02}", end_min / 60, end_min % 60)
+}
+
 fn time(ui: &mut UiState, s: &AppState, now: u64) {
-    let left = s.timer.remaining_at(now).div_ceil(1000);
+    let is_ready = !s.timer.running
+        && !s.timer.finished
+        && s.timer.mode == PomodoroMode::Focus
+        && s.timer.remaining_ms >= s.timer.configured_sec as u64 * 1000;
+    let left = if is_ready {
+        s.timer.configured_sec as u64
+    } else {
+        s.timer.remaining_at(now).div_ceil(1000)
+    };
     let ms = s.stopwatch.elapsed_at(now);
     ui.time_show_stopwatch = s.time_subtab_stopwatch;
     ui.timer_text = format!("{:02}:{:02}", left / 60, left % 60);
+    if !s.timer.finished {
+        let (hh, mm, _) = current_clock();
+        ui.focus_end_time = format_focus_end_time(hh, mm, left);
+    } else {
+        ui.focus_end_time.clear();
+    }
     ui.timer_running = s.timer.running;
     ui.timer_finished = s.timer.finished;
     ui.timer_minutes = s.timer.configured_minutes() as i32;
@@ -849,5 +905,62 @@ mod tests {
             st_upgrade.available_update_notes.as_deref(),
             Some("• Faster hover transitions")
         );
+    }
+
+    #[test]
+    fn snapshot_projects_continuous_seek_anchor_and_preserves_subsecond_pause() {
+        let mut sm = crate::core::state_machine::StateMachine::default();
+        sm.handle_event(&AppEvent::ToggleSimulatedMedia, 1_000);
+        // Playing track anchored at 72s @ t=1000ms.
+        let view = snapshot(sm.state(), &OverlayGeometry::default(), 1_450);
+        assert_eq!(view.position_ms, 72_000);
+        assert_eq!(view.position_anchor_us, 1_000_000);
+        assert!(!view.is_scrubbing);
+
+        // Pause at t=1450ms preserves 450ms fractional progress.
+        sm.handle_event(&AppEvent::PlayPauseClicked, 1_450);
+        let paused = snapshot(sm.state(), &OverlayGeometry::default(), 2_000);
+        assert!(!paused.playing);
+        assert_eq!(paused.position_ms, 72_450);
+        assert_eq!(paused.position_anchor_us, 1_450_000);
+
+        // Resume at t=2000ms carries the 450ms fraction onto the new anchor.
+        sm.handle_event(&AppEvent::PlayPauseClicked, 2_000);
+        let resumed = snapshot(sm.state(), &OverlayGeometry::default(), 2_200);
+        assert!(resumed.playing);
+        assert_eq!(resumed.position_ms, 72_450);
+        assert_eq!(resumed.position_anchor_us, 2_000_000);
+
+        // Seek resets fraction to 0 and re-anchors cleanly.
+        sm.handle_event(&AppEvent::SeekRatio(0.5), 3_000);
+        let sought = snapshot(sm.state(), &OverlayGeometry::default(), 3_000);
+        assert_eq!(sought.position_ms, 111_000);
+        assert_eq!(sought.position_anchor_us, 3_000_000);
+    }
+
+    #[test]
+    fn focus_ready_projects_live_eta_and_daily_minutes() {
+        assert_eq!(format_focus_end_time(14, 20, 25 * 60), "14:45");
+        assert_eq!(format_focus_end_time(23, 45, 25 * 60), "00:10");
+
+        let mut sm = crate::core::state_machine::StateMachine::default();
+        sm.state_mut().active_tab = PanelTab::Time;
+        sm.state_mut().visual_state = VisualState::Expanded;
+        sm.state_mut().config.daily_focus_minutes = 50;
+        let g = crate::core::layout::compute_geometry_for_state(
+            sm.state(),
+            crate::core::layout::WorkAreaDip::default(),
+            1.0,
+        );
+        let view = snapshot(sm.state(), &g, 1_000);
+        assert!(!view.focus_end_time.is_empty());
+        assert_eq!(view.focus_end_time.len(), 5);
+        assert_eq!(view.daily_focus_minutes, 50);
+
+        let before = view.focus_end_time.clone();
+        sm.state_mut().timer.set_minutes(50, 1_000);
+        let view50 = snapshot(sm.state(), &g, 1_000);
+        assert!(!view50.focus_end_time.is_empty());
+        assert_ne!(view50.focus_end_time, before);
     }
 }

@@ -47,7 +47,8 @@ mod tests {
         };
         let items = visible_grid_items(&s);
         assert_eq!(items.len(), 20);
-        // Header always remains compact: single Mode pill + Pin + Settings (no 20-button tab strip).
+        // V2 expanded header keeps only Pin + Date/Time (no HeaderMode click) + Settings,
+        // and compact bottom switcher never balloons into a 20-button tab strip.
         let g = crate::core::layout::compute_geometry_for_state(
             &s,
             crate::core::layout::WorkAreaDip::default(),
@@ -59,7 +60,7 @@ mod tests {
                 .iter()
                 .filter(|(z, _)| *z == crate::core::layout::HitZone::HeaderMode)
                 .count(),
-            1
+            0
         );
         assert!(controls.len() <= 12);
     }

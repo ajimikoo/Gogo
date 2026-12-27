@@ -11,7 +11,7 @@ use super::d2d::with_surface_dc;
 use crate::core::{
     layout::StateMetricsDip, model::OverlayShape, model::SurfaceSkin, motion::ShellMotionModel,
 };
-use std::time::Instant;
+use crate::runtime::clock::{now_us as clock_now_us, us_to_ms};
 use windows::{
     core::{Interface, Result, HSTRING},
     Foundation::Size,
@@ -22,6 +22,107 @@ use windows::{
 use windows_numerics::Vector2;
 
 const TICKS_PER_MS: i64 = 10_000;
+const SHELL_KEY_SAMPLES: usize = 65;
+const SHELL_PROP_NAMES: [&str; 7] = ["X", "Y", "W", "H", "R", "S", "SH"];
+
+/// Front-loaded normalized keyframe grid over `duration_ms` (`u * (1 + 2u) / 3`).
+/// Fixed 65-sample grid enables safe reuse of cached `ScalarKeyFrameAnimation` objects
+/// while concentrating resolution at launch where acceleration is highest.
+pub(super) fn shell_key_times(duration_ms: u64) -> [(f32, u64); SHELL_KEY_SAMPLES] {
+    const LAST: u64 = (SHELL_KEY_SAMPLES - 1) as u64;
+    const DENOM: u64 = LAST * 3 * LAST;
+    std::array::from_fn(|i| {
+        let i = i as u64;
+        if i == LAST {
+            (1.0, duration_ms)
+        } else {
+            let num = i * (LAST + 2 * i);
+            (
+                num as f32 / DENOM as f32,
+                (duration_ms.saturating_mul(num) + DENOM / 2) / DENOM,
+            )
+        }
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScalarAnimTrack {
+    from: f32,
+    to: f32,
+    start_us: u64,
+    duration_us: u64,
+}
+
+impl ScalarAnimTrack {
+    const fn static_at(val: f32) -> Self {
+        Self {
+            from: val,
+            to: val,
+            start_us: 0,
+            duration_us: 0,
+        }
+    }
+
+    fn is_active(self, now_us: u64) -> bool {
+        self.duration_us > 0 && now_us.saturating_sub(self.start_us) < self.duration_us
+    }
+
+    fn sample(self, now_us: u64) -> f32 {
+        if self.duration_us == 0 {
+            return self.to;
+        }
+        let elapsed = now_us.saturating_sub(self.start_us);
+        if elapsed >= self.duration_us {
+            return self.to;
+        }
+        let t = (elapsed as f32 / self.duration_us as f32).clamp(0.0, 1.0);
+        // Smooth cubic ease-out approximation matching our compositor curve.
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.from + (self.to - self.from) * eased
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ColorAnimTrack {
+    from: Color,
+    to: Color,
+    start_us: u64,
+    duration_us: u64,
+}
+
+impl ColorAnimTrack {
+    const fn static_at(color: Color) -> Self {
+        Self {
+            from: color,
+            to: color,
+            start_us: 0,
+            duration_us: 0,
+        }
+    }
+
+    fn sample(self, now_us: u64) -> Color {
+        if self.duration_us == 0 {
+            return self.to;
+        }
+        let elapsed = now_us.saturating_sub(self.start_us);
+        if elapsed >= self.duration_us {
+            return self.to;
+        }
+        let t = (elapsed as f32 / self.duration_us as f32).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let ch = |a: u8, b: u8| -> u8 {
+            (a as f32 + (b as f32 - a as f32) * eased)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Color {
+            A: ch(self.from.A, self.to.A),
+            R: ch(self.from.R, self.to.R),
+            G: ch(self.from.G, self.to.G),
+            B: ch(self.from.B, self.to.B),
+        }
+    }
+}
 
 pub(super) fn surface_color(skin: SurfaceSkin) -> super::d2d::Rgba {
     let m = skin.material();
@@ -50,6 +151,7 @@ pub(super) struct ShellTarget {
     pub h: f32,
     pub r: f32,
     pub s: f32,
+    pub sh: f32,
     pub notch: f32,
     pub expand: f32,
 }
@@ -62,6 +164,7 @@ impl ShellTarget {
             && (self.h - other.h).abs() < 0.25
             && (self.r - other.r).abs() < 0.25
             && (self.s - other.s).abs() < 0.25
+            && (self.sh - other.sh).abs() < 0.25
             && (self.notch - other.notch).abs() < 0.01
             && (self.expand - other.expand).abs() < 0.01
     }
@@ -75,17 +178,29 @@ impl ShellTarget {
             h: l(a.h, b.h),
             r: l(a.r, b.r),
             s: l(a.s, b.s),
+            sh: l(a.sh, b.sh),
             notch: b.notch,
             expand: l(a.expand, b.expand),
         }
+    }
+    pub(super) fn max_span_px(self, other: Self) -> f32 {
+        (self.x - other.x)
+            .abs()
+            .max((self.y - other.y).abs())
+            .max((self.w - other.w).abs())
+            .max((self.h - other.h).abs())
+            .max((self.r - other.r).abs())
+            .max((self.s - other.s).abs())
+            .max((self.sh - other.sh).abs())
     }
 }
 
 struct ShellAnimTrack {
     motion: ShellMotionModel,
     to: ShellTarget,
-    start: Instant,
-    duration_ms: u64,
+    start_us: u64,
+    motion_start_ms: u64,
+    duration_us: u64,
 }
 impl ShellTarget {
     fn metrics(self) -> StateMetricsDip {
@@ -94,16 +209,17 @@ impl ShellTarget {
             height: self.h,
             corner_radius: self.r,
             shoulder: self.s,
+            shoulder_height: self.sh,
             top_gap: self.y,
         }
     }
 }
 impl ShellAnimTrack {
-    fn at(&self, ms: u64) -> ShellTarget {
-        if ms >= self.duration_ms {
+    fn at_offset_ms(&self, offset_ms: u64) -> ShellTarget {
+        if offset_ms.saturating_mul(1_000) >= self.duration_us {
             return self.to;
         }
-        let m = self.motion.sample(ms);
+        let m = self.motion.sample(self.motion_start_ms + offset_ms);
         ShellTarget {
             x: self.to.x + (self.to.w - m.width) / 2.,
             y: m.top_gap,
@@ -111,14 +227,19 @@ impl ShellAnimTrack {
             h: m.height,
             r: m.corner_radius,
             s: m.shoulder,
+            sh: m.shoulder_height,
             ..self.to
         }
     }
-    fn sample(&self, now: Instant) -> ShellTarget {
-        self.at(now.saturating_duration_since(self.start).as_millis() as u64)
+    fn sample(&self, now_us: u64) -> ShellTarget {
+        let elapsed_us = now_us.saturating_sub(self.start_us);
+        if elapsed_us >= self.duration_us {
+            return self.to;
+        }
+        self.at_offset_ms(us_to_ms(elapsed_us))
     }
-    fn is_done(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.start).as_millis() as u64 >= self.duration_ms
+    fn is_done(&self, now_us: u64) -> bool {
+        now_us.saturating_sub(self.start_us) >= self.duration_us
     }
 }
 /// Retained GPU-composited shell: 1 `ShapeVisual` body + 1 flattened `LayerVisual`
@@ -126,7 +247,11 @@ impl ShellAnimTrack {
 /// all bound via persistent `ExpressionAnimation`s to `props`.
 pub(super) struct RetainedShell {
     linear: LinearEasingFunction,
-    epoch: Instant,
+    ease_out: CubicBezierEasingFunction,
+    shell_anims: [ScalarKeyFrameAnimation; 7],
+    shell_prop_keys: [HSTRING; 7],
+    fade_anim: ScalarKeyFrameAnimation,
+    color_anim: ColorKeyFrameAnimation,
     pub(super) props: CompositionPropertySet,
     pub(super) notch_backdrop_layer: ContainerVisual,
     backdrop_left_shoulder: SpriteVisual,
@@ -143,13 +268,19 @@ pub(super) struct RetainedShell {
     body_stroke_brush: CompositionColorBrush,
     pub(super) left_shoulder: SpriteVisual,
     pub(super) right_shoulder: SpriteVisual,
-    pub(super) content_clip: InsetClip,
+    capsule_clip: CompositionGeometricClip,
+    notch_clip_geom: CompositionRoundedRectangleGeometry,
+    notch_clip: CompositionGeometricClip,
+    active_clip_is_notch: bool,
     shoulder_surfaces: Option<(CompositionDrawingSurface, CompositionDrawingSurface)>,
     notch_masks: Option<(CompositionBrush, CompositionBrush, CompositionBrush)>,
     shoulder_cache_key: Option<(u32, SurfaceSkin, bool)>,
     body_shape: CompositionSpriteShape,
     current_stroke: Option<((u8, u8, u8, u8), u32)>,
     smart_peek_visual: bool,
+    capsule_opacity_track: ScalarAnimTrack,
+    notch_track: ScalarAnimTrack,
+    color_track: ColorAnimTrack,
     track: Option<ShellAnimTrack>,
     current_target: Option<ShellTarget>,
 }
@@ -162,8 +293,9 @@ impl RetainedShell {
             ("Y", 0.0),
             ("W", 120.0),
             ("H", 30.0),
-            ("R", 11.0),
-            ("S", 10.0),
+            ("R", 12.0),
+            ("S", 12.0),
+            ("SH", 14.0),
             ("Notch", 1.0),
             ("NotchAlpha", 1.0),
             ("BackdropActive", 0.0),
@@ -176,12 +308,13 @@ impl RetainedShell {
         }
 
         let body_geom = c.CreateRoundedRectangleGeometry()?;
-        let body_brush = c.CreateColorBrushWithColor(Color {
+        let initial_body_color = Color {
             A: 255,
             R: 3,
             G: 3,
             B: 5,
-        })?;
+        };
+        let body_brush = c.CreateColorBrushWithColor(initial_body_color)?;
         let body_stroke_brush = c.CreateColorBrushWithColor(Color {
             A: 38,
             R: 255,
@@ -232,13 +365,36 @@ impl RetainedShell {
         })?;
         smart_peek_hit.SetBrush(&smart_peek_hit_brush)?;
         smart_peek_hit.SetIsVisible(false)?;
-        let content_clip = c.CreateInsetClip()?;
+        let capsule_clip = c.CreateGeometricClipWithGeometry(&body_geom)?;
+        let notch_clip_geom = c.CreateRoundedRectangleGeometry()?;
+        let notch_clip = c.CreateGeometricClipWithGeometry(&notch_clip_geom)?;
+        let shell_anims: [ScalarKeyFrameAnimation; 7] = [
+            c.CreateScalarKeyFrameAnimation()?,
+            c.CreateScalarKeyFrameAnimation()?,
+            c.CreateScalarKeyFrameAnimation()?,
+            c.CreateScalarKeyFrameAnimation()?,
+            c.CreateScalarKeyFrameAnimation()?,
+            c.CreateScalarKeyFrameAnimation()?,
+            c.CreateScalarKeyFrameAnimation()?,
+        ];
+        let shell_prop_keys = SHELL_PROP_NAMES.map(HSTRING::from);
+        let fade_anim = c.CreateScalarKeyFrameAnimation()?;
+        let color_anim = c.CreateColorKeyFrameAnimation()?;
+        let ease_out = c.CreateCubicBezierEasingFunction(
+            Vector2 { x: 0.22, y: 1.0 },
+            Vector2 { x: 0.36, y: 1.0 },
+        )?;
+        CounterBank::add(&counters.animation_creations, 9);
 
         CounterBank::inc(&counters.geometry_recreations);
 
         let shell = Self {
             linear: c.CreateLinearEasingFunction()?,
-            epoch: Instant::now(),
+            ease_out,
+            shell_anims,
+            shell_prop_keys,
+            fade_anim,
+            color_anim,
             props,
             notch_backdrop_layer,
             backdrop_left_shoulder,
@@ -255,18 +411,45 @@ impl RetainedShell {
             body_stroke_brush,
             left_shoulder,
             right_shoulder,
-            content_clip,
+            capsule_clip,
+            notch_clip_geom,
+            notch_clip,
+            active_clip_is_notch: true,
             shoulder_surfaces: None,
             notch_masks: None,
             shoulder_cache_key: None,
             body_shape,
             current_stroke: None,
             smart_peek_visual: false,
+            capsule_opacity_track: ScalarAnimTrack::static_at(1.0),
+            notch_track: ScalarAnimTrack::static_at(1.0),
+            color_track: ColorAnimTrack::static_at(initial_body_color),
             track: None,
             current_target: None,
         };
         shell.bind_expressions(c, counters)?;
         Ok(shell)
+    }
+
+    pub(super) fn content_clip(&self, is_notch: bool) -> &CompositionGeometricClip {
+        if is_notch {
+            &self.notch_clip
+        } else {
+            &self.capsule_clip
+        }
+    }
+
+    /// Switches `content_container`'s geometric clip only when Notch/Capsule mode flips.
+    pub(super) fn sync_content_clip(
+        &mut self,
+        container: &ContainerVisual,
+        is_notch: bool,
+    ) -> Result<()> {
+        if self.active_clip_is_notch != is_notch {
+            self.active_clip_is_notch = is_notch;
+            container.SetClip(self.content_clip(is_notch))?;
+        }
+        Ok(())
     }
 
     fn bind_expressions(&self, c: &Compositor, counters: &CounterBank) -> Result<()> {
@@ -305,7 +488,7 @@ impl RetainedShell {
         self.backdrop_notch_body
             .StartAnimation(&HSTRING::from("Offset"), &bind("Vector3(m.X,0.0,0.0)")?)?;
         // Inverse size keeps the outer bounds unchanged as the corner tiles scale.
-        let extent = "Max(1.0,Min(1.35*m.R,Min(0.5*m.W,m.H-m.S)))";
+        let extent = "Max(1.0,Min(1.35*m.R,Min(0.5*m.W,m.H-m.SH)))";
         let body_size_expr = format!("Vector2(m.W,m.H)*(m.CornerDim/{extent})");
         let body_scale_expr = format!("Vector3({extent}/m.CornerDim,{extent}/m.CornerDim,1.0)");
         self.notch_body
@@ -317,8 +500,9 @@ impl RetainedShell {
         self.notch_body_compact
             .StartAnimation(&HSTRING::from("Scale"), &bind(&body_scale_expr)?)?;
         // DPI- and scale-invariant crossfade keeps the NineGrid rim at ~1 DIP across
-        // compact (extent/S = 22/14 = 1.57) and expanded (extent/S = 37.8/14 = 2.70).
-        let compact_op_expr = format!("Clamp((2.5 - ({extent} / Max(1.0, m.S))) / 0.75, 0.0, 1.0)");
+        // compact (extent/S = 16.2/12 = 1.35) and expanded (extent/S = 32.4/16 = 2.025).
+        let compact_op_expr =
+            format!("Clamp((1.95 - ({extent} / Max(1.0, m.S))) / 0.55, 0.0, 1.0)");
         self.notch_body_compact
             .StartAnimation(&HSTRING::from("Opacity"), &bind(&compact_op_expr)?)?;
         self.backdrop_notch_body
@@ -333,7 +517,7 @@ impl RetainedShell {
             &bind("Vector3(m.X - m.S, 0.0, 0.0)")?,
         )?;
         self.left_shoulder
-            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S * 1.25, m.S)")?)?;
+            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S * 1.25, m.SH)")?)?;
         self.left_shoulder
             .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
         // Backdrop masks live in a plain ContainerVisual (not flattened), so keep them
@@ -343,7 +527,7 @@ impl RetainedShell {
             &bind("Vector3(m.X - m.S, 0.0, 0.0)")?,
         )?;
         self.backdrop_left_shoulder
-            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
+            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.SH)")?)?;
         self.backdrop_left_shoulder
             .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
 
@@ -352,7 +536,7 @@ impl RetainedShell {
             &bind("Vector3(m.X + m.W - m.S * 0.25, 0.0, 0.0)")?,
         )?;
         self.right_shoulder
-            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S * 1.25, m.S)")?)?;
+            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S * 1.25, m.SH)")?)?;
         self.right_shoulder
             .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
         self.backdrop_right_shoulder.StartAnimation(
@@ -360,23 +544,21 @@ impl RetainedShell {
             &bind("Vector3(m.X + m.W, 0.0, 0.0)")?,
         )?;
         self.backdrop_right_shoulder
-            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.S)")?)?;
+            .StartAnimation(&HSTRING::from("Size"), &bind("Vector2(m.S, m.SH)")?)?;
         self.backdrop_right_shoulder
             .StartAnimation(&HSTRING::from("Opacity"), &bind("m.S > 0.5 ? 1.0 : 0.0")?)?;
 
-        // Content clip follows the animated shell bounds continuously on the GPU.
-        self.content_clip
-            .StartAnimation(&HSTRING::from("LeftInset"), &bind("Max(0.0, m.X)")?)?;
-        self.content_clip.StartAnimation(
-            &HSTRING::from("RightInset"),
-            &bind("Max(0.0, m.CanvasW - (m.X + m.W))")?,
+        // Rounded geometric clip for Notch mode extends above the top screen edge by `m.R`
+        // so the top stays flat against the bezel while bottom corners clip cleanly at `m.R`.
+        // Capsule mode reuses `&self.body_geom` directly via `self.capsule_clip`.
+        self.notch_clip_geom
+            .StartAnimation(&HSTRING::from("Offset"), &bind("Vector2(m.X, m.Y - m.R)")?)?;
+        self.notch_clip_geom.StartAnimation(
+            &HSTRING::from("Size"),
+            &bind("Vector2(m.W, Max(m.H, m.R) + m.R)")?,
         )?;
-        self.content_clip
-            .StartAnimation(&HSTRING::from("TopInset"), &bind("Max(0.0, m.Y)")?)?;
-        self.content_clip.StartAnimation(
-            &HSTRING::from("BottomInset"),
-            &bind("Max(0.0, m.CanvasH - (m.Y + m.H))")?,
-        )?;
+        self.notch_clip_geom
+            .StartAnimation(&HSTRING::from("CornerRadius"), &bind("Vector2(m.R, m.R)")?)?;
 
         Ok(())
     }
@@ -438,6 +620,7 @@ impl RetainedShell {
 
         let corner = notch_corner_dim(dpi);
         let dim = notch_shoulder_dim(dpi);
+        let dim_h = notch_shoulder_height_dim(dim);
         self.props
             .InsertScalar(&HSTRING::from("CornerDim"), corner)?;
 
@@ -494,6 +677,7 @@ impl RetainedShell {
             d2d_factory,
             ShoulderSpec {
                 dim,
+                dim_h,
                 is_left: true,
                 with_tab: true,
                 fill: notch_opaque,
@@ -506,6 +690,7 @@ impl RetainedShell {
             d2d_factory,
             ShoulderSpec {
                 dim,
+                dim_h,
                 is_left: false,
                 with_tab: true,
                 fill: notch_opaque,
@@ -519,6 +704,7 @@ impl RetainedShell {
             d2d_factory,
             ShoulderSpec {
                 dim,
+                dim_h,
                 is_left: true,
                 with_tab: false,
                 fill: notch_opaque,
@@ -531,6 +717,7 @@ impl RetainedShell {
             d2d_factory,
             ShoulderSpec {
                 dim,
+                dim_h,
                 is_left: false,
                 with_tab: false,
                 fill: notch_opaque,
@@ -582,7 +769,7 @@ impl RetainedShell {
     }
 
     fn apply_backdrop(
-        &self,
+        &mut self,
         c: &Compositor,
         skin: SurfaceSkin,
         transparency: bool,
@@ -623,12 +810,14 @@ impl RetainedShell {
             };
 
             if capsule_ok && notch_ok {
-                self.body_brush.SetColor(Color {
+                let target_color = Color {
                     A: params.tint_alpha,
                     R: r,
                     G: g,
                     B: b,
-                })?;
+                };
+                self.body_brush.SetColor(target_color)?;
+                self.color_track = ColorAnimTrack::static_at(target_color);
                 self.props
                     .InsertScalar(&HSTRING::from("BackdropActive"), 1.0)?;
                 self.props.InsertScalar(
@@ -637,26 +826,18 @@ impl RetainedShell {
                 )?;
                 return Ok(());
             }
-            self.clear_backdrop()?;
-            self.body_brush.SetColor(Color {
-                A: fallback_a,
-                R: r,
-                G: g,
-                B: b,
-            })?;
-            self.props
-                .InsertScalar(&HSTRING::from("NotchAlpha"), fallback_notch_alpha)?;
-        } else {
-            self.clear_backdrop()?;
-            self.body_brush.SetColor(Color {
-                A: fallback_a,
-                R: r,
-                G: g,
-                B: b,
-            })?;
-            self.props
-                .InsertScalar(&HSTRING::from("NotchAlpha"), fallback_notch_alpha)?;
         }
+        self.clear_backdrop()?;
+        let fallback_color = Color {
+            A: fallback_a,
+            R: r,
+            G: g,
+            B: b,
+        };
+        self.body_brush.SetColor(fallback_color)?;
+        self.color_track = ColorAnimTrack::static_at(fallback_color);
+        self.props
+            .InsertScalar(&HSTRING::from("NotchAlpha"), fallback_notch_alpha)?;
         Ok(())
     }
 
@@ -703,6 +884,7 @@ impl RetainedShell {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_smart_peek_visual(
         &mut self,
         c: &Compositor,
@@ -710,6 +892,8 @@ impl RetainedShell {
         skin: SurfaceSkin,
         dpi: f32,
         duration_ms: u64,
+        now_us: u64,
+        counters: &CounterBank,
     ) -> Result<()> {
         let opacity_prop = HSTRING::from("CapsuleOpacity");
         let color_prop = HSTRING::from("Color");
@@ -724,41 +908,59 @@ impl RetainedShell {
             self.body_shape.SetStrokeThickness(0.0)?;
             self.current_stroke = Some(((0, 0, 0, 0), 0));
             if duration_ms > 0 && !self.smart_peek_visual {
-                self.props.StopAnimation(&opacity_prop)?;
-                self.body_brush.StopAnimation(&color_prop)?;
-                let (sr, sg, sb, _) = fallback_surface_color(skin);
-                let start_color = Color {
-                    A: 255,
-                    R: sr,
-                    G: sg,
-                    B: sb,
-                };
-                let peek_ms = duration_ms.min(280) as i64 * TICKS_PER_MS;
-                let color_anim = c.CreateColorKeyFrameAnimation()?;
-                color_anim.InsertKeyFrame(0.0, start_color)?;
-                color_anim.InsertKeyFrame(0.55, start_color)?;
-                color_anim.InsertKeyFrame(1.0, handle_color)?;
-                let mut cspan = color_anim.Duration()?;
-                cspan.duration = peek_ms;
-                color_anim.SetDuration(cspan)?;
-                self.body_brush.StartAnimation(&color_prop, &color_anim)?;
+                let live_op = self.capsule_opacity_track.sample(now_us);
+                let live_color = self.color_track.sample(now_us);
+                let peek_ms = duration_ms.min(240);
+                let peek_us = peek_ms.saturating_mul(1_000);
 
-                let anim = c.CreateScalarKeyFrameAnimation()?;
-                anim.InsertKeyFrame(0.0, 0.95)?;
-                anim.InsertKeyFrame(0.55, 0.52)?;
-                anim.InsertKeyFrame(1.0, 0.42)?;
-                let mut span = anim.Duration()?;
-                span.duration = peek_ms;
-                anim.SetDuration(span)?;
-                self.props.StartAnimation(&opacity_prop, &anim)?;
+                self.color_anim.InsertKeyFrame(0.0, live_color)?;
+                self.color_anim.InsertKeyFrameWithEasingFunction(
+                    1.0,
+                    handle_color,
+                    &self.ease_out,
+                )?;
+                let mut cspan = self.color_anim.Duration()?;
+                cspan.duration = peek_ms as i64 * TICKS_PER_MS;
+                self.color_anim.SetDuration(cspan)?;
+                self.body_brush.SetColor(handle_color)?;
+                self.body_brush
+                    .StartAnimation(&color_prop, &self.color_anim)?;
+                self.color_track = ColorAnimTrack {
+                    from: live_color,
+                    to: handle_color,
+                    start_us: now_us,
+                    duration_us: peek_us,
+                };
+
+                self.fade_anim.InsertKeyFrame(0.0, live_op)?;
+                self.fade_anim
+                    .InsertKeyFrameWithEasingFunction(1.0, 0.42, &self.ease_out)?;
+                let mut span = self.fade_anim.Duration()?;
+                span.duration = peek_ms as i64 * TICKS_PER_MS;
+                self.fade_anim.SetDuration(span)?;
+                self.fade_anim
+                    .SetDelayTime(windows::Foundation::TimeSpan { duration: 0 })?;
+                self.props.InsertScalar(&opacity_prop, 0.42)?;
+                self.props.StartAnimation(&opacity_prop, &self.fade_anim)?;
+                self.capsule_opacity_track = ScalarAnimTrack {
+                    from: live_op,
+                    to: 0.42,
+                    start_us: now_us,
+                    duration_us: peek_us,
+                };
+                CounterBank::add(&counters.animation_starts, 2);
             } else if !self.smart_peek_visual || duration_ms == 0 {
                 self.props.StopAnimation(&opacity_prop)?;
                 self.body_brush.StopAnimation(&color_prop)?;
                 self.body_brush.SetColor(handle_color)?;
                 self.props.InsertScalar(&opacity_prop, 0.42)?;
+                self.color_track = ColorAnimTrack::static_at(handle_color);
+                self.capsule_opacity_track = ScalarAnimTrack::static_at(0.42);
             }
             self.smart_peek_visual = true;
         } else if self.smart_peek_visual {
+            let live_op = self.capsule_opacity_track.sample(now_us);
+            let live_color = self.color_track.sample(now_us);
             self.smart_peek_visual = false;
             self.body_brush.StopAnimation(&color_prop)?;
             self.apply_backdrop(
@@ -767,17 +969,50 @@ impl RetainedShell {
                 super::backdrop::is_windows_transparency_enabled(),
                 dpi,
             )?;
+            let target_color = self.color_track.to;
             self.current_stroke = None;
             self.props.StopAnimation(&opacity_prop)?;
             self.props.InsertScalar(&opacity_prop, 1.0)?;
             if duration_ms > 0 {
-                let anim = c.CreateScalarKeyFrameAnimation()?;
-                anim.InsertKeyFrame(0.0, 0.42)?;
-                anim.InsertKeyFrame(1.0, 1.0)?;
-                let mut span = anim.Duration()?;
-                span.duration = (duration_ms.min(180)) as i64 * TICKS_PER_MS;
-                anim.SetDuration(span)?;
-                self.props.StartAnimation(&opacity_prop, &anim)?;
+                let exit_ms = duration_ms.min(180);
+                let exit_us = exit_ms.saturating_mul(1_000);
+                self.color_anim.InsertKeyFrame(0.0, live_color)?;
+                self.color_anim.InsertKeyFrameWithEasingFunction(
+                    1.0,
+                    target_color,
+                    &self.ease_out,
+                )?;
+                let mut cspan = self.color_anim.Duration()?;
+                cspan.duration = exit_ms as i64 * TICKS_PER_MS;
+                self.color_anim.SetDuration(cspan)?;
+                self.body_brush
+                    .StartAnimation(&color_prop, &self.color_anim)?;
+                self.color_track = ColorAnimTrack {
+                    from: live_color,
+                    to: target_color,
+                    start_us: now_us,
+                    duration_us: exit_us,
+                };
+
+                self.fade_anim.InsertKeyFrame(0.0, live_op)?;
+                self.fade_anim
+                    .InsertKeyFrameWithEasingFunction(1.0, 1.0, &self.ease_out)?;
+                let mut span = self.fade_anim.Duration()?;
+                span.duration = exit_ms as i64 * TICKS_PER_MS;
+                self.fade_anim.SetDuration(span)?;
+                self.fade_anim
+                    .SetDelayTime(windows::Foundation::TimeSpan { duration: 0 })?;
+                self.props.StartAnimation(&opacity_prop, &self.fade_anim)?;
+                self.capsule_opacity_track = ScalarAnimTrack {
+                    from: live_op,
+                    to: 1.0,
+                    start_us: now_us,
+                    duration_us: exit_us,
+                };
+                CounterBank::add(&counters.animation_starts, 2);
+            } else {
+                self.capsule_opacity_track = ScalarAnimTrack::static_at(1.0);
+                self.color_track = ColorAnimTrack::static_at(target_color);
             }
         }
         Ok(())
@@ -789,6 +1024,11 @@ impl RetainedShell {
         self.shoulder_cache_key = None;
     }
 
+    pub(super) fn invalidate_system_prefs(&mut self) {
+        super::backdrop::invalidate_transparency_cache();
+        self.shoulder_cache_key = None;
+    }
+
     /// Submits a one-shot compositor animation from the current live state to `target`.
     /// When `duration_ms == 0` (initial snap or reduced motion), writes scalars immediately.
     pub(super) fn animate_to(
@@ -796,20 +1036,20 @@ impl RetainedShell {
         target: ShellTarget,
         cue: crate::core::motion::Motion,
         duration_ms: u64,
+        now_us: u64,
         counters: &CounterBank,
     ) -> Result<bool> {
-        let t0 = Instant::now();
+        let t0 = std::time::Instant::now();
         if self.current_target.is_some_and(|t| t.approx_eq(target))
-            && (duration_ms > 0 || !self.is_animating())
+            && (duration_ms > 0 || !self.is_animating_at(now_us))
         {
             return Ok(false);
         }
-        let now = Instant::now();
-        let was_in_flight = self.track.as_ref().is_some_and(|tr| !tr.is_done(now));
+        let was_in_flight = self.track.as_ref().is_some_and(|tr| !tr.is_done(now_us));
         let from = self
             .track
             .as_ref()
-            .map(|tr| tr.sample(now))
+            .map(|tr| tr.sample(now_us))
             .or(self.current_target)
             .unwrap_or(target);
 
@@ -817,8 +1057,33 @@ impl RetainedShell {
             CounterBank::inc(&counters.reversal_retargets);
         }
 
-        self.props
-            .InsertScalar(&HSTRING::from("Notch"), target.notch)?;
+        // Smoothly cross-fade between Notch and Capsule shapes instead of popping in 1 frame.
+        let notch_key = HSTRING::from("Notch");
+        if duration_ms == 0 {
+            self.props.StopAnimation(&notch_key)?;
+            self.props.InsertScalar(&notch_key, target.notch)?;
+            self.notch_track = ScalarAnimTrack::static_at(target.notch);
+        } else if (self.notch_track.to - target.notch).abs() > 0.01 {
+            let live_notch = self.notch_track.sample(now_us);
+            let fade_ms = duration_ms.clamp(1, 140);
+            self.fade_anim.InsertKeyFrame(0.0, live_notch)?;
+            self.fade_anim
+                .InsertKeyFrameWithEasingFunction(1.0, target.notch, &self.ease_out)?;
+            let mut nspan = self.fade_anim.Duration()?;
+            nspan.duration = fade_ms as i64 * TICKS_PER_MS;
+            self.fade_anim.SetDuration(nspan)?;
+            self.fade_anim
+                .SetDelayTime(windows::Foundation::TimeSpan { duration: 0 })?;
+            self.props.InsertScalar(&notch_key, target.notch)?;
+            self.props.StartAnimation(&notch_key, &self.fade_anim)?;
+            self.notch_track = ScalarAnimTrack {
+                from: live_notch,
+                to: target.notch,
+                start_us: now_us,
+                duration_us: fade_ms.saturating_mul(1_000),
+            };
+            CounterBank::inc(&counters.animation_starts);
+        }
         CounterBank::inc(&counters.property_updates);
 
         // Sample the same analytical model used by hit testing. Only the compositor
@@ -834,9 +1099,9 @@ impl RetainedShell {
         } else {
             OverlayShape::Capsule
         };
-        let start = now.saturating_duration_since(self.epoch).as_millis() as u64;
+        let motion_start_ms = us_to_ms(now_us);
         if duration_ms == 0 {
-            motion.snap_to(&target.metrics(), shape, true, start);
+            motion.snap_to(&target.metrics(), shape, true, motion_start_ms);
         } else {
             motion.set_motion(cue);
             motion.retarget(
@@ -847,41 +1112,49 @@ impl RetainedShell {
                 target.expand < from.expand,
                 false,
                 false,
-                start,
+                motion_start_ms,
             );
         }
         let track = ShellAnimTrack {
             motion,
             to: target,
-            start: self.epoch,
-            duration_ms: start + duration_ms,
+            start_us: now_us,
+            motion_start_ms,
+            duration_us: duration_ms.saturating_mul(1_000),
         };
-        let values = |s: ShellTarget| [s.x, s.y, s.w, s.h, s.r, s.s];
+        let values = |s: ShellTarget| [s.x, s.y, s.w, s.h, s.r, s.s, s.sh];
         let target_vals = values(target);
-        let samples = crate::core::motion::Motion::key_times(duration_ms)
-            .map(|(fraction, offset)| (fraction, values(track.at(start + offset))));
-        for (i, name) in ["X", "Y", "W", "H", "R", "S"].into_iter().enumerate() {
-            let key = HSTRING::from(name);
+        let grid = shell_key_times(duration_ms);
+        let samples: [(f32, [f32; 7]); SHELL_KEY_SAMPLES] = std::array::from_fn(|idx| {
+            let (fraction, offset) = grid[idx];
+            let vals = if idx + 1 == SHELL_KEY_SAMPLES {
+                target_vals
+            } else {
+                values(track.at_offset_ms(offset))
+            };
+            (fraction, vals)
+        });
+        for i in 0..7 {
+            let key = &self.shell_prop_keys[i];
             let is_static = duration_ms == 0
                 || samples
                     .iter()
                     .all(|(_, s)| (s[i] - target_vals[i]).abs() < 0.001);
             if is_static {
-                self.props.StopAnimation(&key)?;
-                self.props.InsertScalar(&key, target_vals[i])?;
+                self.props.StopAnimation(key)?;
+                self.props.InsertScalar(key, target_vals[i])?;
                 continue;
             }
-            let tween = self.props.Compositor()?.CreateScalarKeyFrameAnimation()?;
-            CounterBank::inc(&counters.animation_creations);
+            let tween = &self.shell_anims[i];
             let mut span = tween.Duration()?;
             span.duration = duration_ms as i64 * TICKS_PER_MS;
             tween.SetDuration(span)?;
             for &(fraction, sample) in &samples {
                 tween.InsertKeyFrameWithEasingFunction(fraction, sample[i], &self.linear)?;
             }
-            // StartAnimation atomically replaces any running animation on the
-            // compositor thread without a 1-frame snap to the destination value.
-            self.props.StartAnimation(&key, &tween)?;
+            // StartAnimation copies the definition into the compositor commit queue
+            // and atomically replaces any running animation without a 1-frame snap.
+            self.props.StartAnimation(key, tween)?;
             CounterBank::inc(&counters.animation_starts);
         }
         CounterBank::inc(&counters.property_updates);
@@ -892,31 +1165,40 @@ impl RetainedShell {
     }
 
     pub(super) fn is_animating(&self) -> bool {
-        self.track
-            .as_ref()
-            .is_some_and(|t| !t.is_done(Instant::now()))
+        self.is_animating_at(clock_now_us())
     }
 
-    pub(super) fn room_delay(&self, min_height: f32) -> u64 {
+    pub(super) fn is_animating_at(&self, now_us: u64) -> bool {
+        self.track.as_ref().is_some_and(|t| !t.is_done(now_us))
+            || self.capsule_opacity_track.is_active(now_us)
+            || self.notch_track.is_active(now_us)
+    }
+
+    pub(super) fn room_delay(&self, min_height: f32, now_us: u64) -> u64 {
         let Some(track) = &self.track else { return 0 };
-        let start = self.epoch.elapsed().as_millis() as u64;
-        if track.at(start).h >= min_height {
+        let elapsed_ms = us_to_ms(now_us.saturating_sub(track.start_us));
+        let total_ms = us_to_ms(track.duration_us);
+        if elapsed_ms >= total_ms || track.at_offset_ms(elapsed_ms).h >= min_height {
             return 0;
         }
-        let (mut lo, mut hi) = (start, track.duration_ms);
+        let (mut lo, mut hi) = (elapsed_ms, total_ms);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if track.at(mid).h >= min_height {
+            if track.at_offset_ms(mid).h >= min_height {
                 hi = mid
             } else {
                 lo = mid + 1
             }
         }
-        lo - start
+        lo.saturating_sub(elapsed_ms)
     }
     /// Predicted presentation geometry from the same spring samples as the compositor.
     pub(super) fn current_live(&self) -> Option<ShellTarget> {
-        self.track.as_ref().map(|t| t.sample(Instant::now()))
+        self.current_live_at(clock_now_us())
+    }
+
+    pub(super) fn current_live_at(&self, now_us: u64) -> Option<ShellTarget> {
+        self.track.as_ref().map(|t| t.sample(now_us))
     }
 
     /// Last submitted destination target sent to `CompositionPropertySet`.
@@ -932,7 +1214,7 @@ fn expanded_corner_extent_dip() -> f32 {
 }
 
 fn compact_corner_extent_dip() -> f32 {
-    crate::core::layout::COMPACT_HEIGHT_DIP - crate::core::layout::NOTCH_SHOULDER_DIP
+    1.35 * crate::core::layout::COMPACT_NOTCH_RADIUS_DIP
 }
 
 /// 2x supersampled NineGrid corner size so rounded corners stay crisp and are
@@ -943,14 +1225,23 @@ fn notch_corner_dim(dpi: f32) -> f32 {
         .clamp(64.0, 256.0)
 }
 
-/// 2x supersampled concave shoulder size rounded to a multiple of 4 so the
+/// 2x supersampled concave shoulder width rounded to a multiple of 4 so the
 /// inward `0.25 * dim` overlap tab is an exact integer pixel width at every DPI.
 fn notch_shoulder_dim(dpi: f32) -> f32 {
-    (((crate::core::layout::NOTCH_SHOULDER_DIP * dpi * 2.0) / 4.0)
+    (((crate::core::layout::NOTCH_EXPANDED_SHOULDER_DIP * dpi * 2.0) / 4.0)
         .round()
-        .max(7.0)
+        .max(8.0)
         * 4.0)
-        .clamp(28.0, 128.0)
+        .clamp(32.0, 128.0)
+}
+
+/// Companion shoulder height preserving the Mac-style `16:18` concave ratio.
+fn notch_shoulder_height_dim(dim_w: f32) -> f32 {
+    (dim_w
+        * (crate::core::layout::NOTCH_EXPANDED_SHOULDER_HEIGHT_DIP
+            / crate::core::layout::NOTCH_EXPANDED_SHOULDER_DIP))
+        .round()
+        .max(dim_w)
 }
 
 /// Full `DrawGeometry` stroke width (half clipped to the silhouette mask) so
@@ -1073,6 +1364,7 @@ fn build_notch_body_surface(
 
 struct ShoulderSpec {
     dim: f32,
+    dim_h: f32,
     is_left: bool,
     with_tab: bool,
     fill: super::d2d::Rgba,
@@ -1087,6 +1379,7 @@ fn build_shoulder_surface(
 ) -> Result<CompositionDrawingSurface> {
     let ShoulderSpec {
         dim,
+        dim_h,
         is_left,
         with_tab,
         fill,
@@ -1097,7 +1390,7 @@ fn build_shoulder_surface(
     let surface = graphics.CreateDrawingSurface(
         Size {
             Width: width,
-            Height: dim,
+            Height: dim_h,
         },
         DirectXPixelFormat::B8G8R8A8UIntNormalized,
         DirectXAlphaMode::Premultiplied,
@@ -1120,7 +1413,7 @@ fn build_shoulder_surface(
                 } else {
                     tab + dim * (1. - x)
                 },
-            y: oy + dim * y,
+            y: oy + dim_h * y,
         };
         let inner_edge_x = if is_left { ox + width } else { ox };
         sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_FILLED);
@@ -1133,7 +1426,7 @@ fn build_shoulder_surface(
         if tab > 0.0 {
             sink.AddLine(Vector2 {
                 x: inner_edge_x,
-                y: oy + dim,
+                y: oy + dim_h,
             });
         }
         sink.AddLine(Vector2 {
@@ -1163,10 +1456,10 @@ fn build_shoulder_surface(
                     left: ox,
                     top: oy,
                     right: ox + width,
-                    bottom: oy + dim,
+                    bottom: oy + dim_h,
                 },
                 rim_rgba_comp,
-                2.0 * dim * (rim_thickness / crate::core::layout::NOTCH_SHOULDER_DIP),
+                2.0 * dim * (rim_thickness / crate::core::layout::NOTCH_EXPANDED_SHOULDER_DIP),
             )?;
         }
         Ok(())
@@ -1354,7 +1647,7 @@ mod tests {
             );
             // Shoulder dim is a multiple of 4 so tab = 0.25 * dim is an exact integer.
             assert_eq!(shoulder_dim % 4.0, 0.0);
-            assert!(shoulder_dim >= crate::core::layout::NOTCH_SHOULDER_DIP * dpi * 1.9);
+            assert!(shoulder_dim >= crate::core::layout::NOTCH_EXPANDED_SHOULDER_DIP * dpi * 1.9);
 
             // Inner visible rim width (half of DrawGeometry stroke_width) matches
             // `thickness * dpi` on screen for both expanded and compact Notch states.
@@ -1405,10 +1698,11 @@ mod tests {
             let mut to = ShellTarget {
                 x: 300. * dpi,
                 y: 0.,
-                w: 116. * dpi,
+                w: 96. * dpi,
                 h: 36. * dpi,
-                r: 18. * dpi,
-                s: 14. * dpi,
+                r: 12. * dpi,
+                s: 12. * dpi,
+                sh: 14. * dpi,
                 notch: 1.,
                 expand: 0.,
             };
@@ -1430,16 +1724,64 @@ mod tests {
                 let track = ShellAnimTrack {
                     motion,
                     to,
-                    start: Instant::now(),
-                    duration_ms: start + 1000,
+                    start_us: start * 1_000,
+                    motion_start_ms: start,
+                    duration_us: 1_000 * 1_000,
                 };
                 for dt in 0..31 {
-                    let s = track.at(start + dt);
+                    let s = track.at_offset_ms(dt);
                     assert!((s.x + s.w / 2. - 358. * dpi).abs() < 0.001);
                 }
                 motion = track.motion;
             }
         }
+    }
+
+    #[test]
+    fn shell_key_times_65_samples_keep_signature_expand_error_under_quarter_px() {
+        let motion = crate::core::motion::Motion {
+            profile: crate::core::motion::Profile::SIGNATURE,
+            rate: 20.5,
+            slow: false,
+        };
+        let from = 96.0f32;
+        let to = 376.0f32; // 280 px SIGNATURE expand
+        let duration_ms = motion.settle_horizon_ms((to - from).abs());
+        let spring = motion.spring(from, to, None, false);
+        let grid = shell_key_times(duration_ms);
+        assert_eq!(grid[0].0, 0.0);
+        assert_eq!(grid[0].1, 0);
+        assert_eq!(grid[SHELL_KEY_SAMPLES - 1].0, 1.0);
+        assert_eq!(grid[SHELL_KEY_SAMPLES - 1].1, duration_ms);
+
+        let mut max_interior_err = 0.0f32;
+        for w in grid.windows(2) {
+            let (f0, t0) = w[0];
+            let (f1, t1) = w[1];
+            let v0 = spring.position(t0);
+            let v1 = spring.position(t1);
+            for ms in t0..=t1 {
+                let frac = if t1 == t0 {
+                    0.0
+                } else {
+                    (ms - t0) as f32 / (t1 - t0) as f32
+                };
+                let interp = v0 + (v1 - v0) * frac;
+                let exact = spring.position(ms);
+                max_interior_err = max_interior_err.max((interp - exact).abs());
+            }
+            assert!(f1 > f0 || t1 == t0);
+        }
+        let endpoint_residual = (to - spring.position(duration_ms)).abs();
+        let eps = ((to - from).abs() * 0.002).max(0.25);
+        assert!(
+            max_interior_err < 0.25,
+            "max linear-interp error {max_interior_err:.4} px >= 0.25 px over {duration_ms} ms"
+        );
+        assert!(
+            endpoint_residual <= eps,
+            "endpoint residual {endpoint_residual:.4} px > {eps:.4} px at {duration_ms} ms"
+        );
     }
 
     #[test]
@@ -1451,6 +1793,7 @@ mod tests {
             h: 30.0,
             r: 11.0,
             s: 10.0,
+            sh: 12.0,
             notch: 1.0,
             expand: 0.0,
         };
@@ -1461,6 +1804,7 @@ mod tests {
             h: 182.0,
             r: 28.0,
             s: 16.0,
+            sh: 18.0,
             notch: 1.0,
             expand: 1.0,
         };

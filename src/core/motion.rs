@@ -7,6 +7,8 @@
 use super::layout::{dip_to_px_rect, OverlayGeometry, RectDip, StateMetricsDip};
 use super::model::{AppState, HudKind, PanelMode, PomodoroMode};
 use super::model::{OverlayShape, VisualState};
+use super::notes::NotesTab;
+use super::today::{CompactToday, TodayComposer, TodayTab};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Profile {
@@ -41,6 +43,65 @@ impl Profile {
     pub const CLOSE: Self = Self::new([560., 0.92, 100., 0., 0.4, 18., 155., 75., 100.]);
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ComposerMotion {
+    #[default]
+    None,
+    Task,
+    TaskPicker,
+    Event,
+    EventPicker,
+}
+
+impl From<&TodayComposer> for ComposerMotion {
+    fn from(composer: &TodayComposer) -> Self {
+        match composer {
+            TodayComposer::None => Self::None,
+            TodayComposer::Task { picker: None, .. } => Self::Task,
+            TodayComposer::Task {
+                picker: Some(_), ..
+            } => Self::TaskPicker,
+            TodayComposer::Event { picker: None, .. } => Self::Event,
+            TodayComposer::Event {
+                picker: Some(_), ..
+            } => Self::EventPicker,
+        }
+    }
+}
+
+fn hash_compact_label(s: &AppState) -> u64 {
+    if s.visual_state != VisualState::CompactMusic || s.compact_today().is_some() || s.timer.running
+    {
+        return 0;
+    }
+    let Some(media) = s.media.as_ref() else {
+        return 0;
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(&[u8::from(media.playing)]);
+    let use_lyric =
+        s.signal().lyrics(media.playing) && s.config.lyrics_enabled && s.has_synced_lyrics();
+    if use_lyric {
+        mix(&[1]);
+        mix(s.lyrics.track_key.as_bytes());
+        mix(&[0]);
+        mix(&s.active_lyric_idx.to_le_bytes());
+        if let Some(line) = s.lyrics.lines.get(s.active_lyric_idx as usize) {
+            mix(line.text.trim().as_bytes());
+        }
+    } else {
+        mix(&[2]);
+        mix(media.title.trim().as_bytes());
+    }
+    h
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MotionState {
     notice: Option<HudKind>,
@@ -52,9 +113,29 @@ pub struct MotionState {
     playing: bool,
     running: bool,
     inline: bool,
+    today_tab: TodayTab,
+    today_composer: ComposerMotion,
+    control_center_page: u8,
+    control_center_height: u16,
+    notes_tab: NotesTab,
+    compact_today: Option<CompactToday>,
+    compact_label_hash: u64,
+}
+impl MotionState {
+    pub fn with_control_center_page(mut self, page: u8) -> Self {
+        self.control_center_page = page;
+        self
+    }
 }
 impl From<&AppState> for MotionState {
     fn from(s: &AppState) -> Self {
+        let control_center_height = if s.active_mode == PanelMode::ControlCenter {
+            s.control_center_height_dip
+                .round()
+                .clamp(0.0, u16::MAX as f32) as u16
+        } else {
+            0
+        };
         Self {
             notice: s
                 .hud
@@ -69,6 +150,15 @@ impl From<&AppState> for MotionState {
             playing: s.media.as_ref().is_some_and(|m| m.playing),
             running: s.timer.running,
             inline: s.music_volume_open,
+            today_tab: s.today_tab,
+            today_composer: ComposerMotion::from(&s.today_composer),
+            control_center_page: 0,
+            control_center_height,
+            notes_tab: s.notes.tab,
+            compact_today: (s.visual_state == VisualState::CompactMusic)
+                .then(|| s.compact_today())
+                .flatten(),
+            compact_label_hash: hash_compact_label(s),
         }
     }
 }
@@ -104,6 +194,13 @@ impl Motion {
     pub fn select(self, prev: MotionState, next: MotionState) -> Self {
         use HudKind::*;
         let page = prev.page != next.page;
+        let layout_switch = prev.today_tab != next.today_tab
+            || prev.notes_tab != next.notes_tab
+            || prev.today_composer != next.today_composer
+            || prev.control_center_page != next.control_center_page
+            || prev.control_center_height != next.control_center_height;
+        let compact_morph = prev.compact_today != next.compact_today
+            || prev.compact_label_hash != next.compact_label_hash;
         let profile = if let Some(kind) = next.notice {
             if prev.notice == next.notice {
                 return self;
@@ -126,9 +223,9 @@ impl Motion {
             } else {
                 Profile::CLOSE
             }
-        } else if page || prev.picker != next.picker {
+        } else if page || prev.picker != next.picker || layout_switch {
             Profile::BALANCED
-        } else if prev.lyrics != next.lyrics || prev.rest != next.rest {
+        } else if prev.lyrics != next.lyrics || prev.rest != next.rest || compact_morph {
             Profile::SILKY
         } else if prev != next {
             Profile::RESPONSIVE
@@ -136,8 +233,12 @@ impl Motion {
             return self;
         };
         let rate = next.notice.map(notice_rate).unwrap_or(if !next.expanded {
-            24.5
-        } else if page {
+            if compact_morph && prev.notice.is_none() && prev.expanded == next.expanded {
+                20.5
+            } else {
+                24.5
+            }
+        } else if page || layout_switch {
             23.5
         } else {
             20.5
@@ -154,6 +255,85 @@ impl Motion {
         } else {
             1
         }
+    }
+    /// Analytical overshoot ratio (`0.0` when critically damped or overdamped).
+    pub fn overshoot_ratio(self) -> f32 {
+        if self.profile.damping >= 1.0 || self.profile.limit <= 0.0 {
+            0.0
+        } else {
+            (self.profile.limit / 100.0).max(0.0)
+        }
+    }
+    /// Visual-settle duration targeting `max(0.25 px, span.abs() * 0.002)` residual,
+    /// computed analytically in `f64`, scaled by `stretch()`, and clamped to `1..=horizon()`.
+    pub fn settle_horizon_ms(self, span_px: f32) -> u64 {
+        let max_ms = self.horizon().max(1);
+        let span = if span_px.is_finite() {
+            span_px.abs() as f64
+        } else {
+            0.0
+        };
+        if span < 1e-4 {
+            return self.stretch().clamp(1, max_ms);
+        }
+        let eps = (span * 0.002).max(0.25);
+        if span <= eps {
+            return self.stretch().clamp(1, max_ms);
+        }
+        let w = self.rate
+            * (self.profile.stiffness / 676.).sqrt()
+            * (100. / self.profile.response)
+            * (self.profile.corner / 100.).min(1.);
+        if !(w.is_finite() && w > 0.0) {
+            return max_ms;
+        }
+        let z = (self.profile.damping as f64).max(0.01);
+        let v0_norm = self.profile.velocity as f64;
+        let t_sec = if z < 1.0 {
+            let wd = w * (1.0 - z * z).sqrt();
+            let c1 = -1.0;
+            let c2 = (v0_norm + z * w * c1) / wd;
+            let amp = (c1 * c1 + c2 * c2).sqrt();
+            (span * amp / eps).max(1.0).ln() / (z * w)
+        } else if z > 1.0 {
+            let root = (z * z - 1.0).sqrt();
+            let a = -w / (z + root);
+            let b = -w * (z + root);
+            let c1 = -1.0;
+            let slow = (v0_norm - b * c1) / (a - b);
+            let fast = c1 - slow;
+            let amp = if slow * fast <= 0.0 {
+                slow.abs().max(fast.abs())
+            } else {
+                slow.abs() + fast.abs()
+            };
+            (span * amp / eps).max(1.0).ln() / (-a)
+        } else {
+            let c1 = -1.0;
+            let c2 = v0_norm + w * c1;
+            let limit_t = (max_ms / self.stretch()) as f64 / 1000.0;
+            let env = |t: f64| span * (c1 + c2 * t).abs() * (-w * t).exp();
+            let mut hi = limit_t;
+            let mut lo = 0.0;
+            if env(hi) > eps {
+                return max_ms;
+            }
+            for _ in 0..24 {
+                let mid = (lo + hi) * 0.5;
+                if env(mid) > eps {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            hi
+        };
+        if !t_sec.is_finite() || t_sec <= 0.0 {
+            return self.stretch().clamp(1, max_ms);
+        }
+        ((t_sec * 1000.0).ceil() as u64)
+            .saturating_mul(self.stretch())
+            .clamp(1, max_ms)
     }
     pub fn horizon(self) -> u64 {
         let w = self.rate * (self.profile.stiffness / 676.).sqrt() * 100. / self.profile.response;
@@ -279,13 +459,162 @@ mod adaptive_tests {
     }
     #[test]
     fn fast_retarget_hits_bound_then_returns_without_replaying_peak() {
-        let s = Motion::default().spring(100., 101., Some(1200.), false);
-        assert!(s.impact.is_some());
+        let base = Motion::default();
+        let base_w =
+            base.rate * (base.profile.stiffness / 676.).sqrt() * 100. / base.profile.response;
+        let s = base.spring(100., 101., Some(1200.), false);
+        assert!(
+            s.natural_frequency > base_w || s.damping_ratio > base.profile.damping,
+            "peak limiting must engage smoothly via (omega, zeta)"
+        );
+        // Preserves initial C1 boundary conditions exactly.
+        assert_eq!(s.eval_at(0), (100., 1200.));
         for t in 1..500 {
-            assert!(s.position(t) <= 101.022);
+            assert!(s.position(t) <= 101.022, "t={t} pos={}", s.position(t));
         }
-        assert!(s.position(80) < s.position(10));
+        assert!(
+            s.position(80) < s.position(10),
+            "pos(80)={} pos(10)={}",
+            s.position(80),
+            s.position(10)
+        );
         assert_eq!(s.eval_at(1000), (101., 0.));
+        // Verify C1 velocity continuity across the entire analytic trajectory.
+        let eps = 1e-6_f64;
+        for step in 1..500 {
+            let t = step as f64 / 1000.0;
+            let (_, v_minus) = s.solve((t - eps).max(0.0));
+            let (_, v_plus) = s.solve(t + eps);
+            let jump = (v_plus - v_minus).abs();
+            assert!(
+                jump < 2.0,
+                "velocity discontinuity at t={t}: {v_minus} -> {v_plus} (jump={jump})"
+            );
+        }
+    }
+    #[test]
+    fn settle_horizon_and_overshoot_ratio_match_envelope_bounds() {
+        let sig = Motion::default();
+        let close = Motion {
+            profile: Profile::CLOSE,
+            rate: 24.5,
+            slow: false,
+        };
+        let silky = Motion {
+            profile: Profile::SILKY,
+            rate: 20.5,
+            slow: false,
+        };
+        assert_eq!(silky.overshoot_ratio(), 0.0);
+        assert!((sig.overshoot_ratio() - 0.022).abs() < 1e-5);
+        assert!((close.overshoot_ratio() - 0.004).abs() < 1e-5);
+
+        for (name, m, lo, hi) in [
+            ("signature", sig, 450, 620),
+            ("close", close, 280, 420),
+            ("silky", silky, 480, 640),
+        ] {
+            let settle = m.settle_horizon_ms(280.0);
+            assert!(
+                (lo..=hi).contains(&settle),
+                "{name} settle={settle}ms outside [{lo}, {hi}]"
+            );
+            assert!(settle >= 1 && settle <= m.horizon());
+            let s = m.spring(96.0, 376.0, None, false);
+            let residual = (s.position(settle) - 376.0).abs();
+            assert!(
+                residual < 0.5,
+                "{name} residual at {settle}ms was {residual}px"
+            );
+            let slow = Motion { slow: true, ..m };
+            assert_eq!(slow.settle_horizon_ms(280.0), settle * 4);
+            assert!(slow.settle_horizon_ms(280.0) <= slow.horizon());
+        }
+    }
+    #[test]
+    fn layout_and_compact_changes_pick_fluid_motion_instead_of_stale_hud_rate() {
+        use crate::core::model::{LyricsStatus, MediaTrack};
+        use crate::core::today::TodayComposer;
+
+        let mut s = AppState {
+            visual_state: VisualState::Expanded,
+            active_mode: PanelMode::Today,
+            ..Default::default()
+        };
+        let stale_hud = Motion {
+            profile: Profile::RESPONSIVE,
+            rate: 48.0,
+            slow: false,
+        };
+        let prev = MotionState::from(&s);
+
+        // Today tab change
+        s.today_tab = TodayTab::Tasks;
+        let next = MotionState::from(&s);
+        let m = stale_hud.select(prev, next);
+        assert_eq!((m.profile, m.rate), (Profile::BALANCED, 23.5));
+
+        // Today composer open + picker open
+        let prev = next;
+        s.today_composer = TodayComposer::open_task(None, "Demo".into(), None);
+        let next = MotionState::from(&s);
+        let m = stale_hud.select(prev, next);
+        assert_eq!((m.profile, m.rate), (Profile::BALANCED, 23.5));
+
+        // Notes tab change
+        s.active_mode = PanelMode::Notes;
+        let prev = MotionState::from(&s);
+        s.notes.tab = NotesTab::Clipboard;
+        let next = MotionState::from(&s);
+        let m = stale_hud.select(prev, next);
+        assert_eq!((m.profile, m.rate), (Profile::BALANCED, 23.5));
+
+        // Control Center page and height change
+        s.active_mode = PanelMode::ControlCenter;
+        let prev = MotionState::from(&s).with_control_center_page(0);
+        s.control_center_height_dip = 202.0;
+        let next = MotionState::from(&s).with_control_center_page(2);
+        let m = stale_hud.select(prev, next);
+        assert_eq!((m.profile, m.rate), (Profile::BALANCED, 23.5));
+
+        // Compact lyric/track change keeps fluid SILKY rate, never stale 48.0 HUD rate.
+        let mut c = AppState {
+            visual_state: VisualState::CompactMusic,
+            media: Some(MediaTrack {
+                title: "First".into(),
+                playing: true,
+                duration_sec: 180,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        c.config.lyrics_enabled = true;
+        c.lyrics.status = LyricsStatus::Synced;
+        c.lyrics.track_key = "k".into();
+        c.lyrics.lines = vec![
+            crate::core::model::LyricLine {
+                time_ms: 0,
+                text: "Short".into(),
+            },
+            crate::core::model::LyricLine {
+                time_ms: 5000,
+                text: "A much longer lyric line".into(),
+            },
+        ];
+        c.active_lyric_idx = 0;
+        let prev = MotionState::from(&c);
+        c.active_lyric_idx = 1;
+        let next = MotionState::from(&c);
+        let m = stale_hud.select(prev, next);
+        assert_eq!((m.profile, m.rate), (Profile::SILKY, 20.5));
+
+        // Timer 1s tick in CompactMusic must keep Motion unchanged.
+        c.timer.running = true;
+        c.timer.remaining_ms = 60_000;
+        let prev = MotionState::from(&c);
+        c.timer.remaining_ms = 59_000;
+        let next = MotionState::from(&c);
+        assert_eq!(m.select(prev, next), m);
     }
     #[test]
     fn repeated_feedback_and_timer_ticks_keep_current_motion() {
@@ -476,7 +805,6 @@ impl Default for ShellMotionConfig {
 
 #[derive(Clone, Copy, Debug)]
 pub struct SpringScalar {
-    impact: Option<(f64, f32)>,
     pub natural_frequency: f64,
     pub pos0: f32,
     pub vel0: f32,
@@ -489,7 +817,6 @@ pub struct SpringScalar {
 impl Default for SpringScalar {
     fn default() -> Self {
         Self {
-            impact: None,
             natural_frequency: 1000. / 56.,
             pos0: 0.0,
             vel0: 0.0,
@@ -504,35 +831,80 @@ impl Default for SpringScalar {
 impl SpringScalar {
     /// Snap the spring to a value at rest.
     pub fn snap(&mut self, value: f32, now_ms: u64) {
-        self.impact = None;
         self.pos0 = value;
         self.vel0 = 0.0;
         self.target = value;
         self.start_ms = now_ms;
     }
 
-    // Locate the first impact once, independently of compositor sampling cadence.
+    // Solve for the minimal smooth (damping_ratio, natural_frequency) boost from
+    // t = 0 so the analytical trajectory preserves (pos0, vel0) continuously
+    // without an inelastic velocity stop while staying within `limit`.
     fn bound_peak(&mut self, limit: f32) {
-        let z = self.damping_ratio as f64;
-        let w = self.natural_frequency;
-        let u = w * (1. - z * z).sqrt();
         let d = (self.target - self.pos0) as f64;
-        let v = self.vel0 as f64 / d;
-        let mut hi = (std::f64::consts::PI - (v * u).atan2(w * w - z * w * v)) / u;
-        let beyond = |t| (self.solve(t).0 - self.target) * d.signum() as f32 > limit.abs();
-        if !beyond(hi) {
+        if !(d.is_finite() && d.abs() > 1e-9) {
             return;
         }
-        let mut lo = 0.;
-        for _ in 0..24 {
+        let d_abs = d.abs();
+        let sign = d.signum();
+        let v0_s = self.vel0 as f64 * sign;
+        let bound = (limit.abs() as f64) * 0.999;
+        let w0 = self.natural_frequency;
+        let z0 = (self.damping_ratio as f64).clamp(0.01, 0.9999);
+        if !(w0.is_finite() && w0 > 0.0 && v0_s.is_finite()) {
+            return;
+        }
+        let underdamped_peak = |w: f64, z: f64| -> f64 {
+            let u = w * (1.0 - z * z).sqrt();
+            let v_norm = v0_s / d_abs;
+            let t = (std::f64::consts::PI - (v_norm * u).atan2(w * w - z * w * v_norm)) / u;
+            if !(t.is_finite() && t > 0.0) {
+                return 0.0;
+            }
+            let c1 = -d_abs;
+            let c2 = (v0_s + z * w * c1) / u;
+            (-z * w * t).exp() * (c1 * (u * t).cos() + c2 * (u * t).sin())
+        };
+        if underdamped_peak(w0, z0) <= bound {
+            return;
+        }
+        let critical_peak = |w: f64| -> f64 {
+            let c2 = v0_s - w * d_abs;
+            if c2 <= 0.0 {
+                return 0.0;
+            }
+            (c2 / w) * (-v0_s / c2).exp()
+        };
+        // Stage A: raise damping ratio toward critical damping at fixed omega.
+        if critical_peak(w0) <= bound {
+            let mut lo = z0;
+            let mut hi = 1.0_f64;
+            for _ in 0..32 {
+                let mid = (lo + hi) * 0.5;
+                if mid >= 1.0 || underdamped_peak(w0, mid) <= bound {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            self.damping_ratio = hi.min(1.0) as f32;
+            return;
+        }
+        // Stage B: hold critical damping and raise omega so peak <= bound with
+        // exact C1 continuity at t = 0.
+        self.damping_ratio = 1.0;
+        let w_max = (v0_s / d_abs).max(w0);
+        let mut lo = w0;
+        let mut hi = w_max;
+        for _ in 0..32 {
             let mid = (lo + hi) * 0.5;
-            if beyond(mid) {
-                hi = mid
+            if critical_peak(mid) <= bound {
+                hi = mid;
             } else {
-                lo = mid
+                lo = mid;
             }
         }
-        self.impact = Some((hi, limit));
+        self.natural_frequency = hi;
     }
     pub fn eval_at(&self, now_ms: u64) -> (f32, f32) {
         if now_ms <= self.start_ms
@@ -567,10 +939,8 @@ impl SpringScalar {
     fn solve(&self, t: f64) -> (f32, f32) {
         let wn = self.natural_frequency;
         let z = (self.damping_ratio as f64).max(0.01);
-        let (t, c1, v0) = match self.impact {
-            Some((hit, limit)) if t >= hit => (t - hit, limit as f64, 0.),
-            _ => (t, self.pos0 as f64 - self.target as f64, self.vel0 as f64),
-        };
+        let c1 = self.pos0 as f64 - self.target as f64;
+        let v0 = self.vel0 as f64;
 
         if z < 1. {
             let root = (1.0 - z * z).sqrt();
@@ -627,7 +997,6 @@ impl SpringScalar {
             return;
         }
         let (cur_p, cur_v) = self.eval_at(now_ms);
-        self.impact = None;
         self.pos0 = cur_p;
         self.vel0 = cur_v;
         self.target = new_target;
@@ -669,6 +1038,7 @@ pub struct ShellMotionModel {
     height: SpringScalar,
     radius: SpringScalar,
     shoulder: SpringScalar,
+    shoulder_height: SpringScalar,
     top_gap: SpringScalar,
 }
 
@@ -681,6 +1051,7 @@ impl Default for ShellMotionModel {
             height: SpringScalar::default(),
             radius: SpringScalar::default(),
             shoulder: SpringScalar::default(),
+            shoulder_height: SpringScalar::default(),
             top_gap: SpringScalar::default(),
         }
     }
@@ -717,10 +1088,16 @@ impl ShellMotionModel {
         } else {
             0.0
         };
+        let shoulder_height = if shape == OverlayShape::Notch {
+            m.shoulder_height
+        } else {
+            0.0
+        };
         self.width.snap(m.width, now_ms);
         self.height.snap(m.height, now_ms);
         self.radius.snap(m.corner_radius, now_ms);
         self.shoulder.snap(shoulder, now_ms);
+        self.shoulder_height.snap(shoulder_height, now_ms);
         self.top_gap.snap(m.top_gap, now_ms);
     }
 
@@ -750,6 +1127,11 @@ impl ShellMotionModel {
         } else {
             0.0
         };
+        let target_sh_h = if shape == OverlayShape::Notch && visible {
+            m.shoulder_height
+        } else {
+            0.0
+        };
         let mut motion = self.next.take().unwrap_or_else(|| {
             if collapsing && !expanding {
                 Motion {
@@ -768,6 +1150,7 @@ impl ShellMotionModel {
             (&mut self.height, m.height, false),
             (&mut self.radius, m.corner_radius, true),
             (&mut self.shoulder, target_sh, true),
+            (&mut self.shoulder_height, target_sh_h, true),
             (&mut self.top_gap, m.top_gap, true),
         ] {
             if (axis.target - value).abs() >= 0.01 {
@@ -794,6 +1177,7 @@ impl ShellMotionModel {
             height: snap_if_settled(&self.height),
             corner_radius: snap_if_settled(&self.radius),
             shoulder: snap_if_settled(&self.shoulder),
+            shoulder_height: snap_if_settled(&self.shoulder_height),
             top_gap: snap_if_settled(&self.top_gap),
         }
     }
@@ -865,6 +1249,7 @@ impl ShellMotionModel {
             && self.height.is_settled(now_ms)
             && self.radius.is_settled(now_ms)
             && self.shoulder.is_settled(now_ms)
+            && self.shoulder_height.is_settled(now_ms)
             && self.top_gap.is_settled(now_ms)
     }
 
@@ -874,5 +1259,16 @@ impl ShellMotionModel {
 
     pub fn target_height(&self) -> f32 {
         self.height.target
+    }
+
+    pub fn target_metrics(&self) -> StateMetricsDip {
+        StateMetricsDip {
+            width: self.width.target,
+            height: self.height.target,
+            corner_radius: self.radius.target,
+            shoulder: self.shoulder.target,
+            shoulder_height: self.shoulder_height.target,
+            top_gap: self.top_gap.target,
+        }
     }
 }

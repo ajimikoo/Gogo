@@ -68,7 +68,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         p.tab_active,
         1.25 * f,
         None,
-        pill,
+        RevealGroup::Shared,
     );
 
     if state.tab == NotesTab::Note {

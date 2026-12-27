@@ -357,6 +357,16 @@ fn paint_offscreen_island(
     } else {
         0.0
     };
+    let sh = if is_notch {
+        let raw_sh = if u.shoulder_height > 0.0 {
+            u.shoulder_height
+        } else {
+            u.shoulder
+        };
+        (raw_sh * dpi).clamp(0.0, (bh - r).max(0.0))
+    } else {
+        0.0
+    };
 
     let bg_color = super::shell::surface_color(u.skin);
 
@@ -397,7 +407,7 @@ fn paint_offscreen_island(
                     } else {
                         bx + bw + s * (1.0 - x)
                     },
-                    y: by + s * y,
+                    y: by + sh * y,
                 };
                 sink.BeginFigure(map(0.0, 0.0), D2D1_FIGURE_BEGIN_FILLED);
                 sink.AddBezier(&D2D1_BEZIER_SEGMENT {

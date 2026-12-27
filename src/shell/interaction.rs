@@ -96,7 +96,9 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
         HitZone::SessionNext | HitZone::SessionCycle => Some(AppEvent::SessionNextClicked),
         HitZone::MusicLyric => Some(AppEvent::ToggleLyricsClicked),
         HitZone::Call(accept) => Some(AppEvent::ResolveCall(accept)),
-        HitZone::Footer(_) => Some(AppEvent::ToggleModeGrid),
+        HitZone::Footer(0) => Some(AppEvent::SelectTab(crate::core::model::PanelTab::Music)),
+        HitZone::Footer(1) => Some(AppEvent::SelectTab(crate::core::model::PanelTab::Time)),
+        HitZone::Footer(_) => None,
         HitZone::LyricLine(offset) => {
             let m = state.media.as_ref()?;
             let line = state
@@ -106,7 +108,9 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
             (state.has_synced_lyrics() && m.can_seek && m.duration_sec > 0)
                 .then(|| AppEvent::SeekRatio(line.time_ms as f32 / (1000. * m.duration_sec as f32)))
         }
-        HitZone::MusicVolume => Some(AppEvent::ToggleMusicVolumeClicked),
+        HitZone::MusicVolume | HitZone::MusicVolumeClose => {
+            Some(AppEvent::ToggleMusicVolumeClicked)
+        }
         HitZone::PlayPause => Some(AppEvent::PlayPauseClicked),
         HitZone::Prev => Some(AppEvent::PrevTrackClicked),
         HitZone::Next => Some(AppEvent::NextTrackClicked),
@@ -130,6 +134,12 @@ pub fn zone_activation_event(zone: HitZone, state: &AppState) -> Option<AppEvent
             crate::core::model::PomodoroMode::Break,
         )),
         HitZone::TimerReset => Some(AppEvent::TimerReset),
+        HitZone::TimerExtend => Some(AppEvent::TimerExtendMinutes(5)),
+        HitZone::TimerStepMinus => Some(AppEvent::TimerAddMinutes(-5)),
+        HitZone::TimerStepPlus => Some(AppEvent::TimerAddMinutes(5)),
+        HitZone::BreakSkip => Some(AppEvent::SelectPomodoroMode(
+            crate::core::model::PomodoroMode::Focus,
+        )),
         HitZone::TogglePresets => Some(AppEvent::TogglePresets),
         HitZone::TimerToggle => Some(AppEvent::TimerToggle),
         HitZone::PomodoroDismiss => Some(AppEvent::PomodoroDismiss),

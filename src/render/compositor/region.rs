@@ -42,8 +42,10 @@ pub(super) struct RegionKey {
     pub w: i32,
     pub h: i32,
     pub r: i32,
-    /// `>= 0` for Notch concave shoulder radius; `-1` for Capsule.
+    /// `>= 0` for Notch concave shoulder width; `-1` for Capsule.
     pub s: i32,
+    /// Notch concave shoulder height (0 for Capsule).
+    pub sh: i32,
 }
 
 impl RegionKey {
@@ -54,6 +56,11 @@ impl RegionKey {
         } else {
             -1
         };
+        let sh = if is_notch {
+            t.sh.round().max(t.s.round().max(0.0)) as i32
+        } else {
+            0
+        };
         Self {
             x: t.x.floor() as i32,
             y: t.y.floor() as i32,
@@ -61,6 +68,7 @@ impl RegionKey {
             h: t.h.ceil().max(1.0) as i32,
             r: t.r.round().max(0.0) as i32,
             s,
+            sh,
         }
     }
 
@@ -110,6 +118,7 @@ impl RegionKey {
             h: (y1 - y0).max(1),
             r: 0,
             s: if other.s >= 0 { 0 } else { -1 },
+            sh: 0,
         }
     }
 }
@@ -119,10 +128,19 @@ impl RegionKey {
 /// or `ShapeVisual` antialiased outer edges.
 pub(super) fn fill_input_region_points(points: &mut Vec<POINT>, key: RegionKey) {
     points.clear();
-    let RegionKey { x, y, w, h, r, s } = key;
+    let RegionKey {
+        x,
+        y,
+        w,
+        h,
+        r,
+        s,
+        sh,
+    } = key;
     if w <= 0 || h <= 0 {
         return;
     }
+    let sh_eff = if s > 0 { sh.max(s) } else { 0 };
     let aa_pad = 1;
     let total_h = h + aa_pad;
     let row_inset = |row: i32| -> i32 {
@@ -132,15 +150,17 @@ pub(super) fn fill_input_region_points(points: &mut Vec<POINT>, key: RegionKey) 
             let rf = rad as f32;
             rf - (rf * rf - d * d).max(0.0).sqrt()
         };
-        let extent = (1.35 * r as f32).min(w as f32 / 2.).min((h - s) as f32);
+        let extent = (1.35 * r as f32)
+            .min(w as f32 / 2.)
+            .min((h - sh_eff) as f32);
         let inset = if s >= 0 && t > h as f32 - extent {
             extent * crate::core::layout::corner_y(1. - (h as f32 - t) / extent)
         } else if t > (h - r) as f32 {
             arc(r, t - (h - r) as f32)
         } else if s < 0 && t < r as f32 {
             arc(r, r as f32 - t)
-        } else if s > 0 && t < s as f32 {
-            -(s as f32) * crate::core::layout::shoulder_y(1. - t / s as f32)
+        } else if s > 0 && sh_eff > 0 && t < sh_eff as f32 {
+            -(s as f32) * (1.0 - crate::core::layout::shoulder_x(t / sh_eff as f32))
         } else {
             0.0
         };
@@ -432,9 +452,10 @@ mod tests {
             x: 100,
             y: 0,
             w: 192,
-            h: 30,
-            r: 11,
-            s: 10,
+            h: 36,
+            r: 12,
+            s: 12,
+            sh: 14,
         }
     }
 
@@ -442,10 +463,11 @@ mod tests {
         RegionKey {
             x: 0,
             y: 0,
-            w: 392,
-            h: 182,
-            r: 28,
+            w: 376,
+            h: 178,
+            r: 24,
             s: 16,
+            sh: 18,
         }
     }
 
@@ -457,11 +479,12 @@ mod tests {
             notch_expanded(),
             RegionKey {
                 x: 64,
-                y: 10,
-                w: 392,
-                h: 182,
-                r: 28,
+                y: 12,
+                w: 376,
+                h: 178,
+                r: 24,
                 s: -1,
+                sh: 0,
             },
         ] {
             fill_input_region_points(&mut pts, key);
@@ -549,10 +572,11 @@ mod tests {
         let peak = RegionKey {
             x: -6,
             y: 0,
-            w: 404,
-            h: 192,
-            r: 11,
+            w: 388,
+            h: 188,
+            r: 12,
             s: 16,
+            sh: 18,
         };
         ctrl.applied = Some(compact);
 
@@ -580,6 +604,7 @@ mod tests {
             h: 44,
             r: 14,
             s: 12,
+            sh: 14,
         };
         let narrow_tall = RegionKey {
             x: 100,
@@ -588,6 +613,7 @@ mod tests {
             h: 160,
             r: 20,
             s: 12,
+            sh: 14,
         };
         let narrow_tall_peak = RegionKey {
             x: 94,
@@ -596,6 +622,7 @@ mod tests {
             h: 168,
             r: 14,
             s: 12,
+            sh: 14,
         };
         ctrl.applied = Some(wide_short);
         assert_eq!(
@@ -610,7 +637,7 @@ mod tests {
         // Current already enclosing both peak and target defers shrink with zero SetWindowRgn calls.
         let smaller_peak = RegionKey {
             x: -3,
-            w: 398,
+            w: 382,
             h: 186,
             ..expanded
         };
@@ -631,10 +658,11 @@ mod tests {
         let peak = RegionKey {
             x: -6,
             y: 0,
-            w: 404,
-            h: 192,
-            r: 11,
+            w: 388,
+            h: 188,
+            r: 12,
             s: 16,
+            sh: 18,
         };
         assert_eq!(
             ctrl.plan_transition_with_peak(expanded, Some(peak), 200),

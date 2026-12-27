@@ -37,7 +37,7 @@ use windows::Win32::{
     System::{
         Power::{RegisterPowerSettingNotification, HPOWERNOTIFY},
         RemoteDesktop::*,
-        SystemInformation::{GetLocalTime, GetTickCount64},
+        SystemInformation::GetLocalTime,
         SystemServices::{
             GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_CONSOLE_DISPLAY_STATE,
         },
@@ -80,11 +80,13 @@ thread_local! {
     static APP:RefCell<Option<App>>=const { RefCell::new(None) };
     static ACTIONS:RefCell<Vec<SettingsAction>>=const { RefCell::new(Vec::new()) };
 }
+#[inline]
+fn now_us() -> u64 {
+    crate::runtime::clock::now_us()
+}
+#[inline]
 fn now() -> u64 {
-    static EPOCH: std::sync::OnceLock<(u64, std::time::Instant)> = std::sync::OnceLock::new();
-    let (base, start) =
-        EPOCH.get_or_init(|| (unsafe { GetTickCount64() }, std::time::Instant::now()));
-    base + start.elapsed().as_millis() as u64
+    crate::runtime::clock::now_ms()
 }
 fn post(id: u32) {
     let raw = TARGET.load(Ordering::Acquire);
@@ -181,6 +183,7 @@ struct App {
     sm: StateMachine,
     motion: ShellMotionModel,
     adaptive: crate::core::motion::Motion,
+    last_motion_state: crate::core::motion::MotionState,
     monitor: MonitorInfo,
     widgets: WidgetRuntime,
     services: Option<ServiceBundle>,
@@ -196,6 +199,7 @@ struct App {
     caps_on: bool,
     caps_down: bool,
     pressed: HitZone,
+    is_scrubbing: bool,
     compact_press: bool,
     blind_task_tap: bool,
     mouse_hook: HHOOK,
@@ -462,6 +466,7 @@ pub fn run() -> Result<(), String> {
         control_center: control_center::Host::default(),
         motion: Default::default(),
         adaptive: Default::default(),
+        last_motion_state: Default::default(),
         monitor,
         widgets: WidgetRuntime::production(),
         services,
@@ -476,6 +481,7 @@ pub fn run() -> Result<(), String> {
         caps_on: unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 },
         caps_down: false,
         pressed: HitZone::Outside,
+        is_scrubbing: false,
         compact_press: false,
         blind_task_tap: false,
         mouse_hook: HHOOK::default(),
@@ -618,20 +624,34 @@ unsafe fn pump(hwnd: HWND) -> Result<(), String> {
     });
     let result = loop {
         if let Some(timer) = &timer {
+            let mut quit = false;
+            let mut drained = 0usize;
+            while drained < 64 && PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                drained += 1;
+                if msg.message == WM_QUIT {
+                    quit = true;
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if quit {
+                break Ok(());
+            }
+            let t_now = now();
             let next = APP.with(|a| a.borrow().as_ref().unwrap().scheduler.next_deadline_ms());
-            if next.is_some_and(|t| t <= now()) {
+            if next.is_some_and(|deadline| deadline <= t_now) {
                 message(hwnd, WM_TIMER, WPARAM(SCHEDULER_TIMER), LPARAM(0));
                 continue;
             }
-            if let Err(err) = timer.wait(next.map(|t| t.saturating_sub(now()).max(1))) {
-                break Err(err.to_string());
-            }
-            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if drained > 0 {
                 continue;
             }
-            if msg.message == WM_QUIT {
-                break Ok(());
+            if let Err(err) = timer.wait(next.map(|deadline| deadline.saturating_sub(t_now).max(1)))
+            {
+                break Err(err.to_string());
             }
+            continue;
         } else {
             match GetMessageW(&mut msg, None, 0, 0).0 {
                 -1 => break Err(windows::core::Error::from_thread().to_string()),
@@ -757,15 +777,44 @@ impl App {
         }
         Ok(())
     }
+    fn current_motion_state(&self) -> crate::core::motion::MotionState {
+        let base = crate::core::motion::MotionState::from(self.sm.state());
+        if self.center_visible() {
+            base.with_control_center_page(self.control_center.panel.page as u8)
+        } else {
+            base
+        }
+    }
     fn draw(&mut self) -> bool {
         if self.batching {
             self.redraw |= self.frame_clock.request_render();
             return true;
         }
-        let t = now();
+        let t_us = now_us();
+        let t = crate::runtime::clock::us_to_ms(t_us);
+        let cur_motion_state = self.current_motion_state();
+        self.adaptive = self
+            .adaptive
+            .select(self.last_motion_state, cur_motion_state);
+        self.last_motion_state = cur_motion_state;
         let g = self.geometry();
-        if (self.motion.target_width() - g.metrics.width).abs() >= 0.01
-            || (self.motion.target_height() - g.metrics.height).abs() >= 0.01
+        let cur_target = self.motion.target_metrics();
+        let eff_sh = if g.shape == OverlayShape::Notch && g.visible {
+            g.metrics.shoulder
+        } else {
+            0.0
+        };
+        let eff_sh_h = if g.shape == OverlayShape::Notch && g.visible {
+            g.metrics.shoulder_height
+        } else {
+            0.0
+        };
+        if (cur_target.width - g.metrics.width).abs() >= 0.01
+            || (cur_target.height - g.metrics.height).abs() >= 0.01
+            || (cur_target.corner_radius - g.metrics.corner_radius).abs() >= 0.01
+            || (cur_target.shoulder - eff_sh).abs() >= 0.01
+            || (cur_target.shoulder_height - eff_sh_h).abs() >= 0.01
+            || (cur_target.top_gap - g.metrics.top_gap).abs() >= 0.01
         {
             let s = self.sm.state();
             self.motion.set_motion(self.adaptive);
@@ -783,6 +832,8 @@ impl App {
         let moving = !self.motion.is_settled(t);
         self.collapsing &= moving;
         let mut ui = widgets::snapshot_with_target(self.sm.state(), &g, &g, t);
+        ui.motion_state = cur_motion_state;
+        ui.is_scrubbing = self.is_scrubbing;
         if self.center_visible() {
             ui.control_center = Some(self.control_center.panel.view(self.sm.state()));
         }
@@ -807,6 +858,8 @@ impl App {
             focus.y -= g.local_body.y;
         }
         ui.focus = focus;
+        self.overlay.set_motion(self.adaptive);
+        self.overlay.set_frame_time_us(t_us);
         self.overlay.apply(&ui);
         let s_peek = self.sm.state();
         self.overlay.set_smart_peek_bridge(
@@ -832,12 +885,12 @@ impl App {
         let recovery_deadline = self
             .overlay
             .next_recovery_delay_ms()
-            .map(|delay_ms| now().saturating_add(delay_ms));
+            .map(|delay_ms| t.saturating_add(delay_ms));
         self.arm_shell(ShellTaskId::Recovery, recovery_deadline);
         let settle_deadline = self
             .overlay
             .compositor_pending_settle_delay_ms()
-            .map(|delay_ms| now().saturating_add(delay_ms));
+            .map(|delay_ms| t.saturating_add(delay_ms));
         self.arm_shell(ShellTaskId::CompositorSettle, settle_deadline);
         ok
     }
@@ -1061,7 +1114,7 @@ impl App {
     fn dispatch(&mut self, event: AppEvent) {
         let t = now();
         let prev = self.sm.state().visual_state;
-        let prior = self.sm.state().into();
+        let prior = self.current_motion_state();
         let previous_notice = self.sm.state().hud.clone();
         let note_was_editing = self.sm.state().notes.editing;
         let composer_was_open = self.sm.state().today_composer.is_open();
@@ -1082,9 +1135,12 @@ impl App {
         {
             self.pending_high_surrogate = None;
         }
-        self.adaptive = self.adaptive.select(prior, self.sm.state().into());
+        let next_motion_state = self.current_motion_state();
+        self.adaptive = self.adaptive.select(prior, next_motion_state);
+        self.last_motion_state = next_motion_state;
         if self.sm.state().hud != previous_notice && matches!(prev, VisualState::Hud) {
             self.pressed = HitZone::Outside;
+            self.is_scrubbing = false;
         }
         if fx.visual_changed
             || fx.track_changed

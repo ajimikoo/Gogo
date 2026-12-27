@@ -28,7 +28,7 @@ use windows::Storage::Streams::{
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 
-use crate::core::color::{accent_from_rgba, FALLBACK_ACCENT};
+use crate::core::color::{cover_wave_accent_from_rgba, FALLBACK_ACCENT};
 use crate::core::lyrics::make_track_key;
 use crate::core::model::{MediaSessionInfo, MediaTrack, Rgb};
 
@@ -543,7 +543,7 @@ impl Worker {
         let Some((w, h, rgba)) = decode_thumbnail_bytes(raw_bytes, &self.shared) else {
             return false;
         };
-        let accent = accent_from_rgba(&rgba, w, h);
+        let accent = cover_wave_accent_from_rgba(&rgba, w, h);
         if self.cover_lru.len() >= COVER_LRU_CAP {
             self.cover_lru.remove(0);
         }
