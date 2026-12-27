@@ -48,7 +48,6 @@ use windows::Win32::{
 mod audit;
 mod control_center;
 mod input;
-mod notes;
 #[derive(Clone, Copy)]
 struct PickerDrag {
     from: usize,
@@ -60,7 +59,6 @@ struct PickerDrag {
     tilt: f32,
     dragging: bool,
 }
-mod today;
 pub(crate) mod widgets;
 
 const MEDIA: u32 = WM_APP + 22;
@@ -69,7 +67,6 @@ const LYRICS: u32 = WM_APP + 24;
 const FOREGROUND: u32 = WM_APP + 20;
 const SETTINGS: u32 = WM_APP + 25;
 const UPDATE: u32 = WM_APP + 26;
-const TODAY: u32 = WM_APP + 29;
 const CONTROL_CENTER: u32 = WM_APP + 30;
 const OUTSIDE_CLICK: u32 = WM_APP + 27;
 const FOREGROUND_ACTIVATED: u32 = WM_APP + 28;
@@ -190,8 +187,6 @@ struct App {
     updater: UpdateBridge,
     last_update_attempt_sec: u64,
     settings: Option<SettingsHost>,
-    notes_host: notes::NotesHost,
-    today: today::Host,
     control_center: control_center::Host,
     overlay: crate::render::Backend,
     previous: HWND,
@@ -201,13 +196,10 @@ struct App {
     pressed: HitZone,
     is_scrubbing: bool,
     compact_press: bool,
-    blind_task_tap: bool,
     mouse_hook: HHOOK,
     focus: HitZone,
     hand: bool,
     last_wheel: u64,
-    task_wheel_accum: i32,
-    pending_high_surrogate: Option<u16>,
     suppress_until: u64,
     summon: u32,
     collapsing: bool,
@@ -224,8 +216,6 @@ struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        self.flush_note();
-        self.notes_host.listener = None;
         self.uninstall_outside_click_hook();
         self.disarm_native_timer();
     }
@@ -362,34 +352,12 @@ pub fn run() -> Result<(), String> {
         ..Default::default()
     };
     let mut settings_can_write = true;
-    let mut notes_host = notes::NotesHost::default();
     if !headless {
         s.config.language = detect_system_language();
         let first_launch = matches!(path.try_exists(), Ok(false));
         let loaded = load_settings_from_path(&path, &s.config);
         s.config = loaded.config;
         settings_can_write = loaded.can_write;
-        notes_host.path = crate::platform::notes_store::path();
-        match notes_host
-            .path
-            .as_deref()
-            .map(crate::platform::notes_store::load)
-        {
-            Some(Ok(text)) => s.notes.text = text.into(),
-            _ => s.notes.save = crate::core::notes::NoteSave::Failed,
-        }
-        let persisted_tasks = crate::platform::tasks_store::load_tasks();
-        s.tasks.replace_items(
-            persisted_tasks
-                .into_iter()
-                .map(|t| crate::core::tasks::TaskItem {
-                    id: t.id,
-                    title: t.title,
-                    done: t.done,
-                    due: t.due,
-                })
-                .collect(),
-        );
         // Seed first-run / pre-feature configs to the installed version so users
         // never see a false "New" badge on About before their first upgrade.
         if settings_can_write && s.config.last_seen_changelog_version.trim().is_empty() {
@@ -419,8 +387,6 @@ pub fn run() -> Result<(), String> {
         s.system_reduced_motion = is_system_reduced_motion_active();
         s.high_contrast = high_contrast();
     }
-    let today = today::Host::new(!headless);
-    today.project(&mut s);
     let mut simulate = click_test;
     for arg in &args {
         match arg.to_str() {
@@ -475,21 +441,16 @@ pub fn run() -> Result<(), String> {
         overlay,
         previous: HWND::default(),
         settings: None,
-        notes_host,
-        today,
         picker_drag: None,
         caps_on: unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 },
         caps_down: false,
         pressed: HitZone::Outside,
         is_scrubbing: false,
         compact_press: false,
-        blind_task_tap: false,
         mouse_hook: HHOOK::default(),
         focus: HitZone::Outside,
         hand: false,
         last_wheel: 0,
-        task_wheel_accum: 0,
-        pending_high_surrogate: None,
         suppress_until: now() + 1500,
         summon: registered_summon_message(),
         collapsing: false,
@@ -509,8 +470,6 @@ pub fn run() -> Result<(), String> {
     app.position()?;
     app.sync_tray();
     app.hotkey();
-    app.resume_today();
-    app.resume_clipboard();
     app.schedule();
     let result = if let Some(path) = recording {
         audit::record(&mut app, &path)
@@ -711,8 +670,8 @@ impl App {
             cfg.auto_hide_fullscreen || cfg.auto_hide_maximized,
             Ordering::Release,
         );
-        // Focusing the island itself (e.g., TaskInput or NoteEditor) must not clear
-        // active fullscreen/maximized suppression and strand the island open on Escape.
+        // Focusing the island itself must not clear active fullscreen/maximized suppression
+        // and strand the island open on Escape.
         if unsafe { GetForegroundWindow() } == self.hwnd
             && (self.sm.state().maximized_suppressed || self.sm.state().fullscreen_suppressed)
         {
@@ -838,9 +797,6 @@ impl App {
             ui.control_center = Some(self.control_center.panel.view(self.sm.state()));
         }
         ui.pressed = self.pressed;
-        if let Some(notes) = &mut ui.notes {
-            notes.keyboard_focus = self.focus;
-        }
         if let Some(d) = self.picker_drag.filter(|d| d.dragging && ui.mode_grid_open) {
             let positions = ui.grid_items.iter().map(|i| i.rect).collect::<Vec<_>>();
             let mut item = ui.grid_items.remove(d.from);
@@ -997,16 +953,6 @@ impl App {
                 None => self.scheduler.cancel(guard_key),
             };
         }
-        for (id, deadline) in [
-            (ShellTaskId::TodayBoundary, self.today_deadline(t)),
-            (ShellTaskId::CalendarSync, self.calendar_sync_deadline()),
-        ] {
-            let key = TaskKey::Shell(id);
-            changed |= match deadline {
-                Some(at) => self.scheduler.schedule(key, at, shell_task_priority(id)),
-                None => self.scheduler.cancel(key),
-            };
-        }
         if changed {
             self.rearm_scheduler(false);
         }
@@ -1085,10 +1031,9 @@ impl App {
     }
     pub(super) fn sync_settings_window(&self) {
         if let Some(win) = &self.settings {
-            win.apply(&widgets::settings_with_state(
+            win.apply(&widgets::settings_with_update(
                 &self.sm.state().config,
                 &self.updater.status(),
-                self.today.settings_state(),
             ));
         }
     }
@@ -1102,10 +1047,9 @@ impl App {
             .ok();
         }
         if let Some(win) = &mut self.settings {
-            win.apply(&widgets::settings_with_state(
+            win.apply(&widgets::settings_with_update(
                 &self.sm.state().config,
                 &self.updater.status(),
-                self.today.settings_state(),
             ));
             win.show_tab(tab);
             self.overlay.repair_z_order();
@@ -1116,25 +1060,8 @@ impl App {
         let prev = self.sm.state().visual_state;
         let prior = self.current_motion_state();
         let previous_notice = self.sm.state().hud.clone();
-        let note_was_editing = self.sm.state().notes.editing;
-        let composer_was_open = self.sm.state().today_composer.is_open();
         let fx = self.sm.handle_event(&event, t);
         self.sync_center();
-        if note_was_editing && (!self.sm.state().notes.editing || fx.open_settings || fx.exit) {
-            self.stop_note_editor();
-            self.ui_content_dirty = true;
-        }
-        if composer_was_open && !self.sm.state().today_composer.is_open() {
-            self.pending_high_surrogate = None;
-            self.restore_today_focus();
-            self.ui_content_dirty = true;
-        }
-        if !self.sm.state().tasks.input_focused
-            && !self.sm.state().notes.editing
-            && !self.sm.state().today_composer.is_open()
-        {
-            self.pending_high_surrogate = None;
-        }
         let next_motion_state = self.current_motion_state();
         self.adaptive = self.adaptive.select(prior, next_motion_state);
         self.last_motion_state = next_motion_state;
@@ -1195,20 +1122,6 @@ impl App {
             if fx.save_config {
                 sys.writer.request_save(&s.config);
             }
-            if fx.tasks_dirty {
-                let items: Vec<crate::platform::tasks_store::PersistedTask> = s
-                    .tasks
-                    .items
-                    .iter()
-                    .map(|t| crate::platform::tasks_store::PersistedTask {
-                        id: t.id,
-                        title: t.title.clone(),
-                        done: t.done,
-                        due: t.due,
-                    })
-                    .collect();
-                let _ = crate::platform::tasks_store::save_tasks(&items);
-            }
             if fx.sync_tray || fx.save_config {
                 self.sync_tray();
             }
@@ -1225,24 +1138,18 @@ impl App {
         }
         if let Some(win) = &mut self.settings {
             if fx.open_settings || fx.save_config {
-                win.apply(&widgets::settings_with_state(
+                win.apply(&widgets::settings_with_update(
                     &s.config,
                     &self.updater.status(),
-                    self.today.settings_state(),
                 ));
             }
             if fx.open_settings {
-                if s.panel_open && s.active_tab == PanelTab::Tasks {
-                    win.show_tab(SettingsTab::Today);
-                } else {
-                    win.show();
-                }
+                win.show();
                 self.overlay.repair_z_order();
             }
         }
         if fx.tab_changed || !s.panel_open {
             self.focus = HitZone::Outside;
-            self.task_wheel_accum = 0;
         }
         if fx.monitor_changed || matches!(event, SetScale(_)) {
             let _ = self.position();
@@ -1259,7 +1166,6 @@ impl App {
             || fx.hud_changed
             || fx.device_changed
             || fx.needs_redraw
-            || (note_was_editing && !s.notes.editing)
             || (fx.playback_ticked && s.panel_open)
         {
             let g = self.geometry();

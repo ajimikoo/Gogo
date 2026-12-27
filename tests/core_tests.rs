@@ -1390,10 +1390,7 @@ fn config_setters_and_reset_defaults_keep_language() {
         DEFAULT_HOVER_OPEN_DELAY_MS
     );
     sm.handle_event(&AppEvent::SetHoverOpenDelayMs(290), 5);
-    assert_eq!(
-        sm.state().config.hover_open_delay_ms,
-        DEFAULT_HOVER_OPEN_DELAY_MS
-    );
+    assert_eq!(sm.state().config.hover_open_delay_ms, 200);
     let _ = sm.handle_event(&AppEvent::SetShape(OverlayShape::Capsule), 10);
     let _ = sm.handle_event(&AppEvent::SetScale(PanelScale::Large), 20);
     let _ = sm.handle_event(&AppEvent::SetHideWhenIdle(true), 30);
@@ -1444,9 +1441,20 @@ fn surface_skin_and_hover_delay_normalize_to_supported_values() {
     sm.handle_event(&AppEvent::SetSurfaceSkin(SurfaceSkin::WarmPaper), 40);
     assert_eq!(sm.state().config.surface_skin, SurfaceSkin::WarmPaper);
 
-    for legacy_delay in [100, 200, 290, 500] {
-        sm.handle_event(&AppEvent::SetHoverOpenDelayMs(legacy_delay), 50);
-        assert_eq!(sm.state().config.hover_open_delay_ms, 60);
+    for (input_delay, expected_delay) in [
+        (0, 60),
+        (60, 60),
+        (80, 60),
+        (81, 100),
+        (100, 100),
+        (150, 100),
+        (151, 200),
+        (200, 200),
+        (290, 200),
+        (999, 200),
+    ] {
+        sm.handle_event(&AppEvent::SetHoverOpenDelayMs(input_delay), 50);
+        assert_eq!(sm.state().config.hover_open_delay_ms, expected_delay);
     }
 }
 
@@ -3536,89 +3544,24 @@ fn smart_peek_hover_works_in_both_hover_and_click_modes() {
 }
 
 #[test]
-fn notes_preserve_tabs_draft_and_viewports_through_hover_click_and_widget_switches() {
-    use gogoisland::core::notes::{NotesTab, VISIBLE_CLIPBOARD_ROWS};
-
-    for mode in [IslandOpenMode::Hover, IslandOpenMode::Click] {
-        let mut sm = StateMachine::default();
-        sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Notes, true), 0);
-        sm.state_mut().config.open_mode = mode;
-        let open = match mode {
-            IslandOpenMode::Hover => AppEvent::PointerHoverChanged(true),
-            IslandOpenMode::Click => AppEvent::CompactClicked,
-        };
-        sm.handle_event(&open, 10);
-        sm.handle_event(&AppEvent::SelectTab(PanelTab::Notes), 20);
-        assert!(sm.state().notes_visible());
-        assert!(!sm.state().notes.editing);
-
-        let notes = &mut sm.state_mut().notes;
-        notes.replace_selection("First line\nSecond line");
-        notes.scroll = 23.;
-        notes.editing = true;
-        notes.history.enabled = true;
-        for i in 0..=VISIBLE_CLIPBOARD_ROWS {
-            notes.history.record(format!("Item {i}"), i as u64);
-        }
-        notes.history.scroll_by(1);
-
-        if mode == IslandOpenMode::Hover {
-            sm.handle_event(&AppEvent::PointerHoverChanged(false), 100);
-            sm.tick(100 + HOVER_CLOSE_MS);
-        } else {
-            sm.handle_event(&AppEvent::ClickedOutside, 100);
-        }
-        assert!(!sm.state().notes_visible());
-        assert!(!sm.state().notes.editing);
-        sm.handle_event(&open, 1000);
-
-        sm.state_mut().notes.tab = NotesTab::Clipboard;
-        sm.handle_event(&AppEvent::SelectTab(PanelTab::Tasks), 1010);
-        sm.handle_event(&AppEvent::SelectTab(PanelTab::Notes), 1020);
-        sm.handle_event(&AppEvent::ToggleModeGrid, 1030);
-        sm.handle_event(&AppEvent::GridConfirmFocused, 1040);
-        sm.handle_event(&AppEvent::ClickedOutside, 1050);
-        sm.handle_event(&open, 1060);
-
-        let notes = &sm.state().notes;
-        assert!(sm.state().notes_visible());
-        assert_eq!(notes.tab, NotesTab::Clipboard);
-        assert_eq!(&*notes.text, "First line\nSecond line");
-        assert_eq!(notes.scroll, 23.);
-        assert_eq!(notes.history.scroll, 1);
-        assert!(!notes.editing);
-    }
-    let fresh = AppState::default().notes;
-    assert_eq!(fresh.tab, NotesTab::Note);
-    assert!(!fresh.history.enabled);
-    assert_eq!(fresh.history.visible().count(), 0);
-}
-
-#[test]
-fn picker_reaches_notes_and_control_center_by_keyboard_and_mouse() {
+fn picker_reaches_control_center_by_keyboard_and_mouse() {
     use gogoisland::shell::interaction::zone_activation_event;
 
     let mut sm = StateMachine::default();
+    assert_eq!(sm.state().grid_modes, DEFAULT_PICKER_ORDER);
     assert_eq!(
         sm.state().grid_modes,
-        [
-            PanelMode::Music,
-            PanelMode::Focus,
-            PanelMode::Today,
-            PanelMode::ControlCenter,
-        ]
+        [PanelMode::Music, PanelMode::Focus, PanelMode::ControlCenter]
     );
-    sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Notes, true), 0);
     sm.handle_event(&AppEvent::SummonFromKeyboard, 10);
     sm.handle_event(&AppEvent::ToggleModeGrid, 20);
-    assert_eq!(sm.state().grid_modes, DEFAULT_PICKER_ORDER);
     let g = compute_geometry_for_state(sm.state(), wa(), 1.);
-    let notes = g.grid_cells[3];
-    let zone = hit_test_local_dip(&g, notes.center_x(), notes.center_y(), PanelTab::Music);
-    assert_eq!(zone, HitZone::GridCell3);
+    let cc = g.grid_cells[2];
+    let zone = hit_test_local_dip(&g, cc.center_x(), cc.center_y(), PanelTab::Music);
+    assert_eq!(zone, HitZone::GridCell2);
     let select = zone_activation_event(zone, sm.state()).unwrap();
     sm.handle_event(&select, 30);
-    assert_eq!(sm.state().active_tab, PanelTab::Notes);
+    assert_eq!(sm.state().active_tab, PanelTab::ControlCenter);
 
     sm.handle_event(&AppEvent::SelectTab(PanelTab::Music), 40);
     sm.handle_event(&AppEvent::ToggleModeGrid, 50);

@@ -108,7 +108,6 @@ pub struct UiLayout {
     pub presets: [UiRect; 3],
     pub pomodoro_modes: [UiRect; 2],
     pub done_actions: [UiRect; 2],
-    pub task_clear_done: UiRect,
 }
 
 impl Default for UiLayout {
@@ -190,7 +189,6 @@ impl UiLayout {
             presets: g.presets.map(rel),
             pomodoro_modes: g.pomodoro_modes.map(rel),
             done_actions: g.done_actions.map(rel),
-            task_clear_done: rel(g.task_clear_done),
         }
     }
 }
@@ -400,24 +398,6 @@ pub mod visual_state {
 ///
 /// All geometry is expressed in logical surface DIPs relative to the fixed overlay
 /// canvas (`canvas_w` x `canvas_h`), matching `core::layout::OverlayGeometry`.
-#[derive(Clone, PartialEq)]
-pub struct NotesView {
-    pub(crate) state: crate::core::notes::NotesState,
-    pub(crate) rects: crate::core::layout::NotesRects,
-    pub(crate) body: crate::core::layout::RectDip,
-    pub(crate) now_ms: u64,
-    pub(crate) keyboard_focus: crate::core::layout::HitZone,
-}
-
-impl std::fmt::Debug for NotesView {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("NotesView")
-            .field("tab", &self.state.tab)
-            .finish_non_exhaustive()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
     pub(crate) control_center: Option<super::control_center::View>,
@@ -453,21 +433,8 @@ pub struct UiState {
     pub visual_state: i32,
     /// 0 Notch, 1 Capsule.
     pub shape: i32,
-    /// 0 Music, 1 Time, 2 Device, 3 Tasks, 4 Notes.
+    /// 0 Music, 1 Time, 2 Device, 3 ControlCenter.
     pub active_tab: i32,
-    pub compact_today: Option<crate::core::today::CompactToday>,
-    pub today: crate::core::layout::TodayRects,
-    pub today_tab: crate::core::today::TodayTab,
-    pub today_composer: crate::core::today::TodayComposer,
-    pub agenda: Vec<crate::core::today::Occurrence>,
-    pub agenda_scroll: usize,
-    pub agenda_max_scroll: usize,
-    pub agenda_now: i64,
-    pub calendar_syncing: bool,
-    pub calendar_status: Option<bool>,
-    pub calendar_synced_at: Option<i64>,
-    pub tasks: crate::core::tasks::TaskListState,
-    pub notes: Option<NotesView>,
 
     pub canvas_w: f32,
     pub canvas_h: f32,
@@ -576,19 +543,6 @@ impl Default for UiState {
             visual_state: visual_state::HIDDEN,
             shape: 0,
             active_tab: 0,
-            compact_today: None,
-            today: Default::default(),
-            today_tab: Default::default(),
-            today_composer: Default::default(),
-            agenda: Vec::new(),
-            agenda_scroll: 0,
-            agenda_max_scroll: 0,
-            agenda_now: 0,
-            calendar_syncing: false,
-            calendar_status: None,
-            calendar_synced_at: None,
-            tasks: Default::default(),
-            notes: None,
             canvas_w: 480.0,
             canvas_h: 272.0,
             body_x: 44.0,

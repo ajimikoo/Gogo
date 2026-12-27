@@ -17,7 +17,7 @@ use windows::{
     },
     UI::Composition::CompositionDrawingSurface,
 };
-use windows_numerics::{Matrix3x2, Vector2};
+use windows_numerics::Vector2;
 
 // Laguna Obsidian Dark v2 palette tokens for the retained compositor scene.
 pub(super) const SHELL_BLACK: Rgba = (0, 0, 0, 255);
@@ -192,33 +192,6 @@ pub(super) enum ElementId {
     ModeGridIcon(u8),
     ModeGridLabel(u8),
 
-    // Quick Tasks (Revision 2 — Zero Glow, Apple HIG)
-    TodayLabel(u8),
-    TodayPlate(u8),
-    TodayTabSelected,
-    TodayIcon(u8),
-    TodayComposerValue(u8),
-    TaskRowCheck(u8),
-    NotesTabSelected,
-    NotesTabLabel(u8),
-    NotesAction,
-    NotesCard,
-    NotesText,
-    NotesPlaceholder,
-    NotesStatus,
-    NotesFooter,
-    NotesEnable,
-    NotesEnableLabel,
-    NotesConsentTitle,
-    NotesConsentDetail,
-    NotesScroll,
-    ClipboardRowBg(u8),
-    ClipboardDivider(u8),
-    ClipboardPreview(u8),
-    ClipboardAge(u8),
-    ClipboardCopy(u8),
-    ClipboardDelete(u8),
-
     // HUD (Volume / Mute / Brightness)
     HudAvatar,
     HudAvatarContent,
@@ -274,8 +247,6 @@ impl ElementId {
                 | Self::FooterPill
                 | Self::FooterIcon(_)
                 | Self::FooterLiveDot
-                | Self::TodayTabSelected
-                | Self::NotesTabSelected
                 | Self::TimePresetUnderline
                 | Self::SeekTrack
                 | Self::SeekFill
@@ -301,10 +272,6 @@ impl ElementId {
 
     /// Ticking/changing numeric or clock labels that should repaint in-place on a
     /// dedicated layer surface rather than polluting the shared `SurfaceCache`.
-    pub(super) fn contains_note_content(self) -> bool {
-        matches!(self, Self::NotesText | Self::ClipboardPreview(_))
-    }
-
     pub(super) fn is_volatile_text(self) -> bool {
         matches!(
             self,
@@ -321,7 +288,6 @@ impl ElementId {
                 | Self::HudValue
                 | Self::HudPct
                 | Self::MusicVolPct
-                | Self::ClipboardPreview(_)
         )
     }
 }
@@ -358,10 +324,8 @@ pub(super) enum GlyphKind {
     Device,
     Check,
     Break,
-    Calendar,
     PickerMusic,
     PickerFocus,
-    PickerNotes,
     PickerControlCenter,
     Wifi,
     Bluetooth,
@@ -371,28 +335,8 @@ pub(super) enum GlyphKind {
     Headphones,
     PowerBolt,
     Gear,
-    MeetingCamera,
-    Flag,
-    Notes,
-    Copy,
     Plus,
     Minus,
-    ReturnArrow,
-    CheckCircle,
-    TaskRing { pct: u8, track_alpha: u8 },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct ComposerField {
-    pub text: String,
-    pub placeholder: String,
-    pub active: bool,
-    pub caret: usize,
-    pub selected: bool,
-    pub size: f32,
-    pub scale: f32,
-    pub placeholder_color: Rgba,
-    pub accent: Rgba,
 }
 
 #[derive(Clone, PartialEq)]
@@ -426,8 +370,6 @@ pub(super) enum Ink {
         radius: f32,
     },
     Glyph(GlyphKind, Rgba),
-    NoteText(crate::ui::note_layout::NoteText, Rgba),
-    ComposerField(ComposerField, Rgba),
 }
 
 impl Ink {
@@ -451,7 +393,7 @@ impl Ink {
         px_dim.hash(&mut h);
         ((dpi * 100.0).round() as u32).hash(&mut h);
         match self {
-            Self::Solid(_) | Self::NoteText(..) | Self::ComposerField(..) => return None,
+            Self::Solid(_) => return None,
             Self::Cover {
                 accent,
                 seed,
@@ -878,202 +820,6 @@ pub(super) fn paint_text_dc(
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
             DWRITE_MEASURING_MODE_NATURAL,
         );
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_composer_field_dc(
-    write: &IDWriteFactory,
-    dc: &ID2D1DeviceContext,
-    ox: f32,
-    oy: f32,
-    dim: (i32, i32),
-    field: &ComposerField,
-    color: Rgba,
-    dpi: f32,
-) -> Result<()> {
-    let scale = (field.scale * dpi).max(0.01);
-    let view_w = (dim.0 as f32 / scale).max(1.);
-    let view_h = (dim.1 as f32 / scale).max(1.);
-    let font_size = (field.size / field.scale.max(0.01)).max(8.);
-    let caret_w = 1.25;
-    let caret_pad = 1.5;
-    let inset_x = 2.0;
-    let inner_w = (view_w - inset_x).max(1.);
-    let rect = |left, top, right, bottom| D2D_RECT_F {
-        left,
-        top,
-        right,
-        bottom,
-    };
-    unsafe {
-        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        dc.SetTransform(&(Matrix3x2::scale(scale, scale) * Matrix3x2::translation(ox, oy)));
-        dc.PushAxisAlignedClip(&rect(0., 0., view_w, view_h), D2D1_ANTIALIAS_MODE_ALIASED);
-        let fmt = write.CreateTextFormat(
-            windows::core::w!("Segoe UI Variable"),
-            None,
-            DWRITE_FONT_WEIGHT_REGULAR,
-            DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            font_size,
-            windows::core::w!(""),
-        )?;
-        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-        let caret_x = if field.text.is_empty() {
-            if !field.placeholder.is_empty() {
-                let ph_x = if field.active {
-                    inset_x + caret_w + 2.0
-                } else {
-                    inset_x
-                };
-                let wide: Vec<u16> = field.placeholder.encode_utf16().collect();
-                let brush = dc.CreateSolidColorBrush(&d2d_color(field.placeholder_color), None)?;
-                dc.DrawText(
-                    &wide,
-                    &fmt,
-                    &rect(ph_x, 0., view_w, view_h),
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-            inset_x
-        } else {
-            let wide: Vec<u16> = field.text.encode_utf16().collect();
-            let layout = write.CreateTextLayout(&wide, &fmt, 65536., view_h)?;
-            let mut text_metrics = DWRITE_TEXT_METRICS::default();
-            layout.GetMetrics(&mut text_metrics)?;
-            let text_w = text_metrics.widthIncludingTrailingWhitespace.max(0.);
-            let caret_byte = field.caret.min(field.text.len());
-            let mut safe_byte = caret_byte;
-            while safe_byte > 0 && !field.text.is_char_boundary(safe_byte) {
-                safe_byte -= 1;
-            }
-            let caret_utf16 = field.text[..safe_byte].encode_utf16().count() as u32;
-            let mut pt_x = 0.0;
-            let mut pt_y = 0.0;
-            let mut hit = DWRITE_HIT_TEST_METRICS::default();
-            layout.HitTestTextPosition(caret_utf16, false, &mut pt_x, &mut pt_y, &mut hit)?;
-            let raw_caret_x = if safe_byte >= field.text.len() {
-                text_w
-            } else {
-                pt_x.max(0.)
-            };
-            let max_visible = (inner_w - caret_w - caret_pad).max(1.);
-            let scroll_x = if field.active {
-                (raw_caret_x - max_visible).max(0.)
-            } else {
-                0.0
-            };
-            if field.active && field.selected {
-                let sel_h = (font_size * 1.35).min((view_h - 4.).max(4.));
-                let sel_top = (view_h - sel_h) * 0.5;
-                let sel_brush = dc.CreateSolidColorBrush(
-                    &d2d_color((field.accent.0, field.accent.1, field.accent.2, 64)),
-                    None,
-                )?;
-                let sel_left = (inset_x - scroll_x).max(0.);
-                let sel_right = (inset_x + text_w - scroll_x).clamp(sel_left, view_w);
-                dc.FillRectangle(
-                    &rect(sel_left, sel_top, sel_right, sel_top + sel_h),
-                    &sel_brush,
-                );
-            }
-            let brush = dc.CreateSolidColorBrush(&d2d_color(color), None)?;
-            dc.DrawTextLayout(
-                Vector2 {
-                    x: inset_x - scroll_x,
-                    y: 0.,
-                },
-                &layout,
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-            );
-            (inset_x + raw_caret_x - scroll_x).clamp(inset_x, view_w - caret_w)
-        };
-        if field.active {
-            let caret_h = (font_size * 1.25).min((view_h - 6.).max(4.));
-            let top = (view_h - caret_h) * 0.5;
-            let cursor = dc.CreateSolidColorBrush(&d2d_color(field.accent), None)?;
-            dc.FillRectangle(
-                &rect(caret_x, top, caret_x + caret_w, top + caret_h),
-                &cursor,
-            );
-        }
-        dc.PopAxisAlignedClip();
-        dc.SetTransform(&Matrix3x2::identity());
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_note_dc(
-    write: &IDWriteFactory,
-    dc: &ID2D1DeviceContext,
-    ox: f32,
-    oy: f32,
-    dim: (i32, i32),
-    note: &crate::ui::note_layout::NoteText,
-    color: Rgba,
-    dpi: f32,
-) -> Result<()> {
-    use crate::ui::note_layout::{NoteLayout, LINE_HEIGHT};
-    let scale = (note.scale * dpi).max(0.01);
-    let view_h = dim.1 as f32 / scale;
-    let view_w = dim.0 as f32 / scale;
-    let layout = NoteLayout::new(write, &note.text, note.width)?;
-    let max_scroll = layout.max_scroll(view_h);
-    let scroll = note.scroll.clamp(0., max_scroll);
-    let rect = |left, top, right, bottom| D2D_RECT_F {
-        left,
-        top,
-        right,
-        bottom,
-    };
-    let selection = layout.selection_rects(note.selection.clone());
-    let caret = note.caret.map(|byte| layout.caret_point(byte));
-    unsafe {
-        let text = dc.CreateSolidColorBrush(&d2d_color(color), None)?;
-        let highlight = dc.CreateSolidColorBrush(&d2d_color((10, 132, 255, 88)), None)?;
-        let cursor = dc.CreateSolidColorBrush(&d2d_color((10, 132, 255, 255)), None)?;
-        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        dc.SetTransform(&(Matrix3x2::scale(scale, scale) * Matrix3x2::translation(ox, oy)));
-        dc.PushAxisAlignedClip(&rect(0., 0., view_w, view_h), D2D1_ANTIALIAS_MODE_ALIASED);
-        for area in selection {
-            let top = area.top - scroll;
-            dc.FillRectangle(
-                &rect(
-                    area.left,
-                    top,
-                    area.left + area.width.max(2.),
-                    top + area.height,
-                ),
-                &highlight,
-            );
-        }
-        dc.DrawTextLayout(
-            Vector2 { x: 0., y: -scroll },
-            &layout.native,
-            &text,
-            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-        );
-        if let Some((x, y)) = caret {
-            let x = x.clamp(0., (view_w - 1.3).max(0.));
-            let y = y - scroll;
-            dc.FillRectangle(&rect(x, y + 3., x + 1.3, y + LINE_HEIGHT - 3.), &cursor);
-        }
-        if max_scroll > 0. {
-            let thumb_h = (view_h * view_h / (view_h + max_scroll))
-                .max(10.)
-                .min(view_h);
-            let y = (view_h - thumb_h) * scroll / max_scroll;
-            dc.FillRectangle(&rect(view_w - 1.5, y, view_w, y + thumb_h), &highlight);
-        }
-        dc.PopAxisAlignedClip();
-        dc.SetTransform(&Matrix3x2::identity());
     }
     Ok(())
 }
@@ -1892,46 +1638,6 @@ pub(super) fn paint_glyph_dc(
                 quad24((7.0, 3.0), (5.0, 5.0), (7.0, 7.0), sw24)?;
                 quad24((12.0, 3.0), (10.0, 5.0), (12.0, 7.0), sw24)?;
             }
-            GlyphKind::Notes => {
-                let outline = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: p24(4., 4.).x,
-                        top: p24(4., 4.).y,
-                        right: p24(20., 20.).x,
-                        bottom: p24(20., 20.).y,
-                    },
-                    radiusX: 3. * u,
-                    radiusY: 3. * u,
-                };
-                dc.DrawRoundedRectangle(&outline, &brush, sw24, None);
-                stroke24(&[(8., 10.), (16., 10.)], false, sw24)?;
-                stroke24(&[(8., 14.), (13., 14.)], false, sw24)?;
-            }
-            GlyphKind::Copy => {
-                let copy = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: p24(8., 8.).x,
-                        top: p24(8., 8.).y,
-                        right: p24(21., 21.).x,
-                        bottom: p24(21., 21.).y,
-                    },
-                    radiusX: 2.5 * u,
-                    radiusY: 2.5 * u,
-                };
-                dc.DrawRoundedRectangle(&copy, &brush, sw24, None);
-                stroke24(
-                    &[
-                        (4., 16.),
-                        (3., 14.),
-                        (3., 5.),
-                        (5., 3.),
-                        (14., 3.),
-                        (16., 4.),
-                    ],
-                    false,
-                    sw24,
-                )?;
-            }
             GlyphKind::PickerMusic => {
                 let sw = 1.45 * u;
                 for (x, y) in [(7.5, 18.), (15., 16.)] {
@@ -1959,17 +1665,6 @@ pub(super) fn paint_glyph_dc(
                     None,
                 );
                 stroke24(&[(12., 4.), (12., 12.), (20., 12.)], false, 1.45 * u)?;
-            }
-            GlyphKind::PickerNotes => {
-                let sw = u;
-                stroke24(
-                    &[(2.5, 2.5), (21.5, 2.5), (21.5, 21.5), (2.5, 21.5)],
-                    true,
-                    sw,
-                )?;
-                for y in [7.25, 12., 16.75] {
-                    stroke24(&[(2.5, y), (21.5, y)], false, sw)?;
-                }
             }
             GlyphKind::PickerControlCenter => {
                 for (y, knob) in [(7., 9.), (17., 15.)] {
@@ -2064,164 +1759,10 @@ pub(super) fn paint_glyph_dc(
                     None,
                 );
             }
-            GlyphKind::MeetingCamera => {
-                let rect = |left, top, right, bottom| D2D_RECT_F {
-                    left: p24(left, top).x,
-                    top: p24(left, top).y,
-                    right: p24(right, bottom).x,
-                    bottom: p24(right, bottom).y,
-                };
-                dc.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: rect(2., 5., 16., 19.),
-                        radiusX: 2. * u,
-                        radiusY: 2. * u,
-                    },
-                    &brush,
-                );
-                let path = factory.CreatePathGeometry()?;
-                let sink = path.Open()?;
-                use windows::Win32::Graphics::Direct2D::Common::{
-                    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-                };
-                sink.BeginFigure(p24(17., 9.), D2D1_FIGURE_BEGIN_FILLED);
-                sink.AddLine(p24(23., 6.));
-                sink.AddLine(p24(23., 18.));
-                sink.AddLine(p24(17., 15.));
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                sink.Close()?;
-                dc.FillGeometry(&path, &brush, None);
-            }
-            GlyphKind::Flag => {
-                stroke24(&[(5., 21.), (5., 3.)], false, 1.6 * u)?;
-                dc.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: p24(5., 3.).x,
-                            top: p24(5., 3.).y,
-                            right: p24(20., 13.).x,
-                            bottom: p24(20., 13.).y,
-                        },
-                        radiusX: 1.7 * u,
-                        radiusY: 1.7 * u,
-                    },
-                    &brush,
-                );
-            }
-            GlyphKind::Calendar => {
-                let sw = u.max(dpi);
-                dc.DrawRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: p24(2., 4.).x,
-                            top: p24(2., 4.).y,
-                            right: p24(22., 22.).x,
-                            bottom: p24(22., 22.).y,
-                        },
-                        radiusX: 4. * u,
-                        radiusY: 4. * u,
-                    },
-                    &brush,
-                    sw,
-                    None,
-                );
-                stroke24(&[(2., 10.), (22., 10.)], false, sw)?;
-                stroke24(&[(7., 2.), (7., 6.)], false, 1.5 * sw)?;
-                stroke24(&[(17., 2.), (17., 6.)], false, 1.5 * sw)?;
-                dc.FillRectangle(
-                    &D2D_RECT_F {
-                        left: p24(7., 13.).x,
-                        top: p24(7., 13.).y,
-                        right: p24(11., 17.).x,
-                        bottom: p24(11., 17.).y,
-                    },
-                    &brush,
-                );
-            }
             GlyphKind::Plus => {
                 let sw = (1.9 * u).max(1.25 * dpi);
                 stroke24(&[(12.0, 5.0), (12.0, 19.0)], false, sw)?;
                 stroke24(&[(5.0, 12.0), (19.0, 12.0)], false, sw)?;
-            }
-            GlyphKind::ReturnArrow => {
-                let sw = (1.9 * u).max(1.2 * dpi);
-                stroke24(&[(18.5, 6.0), (18.5, 14.0), (5.5, 14.0)], false, sw)?;
-                stroke24(&[(9.5, 10.0), (5.5, 14.0), (9.5, 18.0)], false, sw)?;
-            }
-            GlyphKind::CheckCircle => {
-                // Solid green circle with crisp white checkmark — ZERO outer halo glow.
-                let r = s * 0.5;
-                dc.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 { x: cx, y: cy },
-                        radiusX: r,
-                        radiusY: r,
-                    },
-                    &brush,
-                );
-                let lum = 0.2126 * (color.0 as f32 / 255.)
-                    + 0.7152 * (color.1 as f32 / 255.)
-                    + 0.0722 * (color.2 as f32 / 255.);
-                let check_rgba = if lum > 0.45 { (12, 12, 14, 255) } else { WHITE };
-                let white_brush = dc.CreateSolidColorBrush(&d2d_color(check_rgba), None)?;
-                let check_sw = (2.15 * u).max(1.35 * dpi);
-                let path = factory.CreatePathGeometry()?;
-                let sink = path.Open()?;
-                sink.BeginFigure(p24(7.2, 12.3), D2D1_FIGURE_BEGIN_HOLLOW);
-                sink.AddLine(p24(10.5, 15.6));
-                sink.AddLine(p24(16.9, 8.8));
-                sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                sink.Close()?;
-                dc.DrawGeometry(&path, &white_brush, check_sw, &round);
-            }
-            GlyphKind::TaskRing { pct, track_alpha } => {
-                // Monochrome circular progress ring (21 DIP outer, 2.5 DIP stroke).
-                let ring_sw = (2.5 / 21.0) * s;
-                let r = (s * 0.5 - ring_sw * 0.5).max(1.0);
-                let track_rgba = (color.0, color.1, color.2, track_alpha);
-                let track_brush = dc.CreateSolidColorBrush(&d2d_color(track_rgba), None)?;
-                dc.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 { x: cx, y: cy },
-                        radiusX: r,
-                        radiusY: r,
-                    },
-                    &track_brush,
-                    ring_sw,
-                    None,
-                );
-                if pct >= 100 {
-                    dc.DrawEllipse(
-                        &D2D1_ELLIPSE {
-                            point: Vector2 { x: cx, y: cy },
-                            radiusX: r,
-                            radiusY: r,
-                        },
-                        &brush,
-                        ring_sw,
-                        None,
-                    );
-                } else if pct > 0 {
-                    let steps = 40usize;
-                    let sweep = 3.6 * pct as f32;
-                    let path = factory.CreatePathGeometry()?;
-                    let sink = path.Open()?;
-                    for i in 0..=steps {
-                        let a = (-90.0 + sweep * i as f32 / steps as f32).to_radians();
-                        let pt = Vector2 {
-                            x: cx + r * a.cos(),
-                            y: cy + r * a.sin(),
-                        };
-                        if i == 0 {
-                            sink.BeginFigure(pt, D2D1_FIGURE_BEGIN_HOLLOW);
-                        } else {
-                            sink.AddLine(pt);
-                        }
-                    }
-                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                    sink.Close()?;
-                    dc.DrawGeometry(&path, &brush, ring_sw, &round);
-                }
             }
         }
     }

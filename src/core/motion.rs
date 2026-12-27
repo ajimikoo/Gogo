@@ -7,8 +7,6 @@
 use super::layout::{dip_to_px_rect, OverlayGeometry, RectDip, StateMetricsDip};
 use super::model::{AppState, HudKind, PanelMode, PomodoroMode};
 use super::model::{OverlayShape, VisualState};
-use super::notes::NotesTab;
-use super::today::{CompactToday, TodayComposer, TodayTab};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Profile {
@@ -43,35 +41,8 @@ impl Profile {
     pub const CLOSE: Self = Self::new([560., 0.92, 100., 0., 0.4, 18., 155., 75., 100.]);
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum ComposerMotion {
-    #[default]
-    None,
-    Task,
-    TaskPicker,
-    Event,
-    EventPicker,
-}
-
-impl From<&TodayComposer> for ComposerMotion {
-    fn from(composer: &TodayComposer) -> Self {
-        match composer {
-            TodayComposer::None => Self::None,
-            TodayComposer::Task { picker: None, .. } => Self::Task,
-            TodayComposer::Task {
-                picker: Some(_), ..
-            } => Self::TaskPicker,
-            TodayComposer::Event { picker: None, .. } => Self::Event,
-            TodayComposer::Event {
-                picker: Some(_), ..
-            } => Self::EventPicker,
-        }
-    }
-}
-
 fn hash_compact_label(s: &AppState) -> u64 {
-    if s.visual_state != VisualState::CompactMusic || s.compact_today().is_some() || s.timer.running
-    {
+    if s.visual_state != VisualState::CompactMusic || s.timer.running {
         return 0;
     }
     let Some(media) = s.media.as_ref() else {
@@ -113,12 +84,8 @@ pub struct MotionState {
     playing: bool,
     running: bool,
     inline: bool,
-    today_tab: TodayTab,
-    today_composer: ComposerMotion,
     control_center_page: u8,
     control_center_height: u16,
-    notes_tab: NotesTab,
-    compact_today: Option<CompactToday>,
     compact_label_hash: u64,
 }
 impl MotionState {
@@ -150,14 +117,8 @@ impl From<&AppState> for MotionState {
             playing: s.media.as_ref().is_some_and(|m| m.playing),
             running: s.timer.running,
             inline: s.music_volume_open,
-            today_tab: s.today_tab,
-            today_composer: ComposerMotion::from(&s.today_composer),
             control_center_page: 0,
             control_center_height,
-            notes_tab: s.notes.tab,
-            compact_today: (s.visual_state == VisualState::CompactMusic)
-                .then(|| s.compact_today())
-                .flatten(),
             compact_label_hash: hash_compact_label(s),
         }
     }
@@ -194,13 +155,9 @@ impl Motion {
     pub fn select(self, prev: MotionState, next: MotionState) -> Self {
         use HudKind::*;
         let page = prev.page != next.page;
-        let layout_switch = prev.today_tab != next.today_tab
-            || prev.notes_tab != next.notes_tab
-            || prev.today_composer != next.today_composer
-            || prev.control_center_page != next.control_center_page
+        let layout_switch = prev.control_center_page != next.control_center_page
             || prev.control_center_height != next.control_center_height;
-        let compact_morph = prev.compact_today != next.compact_today
-            || prev.compact_label_hash != next.compact_label_hash;
+        let compact_morph = prev.compact_label_hash != next.compact_label_hash;
         let profile = if let Some(kind) = next.notice {
             if prev.notice == next.notice {
                 return self;
@@ -534,43 +491,19 @@ mod adaptive_tests {
     #[test]
     fn layout_and_compact_changes_pick_fluid_motion_instead_of_stale_hud_rate() {
         use crate::core::model::{LyricsStatus, MediaTrack};
-        use crate::core::today::TodayComposer;
 
-        let mut s = AppState {
-            visual_state: VisualState::Expanded,
-            active_mode: PanelMode::Today,
-            ..Default::default()
-        };
         let stale_hud = Motion {
             profile: Profile::RESPONSIVE,
             rate: 48.0,
             slow: false,
         };
-        let prev = MotionState::from(&s);
-
-        // Today tab change
-        s.today_tab = TodayTab::Tasks;
-        let next = MotionState::from(&s);
-        let m = stale_hud.select(prev, next);
-        assert_eq!((m.profile, m.rate), (Profile::BALANCED, 23.5));
-
-        // Today composer open + picker open
-        let prev = next;
-        s.today_composer = TodayComposer::open_task(None, "Demo".into(), None);
-        let next = MotionState::from(&s);
-        let m = stale_hud.select(prev, next);
-        assert_eq!((m.profile, m.rate), (Profile::BALANCED, 23.5));
-
-        // Notes tab change
-        s.active_mode = PanelMode::Notes;
-        let prev = MotionState::from(&s);
-        s.notes.tab = NotesTab::Clipboard;
-        let next = MotionState::from(&s);
-        let m = stale_hud.select(prev, next);
-        assert_eq!((m.profile, m.rate), (Profile::BALANCED, 23.5));
 
         // Control Center page and height change
-        s.active_mode = PanelMode::ControlCenter;
+        let mut s = AppState {
+            visual_state: VisualState::Expanded,
+            active_mode: PanelMode::ControlCenter,
+            ..Default::default()
+        };
         let prev = MotionState::from(&s).with_control_center_page(0);
         s.control_center_height_dip = 202.0;
         let next = MotionState::from(&s).with_control_center_page(2);

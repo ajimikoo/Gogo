@@ -24,10 +24,8 @@ mod content;
 mod control_center;
 pub mod counters;
 mod d2d;
-mod notes;
 mod region;
 mod shell;
-mod today;
 mod widgets;
 
 pub use capture::{query_dwm_timing_info, CaptureProvenance};

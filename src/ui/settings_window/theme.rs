@@ -27,6 +27,7 @@ pub(super) struct SettingsPalette {
     pub(super) accent: u32,
     pub(super) accent_hover: u32,
     pub(super) accent_down: u32,
+    pub(super) link_text: u32,
     pub(super) text_strong: u32,
     pub(super) text_primary: u32,
     pub(super) text_section: u32,
@@ -67,12 +68,13 @@ impl SettingsPalette {
         accent: 0x0A84FF,
         accent_hover: 0x2693FF,
         accent_down: 0x006CE0,
+        link_text: 0x409CFF,
         text_strong: 0xFFFFFF,
         text_primary: 0xF5F5F7,
         text_section: 0xD1D1D6,
         text_secondary: 0x8E8E93,
-        text_muted: 0x98989D,
-        text_ver: 0x6E6E73,
+        text_muted: 0xAEAEB2,
+        text_ver: 0x8E8E93,
         text_disabled: 0x636366,
         green: 0x30D158,
         amber: 0xFFBC70,
@@ -106,6 +108,7 @@ impl SettingsPalette {
         accent: 0x007AFF,
         accent_hover: 0x0066D6,
         accent_down: 0x0055B3,
+        link_text: 0x0066D6,
         text_strong: 0x1D1D1F,
         text_primary: 0x1D1D1F,
         text_section: 0x3A3A3C,
@@ -236,6 +239,39 @@ mod tests {
         assert_eq!(light.text_primary, 0x1D1D1F);
         assert_eq!(light.text_section, 0x3A3A3C);
         assert_eq!(light.text_secondary, 0x6E6E73);
+    }
+
+    #[test]
+    fn dark_mode_text_and_link_tokens_pass_wcag_aa() {
+        fn rel_luminance(rgb: u32) -> f64 {
+            let chan = |shift: u32| {
+                let s = ((rgb >> shift) & 0xff) as f64 / 255.0;
+                if s <= 0.03928 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * chan(16) + 0.7152 * chan(8) + 0.0722 * chan(0)
+        }
+        fn contrast(fg: u32, bg: u32) -> f64 {
+            let (l1, l2) = (rel_luminance(fg), rel_luminance(bg));
+            let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+            (hi + 0.05) / (lo + 0.05)
+        }
+
+        let dark = SettingsPalette::for_light(false);
+        assert_eq!(dark.text_ver, 0x8E8E93);
+        assert_eq!(dark.text_muted, 0xAEAEB2);
+        assert_eq!(dark.link_text, 0x409CFF);
+        assert!(contrast(dark.text_ver, dark.sidebar) >= 4.5);
+        assert!(contrast(dark.text_muted, dark.card) >= 4.5);
+        assert!(contrast(dark.text_muted, dark.seg_track_solid()) >= 4.5);
+        assert!(contrast(dark.link_text, dark.card) >= 4.5);
+
+        let light = SettingsPalette::for_light(true);
+        assert_eq!(light.link_text, 0x0066D6);
+        assert!(contrast(light.link_text, light.card) >= 4.5);
     }
 
     #[test]

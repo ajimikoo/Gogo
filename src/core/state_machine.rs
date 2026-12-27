@@ -12,7 +12,7 @@ use super::model::{
     PanelTab, RemoteCmd, VisualState,
 };
 use super::model::{
-    PomodoroMode, DEFAULT_HOVER_OPEN_DELAY_MS, DEFAULT_WIDGET_ORDER, WIDGET_ORDERS,
+    normalize_hover_open_delay_ms, PomodoroMode, DEFAULT_WIDGET_ORDER, WIDGET_ORDERS,
 };
 
 pub const HOVER_CLOSE_MS: u64 = 300;
@@ -159,14 +159,6 @@ impl StateMachine {
                     || self.state.power_visible()
                     || (self.state.config.lyrics_enabled && self.state.media.is_some())
                     || self.state.media.as_ref().is_some_and(|m| m.playing)
-                    || self.state.compact_today().is_some_and(|activity| {
-                        !self.state.config.hide_when_idle
-                            || matches!(
-                                activity,
-                                super::today::CompactToday::Join
-                                    | super::today::CompactToday::Agenda
-                            )
-                    })
                 {
                     return VisualState::CompactMusic;
                 }
@@ -183,17 +175,7 @@ impl StateMachine {
         if self.state.hud.is_some() {
             return VisualState::Hud;
         }
-        if self.state.timer.running
-            || self.state.power_visible()
-            || self.state.media.is_some()
-            || self.state.compact_today().is_some_and(|activity| {
-                !self.state.config.hide_when_idle
-                    || matches!(
-                        activity,
-                        super::today::CompactToday::Join | super::today::CompactToday::Agenda
-                    )
-            })
-        {
+        if self.state.timer.running || self.state.power_visible() || self.state.media.is_some() {
             return VisualState::CompactMusic;
         }
         // PRD idle rule: paused media with no active HUD/panel yields Idle/Hidden.
@@ -306,10 +288,6 @@ impl StateMachine {
         self.state.grid_modes = self.state.config.enabled_picker_modes();
         if !self.state.grid_modes.contains(&self.state.active_mode) {
             let fallback = self.state.grid_modes[0];
-            if self.state.active_mode == PanelMode::Today {
-                self.state.tasks.input_focused = false;
-                self.state.today_composer = super::today::TodayComposer::None;
-            }
             if self.state.active_mode == PanelMode::Music {
                 self.state.music_volume_open = false;
             }
@@ -343,10 +321,6 @@ impl StateMachine {
         if self.state.active_mode != mode {
             self.control_center_return =
                 (mode == PanelMode::ControlCenter).then_some(self.state.active_mode);
-            if mode != PanelMode::Today {
-                self.state.tasks.input_focused = false;
-                self.state.today_composer = super::today::TodayComposer::None;
-            }
             fx.mode_switch_dir = if from_grid {
                 0
             } else if self.state.grid_focus_idx
@@ -454,17 +428,12 @@ impl StateMachine {
         }
         let next = self.resolve_visual_state();
         self.state.visual_state = next;
-        if !self.state.notes_visible() {
-            self.state.notes.editing = false;
-        }
         if next != VisualState::Expanded || self.state.mode_grid_open {
             self.state.pages_until = None;
         }
         if !self.state.panel_open {
             self.state.music_volume_open = false;
             self.state.mode_grid_open = false;
-            self.state.tasks.input_focused = false;
-            self.state.today_composer = super::today::TodayComposer::None;
         }
         if prev != next {
             effects.visual_changed = true;
@@ -478,8 +447,6 @@ impl StateMachine {
         if active {
             self.state.panel_open = false;
             self.state.panel_pinned = false;
-            self.state.tasks.input_focused = false;
-            self.state.today_composer = super::today::TodayComposer::None;
             self.state.hover_inside = false;
             self.state.hovered_zone = crate::core::layout::HitZone::Outside;
             self.state.fullscreen_peeked = false;
@@ -677,8 +644,6 @@ impl StateMachine {
                 self.state.config.language = *language;
                 self.state.hud = None;
                 self.state.music_volume_open = false;
-                self.state.tasks.input_focused = false;
-                self.state.today_composer = super::today::TodayComposer::None;
                 self.state.lyrics = LyricsState::default();
                 self.state.active_lyric_idx = -1;
                 self.hover_leave_deadline_ms = None;
@@ -701,8 +666,6 @@ impl StateMachine {
                     if self.state.tray_paused {
                         self.state.panel_open = false;
                         self.state.panel_pinned = false;
-                        self.state.tasks.input_focused = false;
-                        self.state.today_composer = super::today::TodayComposer::None;
                         self.state.hover_inside = false;
                         self.state.hud = None;
                         self.hover_leave_deadline_ms = None;
@@ -783,10 +746,11 @@ impl StateMachine {
                     fx.save_config = true;
                 }
             }
-            AppEvent::SetHoverOpenDelayMs(_) => {
-                let normalized = DEFAULT_HOVER_OPEN_DELAY_MS;
+            AppEvent::SetHoverOpenDelayMs(ms) => {
+                let normalized = normalize_hover_open_delay_ms(*ms);
                 if self.state.config.hover_open_delay_ms != normalized {
                     self.state.config.hover_open_delay_ms = normalized;
+                    fx.hover_changed = true;
                     fx.save_config = true;
                 }
             }
@@ -804,8 +768,6 @@ impl StateMachine {
                         self.state.mode_grid_open = false;
                         self.state.grid_keyboard_focus = false;
                         self.state.music_volume_open = false;
-                        self.state.tasks.input_focused = false;
-                        self.state.today_composer = super::today::TodayComposer::None;
                     } else {
                         self.state.fullscreen_peeked = true;
                         self.sync_projected_position(now_ms);
@@ -908,7 +870,6 @@ impl StateMachine {
                         } else if self.state.fullscreen_peeked
                             && !self.state.panel_open
                             && !self.state.panel_pinned
-                            && !self.state.today_composer.is_open()
                         {
                             self.peek_retract_deadline_ms =
                                 Some(now_ms.saturating_add(PEEK_RETRACT_MS));
@@ -935,7 +896,7 @@ impl StateMachine {
                                 self.sync_projected_position(now_ms);
                             }
                         }
-                    } else if !self.state.today_composer.is_open() {
+                    } else {
                         if self.state.panel_open && !self.state.panel_pinned {
                             self.hover_leave_deadline_ms =
                                 Some(now_ms.saturating_add(HOVER_CLOSE_MS));
@@ -958,10 +919,7 @@ impl StateMachine {
                             self.sync_projected_position(now_ms);
                         }
                     }
-                } else if self.state.panel_open
-                    && !self.state.panel_pinned
-                    && !self.state.today_composer.is_open()
-                {
+                } else if self.state.panel_open && !self.state.panel_pinned {
                     self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
                 }
             }
@@ -1017,8 +975,6 @@ impl StateMachine {
                     self.state.mode_grid_open = false;
                     self.state.grid_keyboard_focus = false;
                     self.state.music_volume_open = false;
-                    self.state.tasks.input_focused = false;
-                    self.state.today_composer = super::today::TodayComposer::None;
                     fx.restore_previous_focus = true;
                 } else {
                     self.state.panel_open = true;
@@ -1040,22 +996,6 @@ impl StateMachine {
                         self.state.timer.reset_to_configured(now_ms);
                     }
                     fx.hud_changed = true;
-                    return;
-                }
-                if self.state.notes.editing {
-                    self.state.notes.editing = false;
-                    fx.needs_redraw = true;
-                    return;
-                }
-                if self.state.today_composer.is_open() {
-                    self.state.today_composer = super::today::TodayComposer::None;
-                    fx.visual_changed = true;
-                    fx.needs_redraw = true;
-                    return;
-                }
-                if self.state.tasks.input_focused {
-                    self.state.tasks.input_focused = false;
-                    fx.needs_redraw = true;
                     return;
                 }
                 if self.state.presets_open {
@@ -1098,8 +1038,6 @@ impl StateMachine {
                     self.state.mode_grid_open = false;
                     self.state.grid_keyboard_focus = false;
                     self.state.music_volume_open = false;
-                    self.state.tasks.input_focused = false;
-                    self.state.today_composer = super::today::TodayComposer::None;
                 }
                 if self.is_window_hiding() && self.state.fullscreen_peeked {
                     self.state.fullscreen_peeked = false;
@@ -1227,8 +1165,6 @@ impl StateMachine {
                 self.state.mode_grid_open = !self.state.mode_grid_open;
                 if self.state.mode_grid_open {
                     self.state.music_volume_open = false;
-                    self.state.tasks.input_focused = false;
-                    self.state.today_composer = super::today::TodayComposer::None;
                     self.state.grid_focus_idx =
                         grid_index_for_mode(&self.state.grid_modes, self.state.active_mode);
                     self.state.grid_keyboard_focus = false;
@@ -1305,7 +1241,6 @@ impl StateMachine {
                         self.peek_retract_deadline_ms = None;
                     } else if !self.state.hover_inside
                         && self.state.config.open_mode == IslandOpenMode::Hover
-                        && !self.state.today_composer.is_open()
                     {
                         self.hover_leave_deadline_ms = Some(now_ms.saturating_add(HOVER_CLOSE_MS));
                         if self.is_window_hiding() && self.state.fullscreen_peeked {
@@ -1976,163 +1911,6 @@ impl StateMachine {
                     fx.header_changed = true;
                 }
             }
-            // ---- Quick Tasks / Mini Checklist ----
-            AppEvent::TaskSave(id, title, due) => {
-                if self.state.tasks.save_task(*id, title, *due) {
-                    fx.visual_changed = true;
-                    fx.tasks_dirty = true;
-                    fx.needs_redraw = true;
-                }
-            }
-            AppEvent::TaskAdd(title) => {
-                let before = (
-                    self.state
-                        .tasks
-                        .total_count()
-                        .min(super::tasks::VISIBLE_TASK_ROWS),
-                    self.state.tasks.all_done(),
-                );
-                if self.state.tasks.add_task(title) {
-                    let after = (
-                        self.state
-                            .tasks
-                            .total_count()
-                            .min(super::tasks::VISIBLE_TASK_ROWS),
-                        self.state.tasks.all_done(),
-                    );
-                    fx.tasks_dirty = true;
-                    fx.needs_redraw = true;
-                    if before != after {
-                        fx.visual_changed = true;
-                    }
-                }
-            }
-            AppEvent::TaskToggle(id) => {
-                let before = (
-                    self.state
-                        .tasks
-                        .total_count()
-                        .min(super::tasks::VISIBLE_TASK_ROWS),
-                    self.state.tasks.all_done(),
-                );
-                if self.state.tasks.toggle_task(*id) {
-                    if self.state.tasks.all_done() {
-                        self.state.tasks.input_focused = false;
-                    }
-                    let after = (
-                        self.state
-                            .tasks
-                            .total_count()
-                            .min(super::tasks::VISIBLE_TASK_ROWS),
-                        self.state.tasks.all_done(),
-                    );
-                    fx.tasks_dirty = true;
-                    fx.needs_redraw = true;
-                    if before != after {
-                        fx.visual_changed = true;
-                    }
-                }
-            }
-            AppEvent::TaskDelete(id) => {
-                let before = (
-                    self.state
-                        .tasks
-                        .total_count()
-                        .min(super::tasks::VISIBLE_TASK_ROWS),
-                    self.state.tasks.all_done(),
-                );
-                if self.state.tasks.delete_task(*id) {
-                    if self.state.tasks.all_done() {
-                        self.state.tasks.input_focused = false;
-                    }
-                    let after = (
-                        self.state
-                            .tasks
-                            .total_count()
-                            .min(super::tasks::VISIBLE_TASK_ROWS),
-                        self.state.tasks.all_done(),
-                    );
-                    fx.tasks_dirty = true;
-                    fx.needs_redraw = true;
-                    if before != after {
-                        fx.visual_changed = true;
-                    }
-                }
-            }
-            AppEvent::TaskClearCompleted => {
-                let before = (
-                    self.state
-                        .tasks
-                        .total_count()
-                        .min(super::tasks::VISIBLE_TASK_ROWS),
-                    self.state.tasks.all_done(),
-                );
-                if self.state.tasks.clear_completed() {
-                    let after = (
-                        self.state
-                            .tasks
-                            .total_count()
-                            .min(super::tasks::VISIBLE_TASK_ROWS),
-                        self.state.tasks.all_done(),
-                    );
-                    fx.tasks_dirty = true;
-                    fx.needs_redraw = true;
-                    if before != after {
-                        fx.visual_changed = true;
-                    }
-                }
-            }
-            AppEvent::TaskDraftChar(ch) => {
-                if self.state.tasks.push_draft_char(*ch) {
-                    fx.needs_redraw = true;
-                }
-            }
-            AppEvent::TaskDraftBackspace => {
-                if self.state.tasks.pop_draft_char() {
-                    fx.needs_redraw = true;
-                }
-            }
-            AppEvent::TaskDraftSubmit => {
-                let before = (
-                    self.state
-                        .tasks
-                        .total_count()
-                        .min(super::tasks::VISIBLE_TASK_ROWS),
-                    self.state.tasks.all_done(),
-                );
-                if self.state.tasks.commit_draft() {
-                    let after = (
-                        self.state
-                            .tasks
-                            .total_count()
-                            .min(super::tasks::VISIBLE_TASK_ROWS),
-                        self.state.tasks.all_done(),
-                    );
-                    fx.tasks_dirty = true;
-                    fx.needs_redraw = true;
-                    if before != after {
-                        fx.visual_changed = true;
-                    }
-                }
-            }
-            AppEvent::TaskDraftSet(s) => {
-                let prev_draft = self.state.tasks.draft.clone();
-                self.state.tasks.set_draft(s.clone());
-                if self.state.tasks.draft != prev_draft {
-                    fx.needs_redraw = true;
-                }
-            }
-            AppEvent::TaskInputFocus(focused) => {
-                if self.state.tasks.input_focused != *focused {
-                    self.state.tasks.input_focused = *focused;
-                    fx.needs_redraw = true;
-                }
-            }
-            AppEvent::TaskScrollDelta(delta) => {
-                if self.state.tasks.scroll_by(*delta) {
-                    fx.needs_redraw = true;
-                }
-            }
         }
     }
 
@@ -2358,9 +2136,7 @@ impl StateMachine {
             fx.device_changed = true;
         }
         if let Some(deadline) = self.hover_leave_deadline_ms {
-            if self.state.today_composer.is_open() {
-                self.hover_leave_deadline_ms = None;
-            } else if now_ms >= deadline {
+            if now_ms >= deadline {
                 self.hover_leave_deadline_ms = None;
                 if self.state.config.open_mode == IslandOpenMode::Hover
                     && self.state.panel_open
@@ -2368,15 +2144,11 @@ impl StateMachine {
                     && !self.state.hover_inside
                 {
                     self.state.panel_open = false;
-                    self.state.tasks.input_focused = false;
-                    self.state.today_composer = super::today::TodayComposer::None;
                 }
             }
         }
         if let Some(deadline) = self.peek_retract_deadline_ms {
-            if self.state.today_composer.is_open() {
-                self.peek_retract_deadline_ms = None;
-            } else if now_ms >= deadline {
+            if now_ms >= deadline {
                 self.peek_retract_deadline_ms = None;
                 if !self.state.hover_inside
                     && !self.state.panel_pinned
@@ -2385,8 +2157,6 @@ impl StateMachine {
                 {
                     self.state.fullscreen_peeked = false;
                     self.state.panel_open = false;
-                    self.state.tasks.input_focused = false;
-                    self.state.today_composer = super::today::TodayComposer::None;
                 }
             }
         }
@@ -2468,13 +2238,11 @@ impl StateMachine {
         if let Some(d) = self.state.flash_until {
             consider(d);
         }
-        if !self.state.today_composer.is_open() {
-            if let Some(d) = self.hover_leave_deadline_ms {
-                consider(d);
-            }
-            if let Some(d) = self.peek_retract_deadline_ms {
-                consider(d);
-            }
+        if let Some(d) = self.hover_leave_deadline_ms {
+            consider(d);
+        }
+        if let Some(d) = self.peek_retract_deadline_ms {
+            consider(d);
         }
         if let Some(h) = self.state.hud.as_ref().filter(|h| h.expires_ms != u64::MAX) {
             consider(h.expires_ms);
@@ -2491,64 +2259,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn today_composer_closes_on_escape_without_closing_island_and_clears_on_outside_or_switch() {
-        let mut sm = StateMachine::new(AppState::default());
-        sm.handle_event(&AppEvent::SummonFromKeyboard, 0);
-        sm.handle_event(&AppEvent::SelectMode(PanelMode::Today), 10);
-        assert!(sm.state().panel_open);
-        assert_eq!(sm.state().active_mode, PanelMode::Today);
-
-        // Escape closes composer first while keeping the Today island open.
-        sm.state_mut().today_composer =
-            super::super::today::TodayComposer::open_task(None, "Draft".into(), None);
-        sm.handle_event(&AppEvent::EscapePressed, 20);
-        assert!(!sm.state().today_composer.is_open());
-        assert!(sm.state().panel_open);
-
-        // Second Escape closes the island.
-        sm.handle_event(&AppEvent::EscapePressed, 30);
-        assert!(!sm.state().panel_open);
-
-        // ClickedOutside clears open composer and closes island.
-        sm.handle_event(&AppEvent::SummonFromKeyboard, 40);
-        sm.handle_event(&AppEvent::SelectMode(PanelMode::Today), 50);
-        sm.state_mut().today_composer =
-            super::super::today::TodayComposer::open_event("manual:9".into(), None);
-        sm.handle_event(&AppEvent::ClickedOutside, 60);
-        assert!(!sm.state().today_composer.is_open());
-        assert!(!sm.state().panel_open);
-
-        // Switching mode clears open composer.
-        sm.handle_event(&AppEvent::SummonFromKeyboard, 70);
-        sm.handle_event(&AppEvent::SelectMode(PanelMode::Today), 80);
-        sm.state_mut().today_composer =
-            super::super::today::TodayComposer::open_task(None, "Switch".into(), None);
-        sm.handle_event(&AppEvent::SelectMode(PanelMode::Focus), 90);
-        assert!(!sm.state().today_composer.is_open());
-    }
-
-    #[test]
     fn disabling_active_widget_switches_cleanly_and_blocks_disabling_last_widget() {
         let mut sm = StateMachine::new(AppState::default());
-        sm.handle_event(&AppEvent::SelectMode(PanelMode::Today), 10);
-        assert_eq!(sm.state().active_mode, PanelMode::Today);
+        sm.handle_event(&AppEvent::SelectMode(PanelMode::Focus), 10);
+        assert_eq!(sm.state().active_mode, PanelMode::Focus);
 
-        // Disable active Today -> switches to first enabled (Music).
-        let fx = sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Today, false), 20);
+        // Disable active Focus -> switches to first enabled (Music).
+        let fx = sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Focus, false), 20);
         assert!(fx.save_config);
         assert!(fx.mode_changed);
         assert_eq!(sm.state().active_mode, PanelMode::Music);
         assert_eq!(
             sm.state().grid_modes,
-            vec![PanelMode::Music, PanelMode::Focus, PanelMode::ControlCenter]
+            vec![PanelMode::Music, PanelMode::ControlCenter]
         );
 
-        // Attempting to re-select disabled Today is ignored.
-        sm.handle_event(&AppEvent::SelectMode(PanelMode::Today), 30);
+        // Attempting to re-select disabled Focus is ignored.
+        sm.handle_event(&AppEvent::SelectMode(PanelMode::Focus), 30);
         assert_eq!(sm.state().active_mode, PanelMode::Music);
 
-        // Notes starts disabled. Disable Focus and Control Center, leaving only Music.
-        sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Focus, false), 40);
+        // Disable Control Center, leaving only Music.
         sm.handle_event(
             &AppEvent::SetWidgetEnabled(PanelMode::ControlCenter, false),
             50,
@@ -2561,50 +2291,36 @@ mod tests {
         assert_eq!(sm.state().grid_modes, vec![PanelMode::Music]);
         assert_eq!(sm.state().active_mode, PanelMode::Music);
 
-        // Re-enabling Today restores it in its picker_order slot.
-        let fx_re = sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Today, true), 70);
+        // Re-enabling Focus restores it in its picker_order slot.
+        let fx_re = sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Focus, true), 70);
         assert!(fx_re.save_config);
         assert_eq!(
             sm.state().grid_modes,
-            vec![PanelMode::Music, PanelMode::Today]
+            vec![PanelMode::Music, PanelMode::Focus]
         );
     }
 
     #[test]
     fn control_center_moves_in_settings_and_picker_and_reset_restores_defaults() {
         let mut sm = StateMachine::new(AppState::default());
-        sm.handle_event(&AppEvent::SetWidgetEnabled(PanelMode::Today, false), 10);
-        let fx = sm.handle_event(&AppEvent::MoveWidgetOrder(4, 0), 20);
+        let fx = sm.handle_event(&AppEvent::MoveWidgetOrder(2, 0), 20);
         assert!(fx.save_config);
         assert_eq!(
             sm.state().config.picker_modes(),
-            [
-                PanelMode::ControlCenter,
-                PanelMode::Music,
-                PanelMode::Focus,
-                PanelMode::Today,
-                PanelMode::Notes
-            ]
+            [PanelMode::ControlCenter, PanelMode::Music, PanelMode::Focus]
         );
-        // grid_modes reflects new order minus disabled Today.
         assert_eq!(
             sm.state().grid_modes,
             vec![PanelMode::ControlCenter, PanelMode::Music, PanelMode::Focus]
         );
 
-        // Drag inside the picker moves Control Center while disabled widgets keep their slots.
+        // Drag inside the picker moves Control Center.
         sm.handle_event(&AppEvent::ToggleModeGrid, 30);
         sm.handle_event(&AppEvent::MoveWidget(0, 2), 40);
         sm.handle_event(&AppEvent::MoveWidget(1, 0), 45);
         assert_eq!(
             sm.state().config.picker_modes(),
-            [
-                PanelMode::Focus,
-                PanelMode::Music,
-                PanelMode::ControlCenter,
-                PanelMode::Today,
-                PanelMode::Notes
-            ]
+            [PanelMode::Focus, PanelMode::Music, PanelMode::ControlCenter]
         );
         // Legacy widget_order stays synced when Focus precedes Music.
         assert_eq!(
@@ -2623,12 +2339,7 @@ mod tests {
         );
         assert_eq!(
             sm.state().grid_modes,
-            [
-                PanelMode::Music,
-                PanelMode::Focus,
-                PanelMode::Today,
-                PanelMode::ControlCenter,
-            ]
+            [PanelMode::Music, PanelMode::Focus, PanelMode::ControlCenter]
         );
     }
 

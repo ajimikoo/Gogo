@@ -19,7 +19,6 @@ use windows::{
         Storage::FileSystem::GetDriveTypeW,
         System::{
             Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL},
-            SystemInformation::GetLocalTime,
             WinRT::Composition::ICompositorDesktopInterop,
         },
         UI::Shell::{DesktopWallpaper, IDesktopWallpaper},
@@ -131,7 +130,46 @@ pub(super) unsafe fn create_bitmap_from_pixels(
 
 const TOP: f32 = 72.;
 const HEIGHT: f32 = 132.;
-const BARS: [f32; 4] = [13., 17., 15., 10.];
+const BARS: [f32; 3] = [11., 15., 12.];
+const BAR_WIDTH: f32 = 2.;
+const BAR_PITCH: f32 = 5.;
+const WAVE_PERIODS_MS: [i64; 3] = [1720, 2140, 1920];
+// Matches Gogo Island v2 calm 3-bar EQ curves in src/render/compositor/content.rs.
+const WAVE_CURVES: [[(f32, f32); 5]; 3] = [
+    [
+        (0.0, 4.2),
+        (0.25, 13.8),
+        (0.50, 5.0),
+        (0.75, 10.6),
+        (1.0, 4.2),
+    ],
+    [
+        (0.0, 5.0),
+        (0.25, 15.2),
+        (0.50, 6.4),
+        (0.75, 13.0),
+        (1.0, 5.0),
+    ],
+    [
+        (0.0, 4.4),
+        (0.25, 12.6),
+        (0.50, 4.2),
+        (0.75, 14.2),
+        (1.0, 4.4),
+    ],
+];
+const PREVIEW_COMPACT_WIDTH_DIP: f32 = 200.;
+const PREVIEW_TRACK_TITLE: &str = "Dunia Yang Nanti";
+
+fn wave_bar_offset_x(cx: f32, i: usize, f: f32) -> f32 {
+    cx + (i as f32 - 1.0) * BAR_PITCH * f - (BAR_WIDTH * 0.5) * f
+}
+
+fn preview_compact_width(base_width: f32, shoulder_w: f32, f: f32) -> f32 {
+    let max_w = (CONTENT_W - 2. * shoulder_w - 16.).max(base_width);
+    base_width.max(PREVIEW_COMPACT_WIDTH_DIP * f).min(max_w)
+}
+
 pub(super) struct Wave {
     _target: DesktopWindowTarget,
     _compositor: Compositor,
@@ -151,27 +189,32 @@ impl Wave {
             G: (c >> 8) as u8,
             B: c as u8,
         })?;
+        let ease = compositor.CreateCubicBezierEasingFunction(
+            Vector2 { x: 0.37, y: 0.0 },
+            Vector2 { x: 0.63, y: 1.0 },
+        )?;
         for (i, height) in BARS.iter().enumerate() {
             let bar = compositor.CreateSpriteVisual()?;
             let bh = height * f;
-            bar.SetSize(Vector2 { x: 2. * f, y: bh })?;
+            let bw = BAR_WIDTH * f;
+            bar.SetSize(Vector2 { x: bw, y: bh })?;
             bar.SetOffset(Vector3 {
-                x: x + (i as f32 * 3.8 - 6.7) * f,
+                x: wave_bar_offset_x(x, i, f),
                 y: y - bh / 2.,
                 z: 0.,
             })?;
             bar.SetCenterPoint(Vector3 {
-                x: f,
+                x: bw * 0.5,
                 y: bh / 2.,
                 z: 0.,
             })?;
             bar.SetBrush(&brush)?;
             let anim = compositor.CreateScalarKeyFrameAnimation()?;
-            anim.InsertKeyFrame(0., 1.)?;
-            anim.InsertKeyFrame(0.5, 0.35)?;
-            anim.InsertKeyFrame(1., 1.)?;
+            for (t, h_dip) in WAVE_CURVES[i] {
+                anim.InsertKeyFrameWithEasingFunction(t, h_dip / height, &ease)?;
+            }
             anim.SetDuration(windows::Foundation::TimeSpan {
-                duration: [1040, 810, 1280, 970][i] * 10_000,
+                duration: WAVE_PERIODS_MS[i] * 10_000,
             })?;
             anim.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
             bar.StartAnimation(&HSTRING::from("Scale.Y"), &anim)?;
@@ -394,16 +437,18 @@ unsafe fn build_notch_geometry(
     factory: &ID2D1Factory,
     body: D2D_RECT_F,
     radius: f32,
-    ear: f32,
+    shoulder_w: f32,
+    shoulder_h: f32,
     closed: bool,
 ) -> Result<ID2D1PathGeometry> {
     let (l, t, b, rt) = (body.left, body.top, body.bottom, body.right);
     let path = factory.CreatePathGeometry()?;
     let sink = path.Open()?;
     let p = |x, y| Vector2 { x, y };
-    let [a, d, e] = SHOULDER_CURVE.map(|(x, y)| p(l - ear + x * ear, t + y * ear));
+    let [a, d, e] =
+        SHOULDER_CURVE.map(|(x, y)| p(l - shoulder_w + x * shoulder_w, t + y * shoulder_h));
     sink.BeginFigure(
-        p(l - ear, t),
+        p(l - shoulder_w, t),
         if closed {
             D2D1_FIGURE_BEGIN_FILLED
         } else {
@@ -428,11 +473,11 @@ unsafe fn build_notch_geometry(
         point2: p(rt, b - radius + k),
         point3: p(rt, b - radius),
     });
-    sink.AddLine(p(rt, t + ear));
+    sink.AddLine(p(rt, t + shoulder_h));
     sink.AddBezier(&D2D1_BEZIER_SEGMENT {
         point1: p(rt, d.y),
         point2: p(rt + l - a.x, t),
-        point3: p(rt + ear, t),
+        point3: p(rt + shoulder_w, t),
     });
     sink.EndFigure(if closed {
         D2D1_FIGURE_END_CLOSED
@@ -443,22 +488,24 @@ unsafe fn build_notch_geometry(
     Ok(path)
 }
 
-unsafe fn build_notch_path(
+pub(super) unsafe fn build_notch_path(
     factory: &ID2D1Factory,
     body: D2D_RECT_F,
     radius: f32,
-    ear: f32,
+    shoulder_w: f32,
+    shoulder_h: f32,
 ) -> Result<ID2D1PathGeometry> {
-    build_notch_geometry(factory, body, radius, ear, true)
+    build_notch_geometry(factory, body, radius, shoulder_w, shoulder_h, true)
 }
 
 unsafe fn build_notch_rim_path(
     factory: &ID2D1Factory,
     body: D2D_RECT_F,
     radius: f32,
-    ear: f32,
+    shoulder_w: f32,
+    shoulder_h: f32,
 ) -> Result<ID2D1PathGeometry> {
-    build_notch_geometry(factory, body, radius, ear, false)
+    build_notch_geometry(factory, body, radius, shoulder_w, shoulder_h, false)
 }
 
 unsafe fn draw_blurred_backdrop_clip(
@@ -466,7 +513,8 @@ unsafe fn draw_blurred_backdrop_clip(
     h: &WindowHost,
     body: D2D_RECT_F,
     radius: f32,
-    ear: f32,
+    shoulder_w: f32,
+    shoulder_h: f32,
     sigma: f32,
 ) -> Result<()> {
     let dpi = h.dpi_scale.get();
@@ -528,7 +576,7 @@ unsafe fn draw_blurred_backdrop_clip(
         &(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32).to_ne_bytes(),
     )?;
 
-    let mask: ID2D1Geometry = if ear == 0. {
+    let mask: ID2D1Geometry = if shoulder_w == 0. {
         r.factory
             .CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
                 rect: body,
@@ -537,10 +585,10 @@ unsafe fn draw_blurred_backdrop_clip(
             })?
             .cast()?
     } else {
-        build_notch_path(&r.factory, body, radius, ear)?.cast()?
+        build_notch_path(&r.factory, body, radius, shoulder_w, shoulder_h)?.cast()?
     };
     let output = blur.GetOutput()?;
-    let frame_clip = if ear > 0. {
+    let frame_clip = if shoulder_w > 0. {
         let frame = preview_frame();
         let frame_mask: ID2D1Geometry = r.factory.CreateRoundedRectangleGeometry(&frame)?.cast()?;
         Some((frame.rect, frame_mask, r.dc.CreateLayer(None)?))
@@ -550,9 +598,9 @@ unsafe fn draw_blurred_backdrop_clip(
     let layer = r.dc.CreateLayer(None)?;
     let params = D2D1_LAYER_PARAMETERS {
         contentBounds: D2D_RECT_F {
-            left: body.left - ear - 2.,
-            top: if ear > 0. { TOP } else { body.top - 2. },
-            right: body.right + ear + 2.,
+            left: body.left - shoulder_w - 2.,
+            top: if shoulder_w > 0. { TOP } else { body.top - 2. },
+            right: body.right + shoulder_w + 2.,
             bottom: body.bottom + 2.,
         },
         geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
@@ -598,13 +646,15 @@ unsafe fn shell(
     h: &WindowHost,
     body: D2D_RECT_F,
     radius: f32,
-    ear: f32,
+    shoulder_w: f32,
+    shoulder_h: f32,
     skin: i32,
 ) -> Result<()> {
     let surface_skin = SurfaceSkin::from_index(skin);
     let mat = surface_skin.material();
     let blurred = if surface_skin.is_frosted() {
-        draw_blurred_backdrop_clip(r, h, body, radius, ear, mat.blur_sigma).is_ok()
+        draw_blurred_backdrop_clip(r, h, body, radius, shoulder_w, shoulder_h, mat.blur_sigma)
+            .is_ok()
     } else {
         false
     };
@@ -617,7 +667,7 @@ unsafe fn shell(
     brush.SetOpacity(alpha as f32 / 255.);
     let rim_a = mat.rim_rgba.3;
     let rim_w = mat.rim_thickness;
-    if ear == 0. {
+    if shoulder_w == 0. {
         let rr = D2D1_ROUNDED_RECT {
             rect: body,
             radiusX: radius,
@@ -631,9 +681,11 @@ unsafe fn shell(
             rim.SetOpacity(1.);
         }
     } else {
-        let path = build_notch_path(&r.factory, body, radius, ear)?;
+        let path = build_notch_path(&r.factory, body, radius, shoulder_w, shoulder_h)?;
         let rim_path = if rim_a > 0 && rim_w > 0. {
-            Some(build_notch_rim_path(&r.factory, body, radius, ear)?)
+            Some(build_notch_rim_path(
+                &r.factory, body, radius, shoulder_w, shoulder_h,
+            )?)
         } else {
             None
         };
@@ -693,37 +745,48 @@ pub(super) unsafe fn scene(
         0,
         0.,
     );
-    let left = CONTENT_X + (CONTENT_W - m.width) / 2.;
+    let width = preview_compact_width(m.width, m.shoulder, f);
+    let left = CONTENT_X + (CONTENT_W - width) / 2.;
     let visible_top = TOP + m.top_gap;
     let body = if shape == OverlayShape::Notch {
-        notch_body_rect(left, m.width, m.height)
+        notch_body_rect(left, width, m.height)
     } else {
-        rect(left, visible_top, m.width, m.height)
+        rect(left, visible_top, width, m.height)
     };
-    let _ = shell(r, h, body, m.corner_radius, m.shoulder, s.skin);
+    let _ = shell(
+        r,
+        h,
+        body,
+        m.corner_radius,
+        m.shoulder,
+        m.shoulder_height,
+        s.skin,
+    );
     r.ink(0).SetOpacity(1.);
     let surface_skin = SurfaceSkin::from_index(s.skin);
     let mat = surface_skin.material();
     let cy = visible_top + m.height * 0.5;
     let art = COVER_COMPACT_DIP * f;
-    let x = body.left + 16. * f;
-    r.fill(rect(x, cy - art / 2., art, art), 4.5 * f, 0xe4796e);
+    let x = body.left + 14. * f;
+    r.fill(rect(x, cy - art / 2., art, art), 8. * f, 0xe4796e);
     r.fill(
         rect(x + 10. * f, cy - 7. * f, 6. * f, 6. * f),
         3. * f,
         0xffedaa,
     );
     r.fill(rect(x, cy + f, art, 9. * f), 4.5 * f, 0x523753);
-    let time = GetLocalTime();
-    r.text(
-        rect(left, visible_top, m.width, m.height),
-        &format!("{:02}:{:02}", time.wHour, time.wMinute),
-        13. * f,
-        true,
+    let cx = body.right - 20. * f;
+    let wave_left = wave_bar_offset_x(cx, 0, f);
+    let title_x = x + art + 8. * f;
+    let title_w = (wave_left - 8. * f - title_x).max(24. * f);
+    r.text_w(
+        rect(title_x, visible_top, title_w, m.height),
+        PREVIEW_TRACK_TITLE,
+        12. * f,
+        500,
         rgb_u32(mat.fg_primary),
-        true,
+        windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
     );
-    let cx = body.right - 26. * f;
     let c = if surface_skin.is_light() {
         0xab503e
     } else {
@@ -741,12 +804,12 @@ pub(super) unsafe fn scene(
         for (i, bh) in BARS.into_iter().enumerate() {
             r.fill(
                 rect(
-                    cx + (i as f32 * 3.8 - 6.7) * f,
+                    wave_bar_offset_x(cx, i, f),
                     cy - bh * f / 2.,
-                    2. * f,
+                    BAR_WIDTH * f,
                     bh * f,
                 ),
-                f,
+                BAR_WIDTH * f * 0.5,
                 c,
             );
         }
@@ -763,6 +826,45 @@ mod tests {
         assert_eq!(body.bottom, TOP + 34.);
         assert_eq!(body.left, 300.);
         assert_eq!(body.right, 480.);
+    }
+
+    #[test]
+    fn preview_v2_uses_asymmetric_shoulders_and_calm_three_bar_eq() {
+        let m = base_metrics_dip(
+            OverlayShape::Notch,
+            VisualState::CompactMusic,
+            PanelScale::Standard,
+            false,
+            PanelTab::Music,
+            true,
+            false,
+            0,
+            0.,
+        );
+        assert_ne!(m.shoulder, m.shoulder_height);
+        assert_eq!((m.shoulder, m.shoulder_height), (12., 14.));
+
+        assert_eq!(BARS, [11., 15., 12.]);
+        assert_eq!(WAVE_PERIODS_MS, [1720, 2140, 1920]);
+        for (i, curve) in WAVE_CURVES.iter().enumerate() {
+            assert_eq!(curve.len(), 5);
+            assert_eq!(
+                curve.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+                vec![0.0, 0.25, 0.50, 0.75, 1.0]
+            );
+            assert_eq!(curve[0].1, curve[4].1, "bar {i} must loop seamlessly");
+        }
+
+        // Bars stay centered symmetrically around `cx` within 14 DIP right padding.
+        let left_0 = wave_bar_offset_x(180., 0, 1.);
+        let right_2 = wave_bar_offset_x(180., 2, 1.) + BAR_WIDTH;
+        assert!(((left_0 + right_2) * 0.5 - 180.).abs() < 0.001);
+        assert!((200. - right_2 - 14.).abs() < 0.001);
+
+        // Width scales smoothly and stays bounded inside the preview frame even at 120%.
+        let w100 = preview_compact_width(m.width, m.shoulder, 1.0);
+        assert!(w100 >= 200.);
+        assert!(w100 + 2. * m.shoulder < CONTENT_W);
     }
 
     #[test]
