@@ -8,12 +8,12 @@ pub use crate::core::layout::{
     interactive_controls, point_in_rounded_rect, point_in_surface_contour, tasks_panel_height_dip,
     HitZone, OverlayGeometry, PanelLayoutVariant, RectDip, RectPx, StateMetricsDip, WorkAreaDip,
     CAPSULE_TOP_GAP_DIP, COMPACT_HEIGHT_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP,
-    COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_MUSIC_WIDTH_DIP, COVER_COMPACT_DIP, COVER_EXPANDED_DIP,
-    EXPANDED_RADIUS_DIP, EXPANDED_WIDTH_DIP, GENERAL_PANEL_HEIGHT_DIP, HUD_HEIGHT_DIP,
-    HUD_WIDTH_DIP, IDLE_WIDTH_DIP, MIN_BUTTON_TARGET_DIP, MUSIC_LYRICS_HEIGHT_DIP,
-    MUSIC_PANEL_HEIGHT_DIP, NOTCH_EXPANDED_SHOULDER_DIP, NOTCH_SHOULDER_DIP, SHADOW_PADDING_DIP,
-    TASKS_ACTIVE_HEIGHT_DIP, TASKS_ALL_DONE_HEIGHT_DIP, TASKS_BASE_HEIGHT_DIP,
-    TASKS_EMPTY_HEIGHT_DIP, TASKS_ROW_HEIGHT_DIP, TASKS_WIDTH_DIP,
+    COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_MUSIC_WIDTH_DIP, COMPACT_TITLE_MAX_WIDTH_DIP,
+    COVER_COMPACT_DIP, COVER_EXPANDED_DIP, EXPANDED_RADIUS_DIP, EXPANDED_WIDTH_DIP,
+    GENERAL_PANEL_HEIGHT_DIP, HUD_HEIGHT_DIP, HUD_WIDTH_DIP, IDLE_WIDTH_DIP, MIN_BUTTON_TARGET_DIP,
+    MUSIC_LYRICS_HEIGHT_DIP, MUSIC_PANEL_HEIGHT_DIP, NOTCH_EXPANDED_SHOULDER_DIP,
+    NOTCH_SHOULDER_DIP, SHADOW_PADDING_DIP, TASKS_ACTIVE_HEIGHT_DIP, TASKS_ALL_DONE_HEIGHT_DIP,
+    TASKS_BASE_HEIGHT_DIP, TASKS_EMPTY_HEIGHT_DIP, TASKS_ROW_HEIGHT_DIP, TASKS_WIDTH_DIP,
 };
 
 use crate::core::model::{AppState, VisualState};
@@ -47,6 +47,7 @@ pub fn compute_geometry_for_state_with_width(
     if state.visual_state == VisualState::Expanded
         && state.active_tab == crate::core::model::PanelTab::Time
         && area.width <= 400.
+        && geometry.pomodoro_modes[0].width > 0.
     {
         narrow_pomodoro_modes(&mut geometry, state);
     }
@@ -114,36 +115,140 @@ fn adjust_typographic_tab_hits(geometry: &mut OverlayGeometry, state: &AppState)
         geometry.today.tabs = split(typographic_tab_spans(["Agenda", tasks_label]));
     }
 }
-/// Measure only the current synchronized line. Clock mode uses the base width.
+/// Auto-hug compact width measurement for ALL compact states at 36 DIP height
+/// (body width excluding notch shoulders, scaled by `state.config.scale.factor()`).
 pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
-    use crate::core::model::LyricsStatus;
-    if state.caller.is_some()
-        || state.visual_state != VisualState::CompactMusic
-        || !state
-            .signal()
-            .lyrics(state.media.as_ref().is_some_and(|m| m.playing))
-        || !state.config.lyrics_enabled
-        || !matches!(
-            state.lyrics.status,
-            LyricsStatus::Synced | LyricsStatus::Simulated
-        )
-    {
+    use crate::core::model::{Language, LyricsStatus, PomodoroMode};
+    let f = state.config.scale.factor();
+    let id = state.config.language == Language::Id;
+
+    if state.caller.is_some() {
         return 0.;
     }
-    let Some(text) = state
-        .lyrics
-        .lines
-        .get(state.active_lyric_idx as usize)
-        .map(|l| l.text.trim())
-        .filter(|s| !s.is_empty())
-    else {
+
+    // Idle ("Diam"): Gogo mascot (22) + time (HH:MM)
+    if state.visual_state == VisualState::Idle {
+        let time_text = if state.clock_text.is_empty() {
+            "00:00"
+        } else {
+            state.clock_text.as_str()
+        };
+        let time_w = measure_weighted(time_text, 14., 600)
+            .or_else(|_| measure_line(time_text, 14.))
+            .unwrap_or(39.)
+            .ceil();
+        let mascot = if state.config.show_mascot {
+            22. + 8.
+        } else {
+            0.
+        };
+        return (28. + mascot + time_w).clamp(84., 140.) * f;
+    }
+
+    if state.visual_state != VisualState::CompactMusic {
         return 0.;
-    };
-    let width = measure_weighted(text, 13., 550)
-        .or_else(|_| measure_line(text, 13.))
-        .unwrap_or(296.)
-        .ceil();
-    (width + 100.).clamp(174., 390.) * state.config.scale.factor()
+    }
+
+    // Let compact Today activities keep their dedicated measured widths when active.
+    if let Some(today) = state.compact_today() {
+        if !state.timer.running {
+            return today.width() * f;
+        }
+    }
+
+    let media_playing = state.media.as_ref().is_some_and(|m| m.playing);
+    let timer_active = state.timer.running;
+
+    // Dual Live: 22x22 cover + MM:SS + 18x18 ring + divider + 12px EQ
+    if timer_active && media_playing {
+        let left_sec = state.timer.remaining_ms.div_ceil(1000);
+        let time_str = format!("{:02}:{:02}", left_sec / 60, left_sec % 60);
+        let time_w = measure_weighted(&time_str, 14., 600)
+            .or_else(|_| measure_line(&time_str, 14.))
+            .unwrap_or(39.)
+            .ceil()
+            + 2.;
+        // 14 pad + 22 cover + 8 gap + time + 6 gap + 18 ring + 8 gap + 1 divider + 8 gap + 12 EQ + 14 pad
+        return (111. + time_w).clamp(140., 240.) * f;
+    }
+
+    // Compact Focus: 18x18 ring + MM:SS + short tag (Fokus/Dijeda/Rehat or EN)
+    if timer_active {
+        let left_sec = state.timer.remaining_ms.div_ceil(1000);
+        let time_str = format!("{:02}:{:02}", left_sec / 60, left_sec % 60);
+        let time_w = measure_weighted(&time_str, 14., 600)
+            .or_else(|_| measure_line(&time_str, 14.))
+            .unwrap_or(39.)
+            .ceil()
+            + 2.;
+        let tag = if state.timer.mode == PomodoroMode::Break {
+            if id {
+                "Rehat"
+            } else {
+                "Break"
+            }
+        } else if !state.timer.running
+            && state.timer.remaining_ms < state.timer.configured_sec as u64 * 1000
+        {
+            if id {
+                "Dijeda"
+            } else {
+                "Paused"
+            }
+        } else if id {
+            "Fokus"
+        } else {
+            "Focus"
+        };
+        let tag_w = measure_weighted(tag, 12., 500)
+            .or_else(|_| measure_line(tag, 12.))
+            .unwrap_or(36.)
+            .ceil()
+            + 2.;
+        // 14 pad + 18 ring + 8 gap + time + 6 gap + tag + 14 pad
+        return (60. + time_w + tag_w).clamp(120., 220.) * f;
+    }
+
+    // Compact Music: 22x22 cover + measured title (or "Dijeda" when paused, or synced lyric) + 12px EQ
+    if let Some(media) = state.media.as_ref() {
+        let lyric_text = if state.signal().lyrics(media.playing)
+            && state.config.lyrics_enabled
+            && matches!(
+                state.lyrics.status,
+                LyricsStatus::Synced | LyricsStatus::Simulated
+            ) {
+            state
+                .lyrics
+                .lines
+                .get(state.active_lyric_idx as usize)
+                .map(|l| l.text.trim())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        let (label, weight, extra_pad) = if let Some(line) = lyric_text {
+            (line, 500, 0.)
+        } else if !media.playing {
+            (if id { "Dijeda" } else { "Paused" }, 500, 0.)
+        } else if !media.title.trim().is_empty() {
+            (media.title.trim(), 600, 2.5)
+        } else {
+            ("Audio", 600, 2.5)
+        };
+        let text_w = measure_weighted(label, 12., weight)
+            .or_else(|_| measure_line(label, 12.))
+            .unwrap_or(80.)
+            .ceil();
+        let max_width = if lyric_text.is_some() {
+            COMPACT_LYRICS_MAX_WIDTH_DIP
+        } else {
+            COMPACT_TITLE_MAX_WIDTH_DIP
+        };
+        // 14 pad + 22 cover + 8 gap + text + 8 gap + 12 EQ + 14 pad = 78 + text_w
+        return (78. + extra_pad + text_w).clamp(COMPACT_LYRICS_MIN_WIDTH_DIP, max_width) * f;
+    }
+
+    0.
 }
 
 pub fn status_label(kind: crate::core::model::HudKind, flag: bool, id: bool) -> &'static str {
@@ -195,6 +300,23 @@ pub fn hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
     let label = status_label(h.kind, h.flag, id);
     let w = |s: &str| measure_weighted(s, 14., 550).unwrap_or(180.);
     let width = match h.kind {
+        Volume | Mute | Brightness => {
+            // Speaker/sun icon (16) + 10 gap + 104 slider bar + 10 gap + XX% (measured) + 28 pad
+            let value_label = if h.kind == Mute {
+                if id {
+                    "Bisu".to_string()
+                } else {
+                    "Mute".to_string()
+                }
+            } else {
+                format!("{}%", h.value_pct.clamp(0, 100))
+            };
+            let val_w = measure_weighted(&value_label, 12., 600)
+                .or_else(|_| measure_line(&value_label, 12.))
+                .unwrap_or(32.)
+                .ceil();
+            return Some((28. + 16. + 10. + 104. + 10. + val_w).max(180.));
+        }
         MicMute | CapsLock | CallEnded | PowerSaver => 36. + w(label),
         BatteryWarning | Charging => {
             let txt = if h.kind == Charging {
@@ -212,7 +334,7 @@ pub fn hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
                 + measure_weighted(&format!("{}%", h.value_pct), 16., 600).ok()?
         }
         PomodoroDone => {
-            return decision_hud_width(state, work_area_width);
+            return Some(crate::core::layout::POMODORO_DONE_WIDTH_DIP);
         }
         IncomingCall => {
             return Some((call_content_width(state, work_area_width)?.ceil() + 46.).max(280.))
@@ -231,7 +353,6 @@ pub fn hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
             };
             36. + w(&p.name).max(measure_weighted(&sub, 12., 550).unwrap_or(96.))
         }
-        _ => return None,
     };
     Some((width.ceil() + 46.).max(144.))
 }
@@ -242,92 +363,6 @@ fn call_content_width(state: &AppState, screen: f32) -> Option<f32> {
         measure_weighted(state.call_source.as_deref().unwrap_or_default(), 12., 550).ok()?;
     let gap = if screen <= 400. { 12. } else { 24. };
     Some(38. + 10. + name.max(source) + gap + 36. + 10. + 36.)
-}
-
-pub(crate) fn pomodoro_done_copy(
-    id: bool,
-    break_mode: bool,
-    configured_minutes: u32,
-    break_minutes: u32,
-    sessions_done: u8,
-    daily_focus_sessions: u32,
-) -> (String, String, String, String) {
-    let lang = if id {
-        crate::core::model::Language::Id
-    } else {
-        crate::core::model::Language::En
-    };
-    let (skip, primary, title, detail) = match (id, break_mode) {
-        (true, false) => (
-            "Lewati".to_string(),
-            format!("Istirahat {break_minutes}m"),
-            "Sesi fokus selesai".to_string(),
-            crate::core::i18n::wellness_cue(lang, daily_focus_sessions).to_string(),
-        ),
-        (true, true) => (
-            "Lewati".to_string(),
-            "Mulai fokus".to_string(),
-            "Istirahat selesai".to_string(),
-            format!(
-                "{configured_minutes} menit · Sesi {} dari 4",
-                sessions_done.max(1)
-            ),
-        ),
-        (false, false) => (
-            "Skip".to_string(),
-            format!("Break {break_minutes}m"),
-            "Focus complete".to_string(),
-            crate::core::i18n::wellness_cue(lang, daily_focus_sessions).to_string(),
-        ),
-        (false, true) => (
-            "Skip".to_string(),
-            "Start focus".to_string(),
-            "Break complete".to_string(),
-            format!(
-                "{configured_minutes} min · Session {} of 4",
-                sessions_done.max(1)
-            ),
-        ),
-    };
-    (skip, primary, title, detail)
-}
-
-fn decision_copy(state: &AppState) -> Option<(String, String, String, String)> {
-    use crate::core::model::{HudKind, Language, PomodoroMode};
-    let hud = state.hud.as_ref()?;
-    let id = state.config.language == Language::Id;
-    match hud.kind {
-        HudKind::PomodoroDone => Some(pomodoro_done_copy(
-            id,
-            state.timer.mode == PomodoroMode::Break,
-            state.timer.configured_minutes(),
-            state.timer.break_minutes,
-            state.timer.sessions_done,
-            state.config.daily_focus_sessions,
-        )),
-        _ => None,
-    }
-}
-
-fn decision_hud_width(state: &AppState, work_area_width: f32) -> Option<f32> {
-    use crate::core::model::HudKind;
-    let hud = state.hud.as_ref()?;
-    let (skip, primary, title, detail) = decision_copy(state)?;
-    let padding = if work_area_width <= 400. { 8. } else { 13. };
-    let actions_width = measure_weighted(&skip, 13., 550).ok()?
-        + measure_weighted(&primary, 13., 550).ok()?
-        + padding * 4.
-        + 7.;
-    let row_width = match hud.kind {
-        HudKind::PomodoroDone => {
-            37. + 10.
-                + measure_tracked(&title, 15., 625, -0.02)
-                    .ok()?
-                    .max(measure_weighted(&detail, 12., 550).ok()?)
-        }
-        _ => return None,
-    };
-    Some((actions_width.max(row_width).ceil() + 46.).max(144.))
 }
 
 fn decision_action_geometry(g: &mut OverlayGeometry, state: &AppState, work_area_width: f32) {
@@ -347,30 +382,19 @@ fn decision_action_geometry(g: &mut OverlayGeometry, state: &AppState, work_area
     if hud.kind != HudKind::PomodoroDone {
         return;
     }
-    let Some((skip, _, _, _)) = decision_copy(state) else {
-        return;
-    };
-    let padding = if work_area_width <= 400. { 8. } else { 13. } * f;
-    let Ok(skip_text) = measure_weighted(&skip, 13. * f, 550) else {
-        return;
-    };
-    let gap = 7. * f;
-    let available = (g.local_body.width - 46. * f - gap).max(0.);
-    let skip_width = (skip_text + padding * 2.).min(available * 0.5);
-    let primary_width = available - skip_width;
-    let y = g.local_body.y + 56. * f;
-    let x = g.local_body.x + 23. * f;
+    // Gogo v2 Fokus Selesai HUD: fixed 256 x 84 with Lewati (16,50,84x24) and
+    // Istirahat Xm (108,50,132x24) inside >=28 DIP tall hit targets.
     g.done_actions = [
         RectDip {
-            x,
-            y,
-            width: skip_width,
+            x: g.local_body.x + 16. * f,
+            y: g.local_body.y + 48. * f,
+            width: 84. * f,
             height: 28. * f,
         },
         RectDip {
-            x: x + skip_width + gap,
-            y,
-            width: primary_width,
+            x: g.local_body.x + 108. * f,
+            y: g.local_body.y + 48. * f,
+            width: 132. * f,
             height: 28. * f,
         },
     ];
@@ -572,36 +596,51 @@ mod detail_metrics {
             monitor_width: 320.,
             ..WorkAreaDip::default()
         };
-        for (kind, height, fixed_width) in [
-            (HudKind::LowBattery, 44., 264.),
-            (HudKind::PomodoroDone, 94., 284.),
-        ] {
-            let state = AppState {
-                config: crate::core::model::AppConfig {
-                    scale: crate::core::model::PanelScale::Standard,
-                    ..Default::default()
-                },
-                visual_state: VisualState::Hud,
-                hud: Some(HudState {
-                    kind,
-                    value_pct: 12,
-                    flag: false,
-                    expires_ms: 0,
-                }),
+        let low = AppState {
+            config: crate::core::model::AppConfig {
+                scale: crate::core::model::PanelScale::Standard,
                 ..Default::default()
-            };
-            let g = compute_geometry_for_state(&state, area, 1.);
-            assert_eq!(g.metrics.height, height);
-            assert!(g.metrics.width < fixed_width);
-            if kind == HudKind::LowBattery {
-                assert!(g.done_actions.iter().all(|r| r.width == 0.));
-                continue;
-            }
-            assert!(g.done_actions[0].width < 68.);
-            assert!((g.done_actions[1].width - 96.).abs() > 0.1);
-            let actions_center = (g.done_actions[0].x + g.done_actions[1].right()) * 0.5;
-            assert!((actions_center - g.local_body.center_x()).abs() < 0.1);
-        }
+            },
+            visual_state: VisualState::Hud,
+            hud: Some(HudState {
+                kind: HudKind::LowBattery,
+                value_pct: 12,
+                flag: false,
+                expires_ms: 0,
+            }),
+            ..Default::default()
+        };
+        let g_low = compute_geometry_for_state(&low, area, 1.);
+        assert_eq!(g_low.metrics.height, 44.);
+        assert!(g_low.metrics.width < 264.);
+        assert!(g_low.done_actions.iter().all(|r| r.width == 0.));
+
+        // Gogo v2 Fokus Selesai HUD: fixed 256 x 84 (clamped to narrow work area),
+        // Lewati (16, 48, 84x28) and Istirahat Xm (108, 48, 132x28).
+        let done = AppState {
+            config: crate::core::model::AppConfig {
+                scale: crate::core::model::PanelScale::Standard,
+                ..Default::default()
+            },
+            visual_state: VisualState::Hud,
+            hud: Some(HudState {
+                kind: HudKind::PomodoroDone,
+                value_pct: 0,
+                flag: false,
+                expires_ms: 0,
+            }),
+            ..Default::default()
+        };
+        let g_done = compute_geometry_for_state(&done, WorkAreaDip::default(), 1.);
+        assert_eq!(g_done.metrics.width, 256.);
+        assert_eq!(g_done.metrics.height, 84.);
+        assert_eq!(g_done.metrics.corner_radius, 20.);
+        assert_eq!(g_done.metrics.shoulder, 14.);
+        assert_eq!(g_done.metrics.shoulder_height, 16.);
+        assert_eq!(g_done.done_actions[0].width, 84.);
+        assert_eq!(g_done.done_actions[1].width, 132.);
+        assert!(g_done.done_actions[0].height >= 28.);
+        assert!(g_done.done_actions[1].height >= 28.);
     }
 
     #[test]
@@ -621,8 +660,212 @@ mod detail_metrics {
             ..WorkAreaDip::default()
         };
         let g = compute_geometry_for_state(&state, area, 1.);
-        assert!(g.pomodoro_modes[0].width < 68.);
-        assert!(g.pomodoro_modes[1].width < 76.);
-        assert!((g.pomodoro_modes[0].right() + 5. - g.pomodoro_modes[1].x).abs() < 0.1);
+        assert!(g.timer_step_minus.width >= 28.);
+        assert!(g.timer_step_plus.width >= 28.);
+        assert!(g.pomodoro_modes[1].width >= 56.);
+    }
+
+    #[test]
+    fn auto_hug_compact_widths_tightly_fit_each_state() {
+        use crate::core::model::{HudKind, HudState, PomodoroMode};
+        let mut s = AppState {
+            visual_state: VisualState::Idle,
+            clock_text: "09:41".into(),
+            ..Default::default()
+        };
+        s.config.scale = crate::core::model::PanelScale::Standard;
+        let idle_w = estimate_compact_width_dip(&s);
+        assert!((84.0..=140.0).contains(&idle_w), "idle_w={idle_w}");
+
+        // Compact Music (playing)
+        s.visual_state = VisualState::CompactMusic;
+        s.media = Some(s.playlist[0].clone());
+        let playing_w = estimate_compact_width_dip(&s);
+        assert!(
+            (COMPACT_LYRICS_MIN_WIDTH_DIP..=COMPACT_LYRICS_MAX_WIDTH_DIP).contains(&playing_w),
+            "playing_w={playing_w}"
+        );
+
+        // Compact Music (paused -> "Dijeda")
+        s.media.as_mut().unwrap().playing = false;
+        let paused_w = estimate_compact_width_dip(&s);
+        assert!(
+            (COMPACT_LYRICS_MIN_WIDTH_DIP..=COMPACT_LYRICS_MAX_WIDTH_DIP).contains(&paused_w),
+            "paused_w={paused_w}"
+        );
+
+        // Compact Focus (running alone)
+        s.media = None;
+        s.timer.running = true;
+        s.timer.mode = PomodoroMode::Focus;
+        let focus_w = estimate_compact_width_dip(&s);
+        assert!((120.0..=220.0).contains(&focus_w), "focus_w={focus_w}");
+
+        // Dual Live (music + focus running)
+        s.media = Some(s.playlist[0].clone());
+        let dual_w = estimate_compact_width_dip(&s);
+        assert!((140.0..=240.0).contains(&dual_w), "dual_w={dual_w}");
+
+        // Compact Volume HUD
+        s.visual_state = VisualState::Hud;
+        s.hud = Some(HudState {
+            kind: HudKind::Volume,
+            value_pct: 64,
+            flag: false,
+            expires_ms: 1000,
+        });
+        let vol_w = hud_width(&s, 1920.0).unwrap();
+        assert!((180.0..=240.0).contains(&vol_w), "vol_w={vol_w}");
+    }
+
+    #[test]
+    fn compact_music_width_matches_rendered_12dip_font_metrics() {
+        use crate::core::model::{LyricLine, LyricsState, LyricsStatus};
+
+        let mut s = AppState {
+            visual_state: VisualState::CompactMusic,
+            ..Default::default()
+        };
+        s.config.scale = crate::core::model::PanelScale::Standard;
+        s.config.lyrics_enabled = true;
+        let mut track = s.playlist[0].clone();
+        track.playing = true;
+        s.media = Some(track);
+
+        let short_lyric = "S'moga hidup kita t'rus begini-gini saja";
+        s.lyrics = LyricsState {
+            status: LyricsStatus::Synced,
+            lines: vec![LyricLine {
+                time_ms: 0,
+                text: short_lyric.into(),
+            }],
+            ..Default::default()
+        };
+        s.active_lyric_idx = 0;
+        let expected_short = (78. + measure_weighted(short_lyric, 12., 500).unwrap().ceil())
+            .clamp(COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP);
+        let actual_short = estimate_compact_width_dip(&s);
+        assert_eq!(actual_short, expected_short);
+        assert!(
+            actual_short < 306.,
+            "expected tighter hug than bloated 13 DIP width (got {actual_short})"
+        );
+
+        let long_lyric = "Walau sungai meluap dan kurs tak masuk logika";
+        s.lyrics.lines[0].text = long_lyric.into();
+        let expected_long = (78. + measure_weighted(long_lyric, 12., 500).unwrap().ceil())
+            .clamp(COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP);
+        let actual_long = estimate_compact_width_dip(&s);
+        assert_eq!(actual_long, expected_long);
+        let raw_long = measure_weighted(long_lyric, 12., 500).unwrap().ceil();
+        assert!(
+            78. + raw_long <= COMPACT_LYRICS_MAX_WIDTH_DIP,
+            "raw_long={raw_long} (total={}) still exceeds cap {COMPACT_LYRICS_MAX_WIDTH_DIP}",
+            78. + raw_long
+        );
+
+        // Playing title includes the 2.5 DIP pad_left painted for TrackTitle.
+        s.lyrics.status = LyricsStatus::NotFound;
+        let title = "Midnight Signals";
+        s.media.as_mut().unwrap().title = title.into();
+        let expected_title = (78. + 2.5 + measure_weighted(title, 12., 600).unwrap().ceil())
+            .clamp(COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_TITLE_MAX_WIDTH_DIP);
+        assert_eq!(estimate_compact_width_dip(&s), expected_title);
+    }
+
+    #[test]
+    fn compact_title_width_caps_separately_from_synced_lyrics() {
+        use crate::core::model::{LyricLine, LyricsState, LyricsStatus};
+
+        let mut s = AppState {
+            visual_state: VisualState::CompactMusic,
+            ..Default::default()
+        };
+        s.config.scale = crate::core::model::PanelScale::Standard;
+        s.config.lyrics_enabled = false;
+        let mut track = s.playlist[0].clone();
+        track.playing = true;
+        track.title = "Ariana Grande - bye x Into You [Altare Remix] | Extended Remix".into();
+        s.media = Some(track);
+
+        // Long track title with lyrics disabled caps cleanly at COMPACT_TITLE_MAX_WIDTH_DIP.
+        assert_eq!(estimate_compact_width_dip(&s), COMPACT_TITLE_MAX_WIDTH_DIP);
+
+        // Short title still auto-hugs tightly below COMPACT_TITLE_MAX_WIDTH_DIP.
+        s.media.as_mut().unwrap().title = "Halo".into();
+        let short_w = estimate_compact_width_dip(&s);
+        assert!(
+            (COMPACT_LYRICS_MIN_WIDTH_DIP..COMPACT_TITLE_MAX_WIDTH_DIP).contains(&short_w),
+            "short_w={short_w}"
+        );
+
+        // Long title with lyrics enabled but unavailable still caps at COMPACT_TITLE_MAX_WIDTH_DIP.
+        s.media.as_mut().unwrap().title =
+            "Ariana Grande - bye x Into You [Altare Remix] | Extended Remix".into();
+        s.config.lyrics_enabled = true;
+        s.lyrics.status = LyricsStatus::NotFound;
+        assert_eq!(estimate_compact_width_dip(&s), COMPACT_TITLE_MAX_WIDTH_DIP);
+
+        // Long active synced lyric line can still expand up to COMPACT_LYRICS_MAX_WIDTH_DIP.
+        s.lyrics = LyricsState {
+            status: LyricsStatus::Synced,
+            lines: vec![LyricLine {
+                time_ms: 0,
+                text: "This is a deliberately very long synchronized lyric line that stretches beyond the compact title cap".into(),
+            }],
+            ..Default::default()
+        };
+        s.active_lyric_idx = 0;
+        let lyric_w = estimate_compact_width_dip(&s);
+        assert!(lyric_w > COMPACT_TITLE_MAX_WIDTH_DIP, "lyric_w={lyric_w}");
+        assert_eq!(lyric_w, COMPACT_LYRICS_MAX_WIDTH_DIP);
+
+        // Toggling lyrics off immediately shrinks back to <= COMPACT_TITLE_MAX_WIDTH_DIP.
+        s.config.lyrics_enabled = false;
+        assert_eq!(estimate_compact_width_dip(&s), COMPACT_TITLE_MAX_WIDTH_DIP);
+    }
+
+    #[test]
+    fn compact_timer_and_idle_widths_match_rendered_14dip_font_metrics() {
+        use crate::core::model::PomodoroMode;
+
+        // Idle ("Diam") clock is rendered at 14 DIP SemiBold.
+        let mut s = AppState {
+            visual_state: VisualState::Idle,
+            clock_text: "23:59".into(),
+            ..Default::default()
+        };
+        s.config.scale = crate::core::model::PanelScale::Standard;
+        let idle_clock = measure_weighted("23:59", 14., 600).unwrap();
+        let idle_w = estimate_compact_width_dip(&s);
+        let mascot = if s.config.show_mascot { 30. } else { 0. };
+        assert!(
+            idle_w - 28. - mascot >= idle_clock,
+            "idle_w={idle_w} too narrow for {idle_clock}"
+        );
+
+        // Dual Live renders MM:SS at 14 DIP SemiBold with 111 DIP of chrome.
+        s.visual_state = VisualState::CompactMusic;
+        s.timer.running = true;
+        s.timer.mode = PomodoroMode::Break;
+        s.timer.remaining_ms = (4 * 60 + 59) * 1000;
+        s.media = Some(s.playlist[0].clone());
+        let timer_14 = measure_weighted("04:59", 14., 600).unwrap();
+        let dual_w = estimate_compact_width_dip(&s);
+        assert!(
+            dual_w - 111. >= timer_14 + 1.0,
+            "dual_w={dual_w} leaves {} DIP for timer {timer_14}",
+            dual_w - 111.
+        );
+
+        // Compact Focus renders MM:SS at 14 DIP SemiBold and pads tag_w by +2 DIP.
+        s.media = None;
+        let tag_w = measure_weighted("Rehat", 12., 500).unwrap().ceil() + 2.;
+        let focus_w = estimate_compact_width_dip(&s);
+        assert!(
+            focus_w - 60. - tag_w >= timer_14 + 1.0,
+            "focus_w={focus_w} leaves {} DIP for timer {timer_14} (tag_w={tag_w})",
+            focus_w - 60. - tag_w
+        );
     }
 }

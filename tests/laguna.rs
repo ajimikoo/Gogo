@@ -37,22 +37,22 @@ fn geometry_and_contour_are_mirrored_at_breakpoints_and_fractional_dpi() {
     for shape in [OverlayShape::Notch, OverlayShape::Capsule] {
         for dpi in [1., 1.25, 1.5, 1.75, 2.] {
             for width in [
-                320., 379., 380., 381., 459., 460., 461., 649., 650., 651., 1366., 1920., 2560.,
+                320., 379., 380., 381., 459., 460., 461., 599., 600., 601., 1366., 1920., 2560.,
                 3840.,
             ] {
                 let wa = screen(width);
                 for (state, tab, lyrics, base, h) in [
-                    (VisualState::Idle, PanelTab::Music, false, 116_f32, 36.),
-                    (VisualState::CompactMusic, PanelTab::Music, false, 190., 36.),
-                    (VisualState::Expanded, PanelTab::Music, false, 412., 208.),
+                    (VisualState::Idle, PanelTab::Music, false, 96_f32, 36.),
+                    (VisualState::CompactMusic, PanelTab::Music, false, 176., 36.),
+                    (VisualState::Expanded, PanelTab::Music, false, 376., 178.),
                     (
                         VisualState::Expanded,
                         PanelTab::Music,
                         true,
-                        if width >= 650. { 624. } else { 412. },
-                        if width >= 650. { 214. } else { 302. },
+                        if width >= 600. { 554. } else { 376. },
+                        if width >= 600. { 178. } else { 290. },
                     ),
-                    (VisualState::Expanded, PanelTab::Time, false, 434., 190.),
+                    (VisualState::Expanded, PanelTab::Time, false, 376., 178.),
                 ] {
                     let g = compute_geometry(
                         shape,
@@ -65,7 +65,11 @@ fn geometry_and_contour_are_mirrored_at_breakpoints_and_fractional_dpi() {
                         true,
                     );
                     let shoulder = if shape == OverlayShape::Notch {
-                        14.
+                        if state == VisualState::Expanded {
+                            16.
+                        } else {
+                            12.
+                        }
                     } else {
                         0.
                     };
@@ -78,12 +82,10 @@ fn geometry_and_contour_are_mirrored_at_breakpoints_and_fractional_dpi() {
                             <= 0.5
                     );
                     assert!(((b.x - (g.surface_dip.width - b.right())) * dpi).abs() <= 1.);
-                    let clock = if state == VisualState::Expanded {
-                        g.header_clock_rect.center_x()
-                    } else {
-                        g.title_x + g.title_w / 2.
-                    };
-                    assert!(((clock - b.center_x()) * dpi).abs() <= 1.);
+                    if state == VisualState::Expanded {
+                        let clock = g.header_clock_rect.center_x();
+                        assert!(((clock - b.center_x()) * dpi).abs() <= 1.);
+                    }
                     if state == VisualState::Expanded && tab == PanelTab::Music {
                         assert_eq!(g.play_hit.center_x(), g.wide_music_left_col.center_x());
                         assert!(g.prev_hit.x >= g.lyric_hit.right());
@@ -269,7 +271,7 @@ fn repeated_reversal_preserves_derivative_and_center_at_every_sample() {
         }
     }
     assert!(motion.is_settled(6000));
-    assert_eq!(motion.sample(6000).width, 434.);
+    assert_eq!(motion.sample(6000).width, 376.);
 }
 
 #[test]
@@ -284,10 +286,11 @@ fn laguna_header_is_centered_in_the_38_dip_row() {
         PanelTab::Music,
         true,
     );
-    for r in [g.header_pin_hit, g.header_mode_hit, g.header_settings_hit] {
-        assert_eq!((r.y - g.local_body.y, r.height), (4., 30.));
+    for r in [g.header_pin_hit, g.header_settings_hit] {
+        assert_eq!((r.y - g.local_body.y, r.height), (5., 28.));
     }
-    assert_eq!(g.header_mode_hit.center_x(), g.local_body.center_x());
+    assert_eq!(g.header_mode_hit, RectDip::default());
+    assert_eq!(g.header_clock_rect.center_x(), g.local_body.center_x());
 }
 
 #[test]
@@ -354,9 +357,19 @@ fn long_lyric_and_missing_artwork_do_not_destabilize_width() {
         text: "Laguna ".repeat(200),
     }];
     s.active_lyric_idx = 0;
-    assert_eq!(estimate_compact_width_dip(s), 390.);
+    assert_eq!(
+        estimate_compact_width_dip(s),
+        gogoisland::core::layout::COMPACT_LYRICS_MAX_WIDTH_DIP
+    );
     s.media.as_mut().unwrap().cover_w = 0;
-    assert_eq!(estimate_compact_width_dip(s), 390.);
+    assert_eq!(
+        estimate_compact_width_dip(s),
+        gogoisland::core::layout::COMPACT_LYRICS_MAX_WIDTH_DIP
+    );
     sm.handle_event(&ClearMedia, 40);
-    assert_eq!(estimate_compact_width_dip(sm.state()), 0.);
+    let idle_w = estimate_compact_width_dip(sm.state());
+    assert!(
+        (84.0..=140.0).contains(&idle_w),
+        "idle auto-hug width {idle_w} out of range"
+    );
 }

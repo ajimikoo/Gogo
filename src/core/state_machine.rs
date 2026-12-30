@@ -18,7 +18,7 @@ use super::model::{
 pub const HOVER_CLOSE_MS: u64 = 300;
 pub const PEEK_RETRACT_MS: u64 = 520;
 pub const HUD_HOLD_MS: u64 = 1500;
-pub const TIMER_MIN_MINUTES: u32 = 1;
+pub const TIMER_MIN_MINUTES: u32 = 5;
 pub const TIMER_MAX_MINUTES: u32 = 1439; // 23h 59m
 
 pub struct StateMachine {
@@ -504,7 +504,10 @@ impl StateMachine {
     pub fn handle_event(&mut self, ev: &AppEvent, now_ms: u64) -> AppEffects {
         if matches!(
             ev,
-            AppEvent::TimerToggle | AppEvent::TimerSetMinutes(_) | AppEvent::SelectPomodoroMode(_)
+            AppEvent::TimerToggle
+                | AppEvent::TimerSetMinutes(_)
+                | AppEvent::TimerExtendMinutes(_)
+                | AppEvent::SelectPomodoroMode(_)
         ) && self
             .state
             .timer
@@ -1643,14 +1646,18 @@ impl StateMachine {
                 };
                 if media.simulated {
                     if media.playing {
-                        // Capture the projected position before pausing.
-                        let now = now_ms;
-                        if media.playing && media.duration_sec > 0 {
-                            let elapsed_s = now.saturating_sub(media.anchor_mono_ms) / 1000;
-                            media.position_sec = ((media.anchor_position_sec as u64 + elapsed_s)
-                                % media.duration_sec as u64)
-                                as u32;
-                        }
+                        // Capture the exact sub-second projected position before pausing.
+                        let elapsed_ms = now_ms.saturating_sub(media.anchor_mono_ms);
+                        let raw_ms = media.anchor_position_sec as u64 * 1000
+                            + media.anchor_fraction_ms as u64
+                            + elapsed_ms;
+                        let wrapped_ms = if media.duration_sec > 0 {
+                            raw_ms % (media.duration_sec as u64 * 1000)
+                        } else {
+                            raw_ms
+                        };
+                        media.position_sec = (wrapped_ms / 1000) as u32;
+                        media.anchor_fraction_ms = (wrapped_ms % 1000) as u16;
                     }
                     media.playing = !media.playing;
                     media.anchor_position_sec = media.position_sec;
@@ -1673,6 +1680,7 @@ impl StateMachine {
                     let mut next = self.state.playlist[idx].clone();
                     next.playing = keep_play;
                     next.anchor_position_sec = next.position_sec;
+                    next.anchor_fraction_ms = 0;
                     next.anchor_mono_ms = now_ms;
                     self.state.media = Some(next);
                     fx.track_changed = true;
@@ -1694,6 +1702,7 @@ impl StateMachine {
                     let mut next = self.state.playlist[idx].clone();
                     next.playing = keep_play;
                     next.anchor_position_sec = next.position_sec;
+                    next.anchor_fraction_ms = 0;
                     next.anchor_mono_ms = now_ms;
                     self.state.media = Some(next);
                     fx.track_changed = true;
@@ -1735,6 +1744,7 @@ impl StateMachine {
                     let idx = self.state.playlist_index % self.state.playlist.len();
                     let mut track = self.state.playlist[idx].clone();
                     track.anchor_position_sec = track.position_sec;
+                    track.anchor_fraction_ms = 0;
                     track.anchor_mono_ms = now_ms;
                     self.state.media = Some(track);
                 }
@@ -1796,6 +1806,7 @@ impl StateMachine {
             AppEvent::SelectPomodoroMode(mode) => {
                 if self.state.timer.mode != *mode {
                     self.state.timer.select_mode(*mode, now_ms);
+                    fx.visual_changed = true;
                     fx.clock_changed = true;
                 }
             }
@@ -1897,10 +1908,43 @@ impl StateMachine {
             }
             AppEvent::TimerAddMinutes(delta) => {
                 let cur = (self.state.timer.configured_sec / 60) as i32;
-                let next =
-                    (cur + *delta).clamp(TIMER_MIN_MINUTES as i32, TIMER_MAX_MINUTES as i32) as u32;
+                let raw = cur + *delta;
+                let stepped = if *delta != 0 && *delta % 5 == 0 {
+                    if *delta < 0 {
+                        (raw + 4) / 5 * 5
+                    } else {
+                        raw / 5 * 5
+                    }
+                } else {
+                    raw
+                };
+                let max_step = if *delta != 0 && *delta % 5 == 0 {
+                    TIMER_MAX_MINUTES / 5 * 5
+                } else {
+                    TIMER_MAX_MINUTES
+                };
+                let next = stepped.clamp(TIMER_MIN_MINUTES as i32, max_step as i32) as u32;
                 self.state.timer.set_minutes(next, now_ms);
                 fx.visual_changed = true;
+                fx.clock_changed = true;
+            }
+            AppEvent::TimerExtendMinutes(delta) => {
+                let timer = &mut self.state.timer;
+                if timer.finished {
+                    return;
+                }
+                let rem = timer.remaining_at(now_ms);
+                let delta_ms = (*delta as i64) * 60_000;
+                let max_ms = (TIMER_MAX_MINUTES as u64) * 60_000;
+                let new_rem = ((rem as i64) + delta_ms).clamp(60_000, max_ms as i64) as u64;
+                let add_sec = (new_rem.saturating_sub(rem) / 1000) as u32;
+                timer.remaining_ms = new_rem;
+                timer.configured_sec = timer
+                    .configured_sec
+                    .saturating_add(add_sec)
+                    .min(TIMER_MAX_MINUTES * 60);
+                timer.anchor_mono_ms = now_ms;
+                // Keep running state unchanged when extending active timer.
                 fx.clock_changed = true;
             }
             AppEvent::StopwatchToggle => {
@@ -2599,5 +2643,28 @@ mod tests {
         sm.handle_event(&AppEvent::EscapePressed, 40);
         assert!(!sm.state().panel_open);
         assert_eq!(sm.state().active_mode, PanelMode::Music);
+    }
+
+    #[test]
+    fn timer_extend_adds_five_minutes_without_stopping_and_break_skip_returns_to_ready() {
+        let mut sm = StateMachine::new(AppState::default());
+        sm.handle_event(&AppEvent::TimerToggle, 0);
+        assert!(sm.state().timer.running);
+        let before_ms = sm.state().timer.remaining_at(10_000);
+        sm.handle_event(&AppEvent::TimerExtendMinutes(5), 10_000);
+        assert!(sm.state().timer.running);
+        assert_eq!(
+            sm.state().timer.remaining_at(10_000),
+            before_ms + 5 * 60_000
+        );
+        assert_eq!(sm.state().timer.configured_sec, 30 * 60);
+
+        // Enter Break mode and skip back to Focus Ready.
+        sm.handle_event(&AppEvent::SelectPomodoroMode(PomodoroMode::Break), 20_000);
+        assert_eq!(sm.state().timer.mode, PomodoroMode::Break);
+        sm.handle_event(&AppEvent::SelectPomodoroMode(PomodoroMode::Focus), 25_000);
+        assert_eq!(sm.state().timer.mode, PomodoroMode::Focus);
+        assert!(!sm.state().timer.running);
+        assert!(!sm.state().timer.finished);
     }
 }

@@ -108,6 +108,8 @@ pub struct Host {
     state: Option<UiState>,
     prev_visual_state: Option<i32>,
     last_motion: Option<(MotionState, Motion)>,
+    synced_motion: Option<Motion>,
+    frame_time_us: Option<u64>,
     dirty: bool,
     last_submitted_outcome: Option<RenderedOutcome>,
     last_capture_provenance: RefCell<CaptureProvenance>,
@@ -148,7 +150,7 @@ impl Host {
         let counters = CounterBank::default();
         let shell = RetainedShell::new(&c, &counters)?;
         let content_container = c.CreateContainerVisual()?;
-        content_container.SetClip(&shell.content_clip)?;
+        content_container.SetClip(shell.content_clip(true))?;
 
         let root = c.CreateContainerVisual()?;
         let children = root.Children()?;
@@ -181,6 +183,8 @@ impl Host {
             state: None,
             prev_visual_state: None,
             last_motion: None,
+            synced_motion: None,
+            frame_time_us: None,
             dirty: true,
             last_submitted_outcome: None,
             last_capture_provenance: RefCell::new(CaptureProvenance::NotCaptured),
@@ -248,7 +252,9 @@ impl Host {
 
     /// Applies any deferred collapse region shrink and hides finished exiting content layers.
     pub fn settle_region(&mut self) -> bool {
-        let _ = self.content.finish_exiting(Instant::now(), &self.counters);
+        let _ = self
+            .content
+            .finish_exiting(self.frame_now_us(), &self.counters);
         match self.region.settle(self.hwnd(), &self.counters) {
             Ok(applied) => applied,
             Err(e) => {
@@ -367,6 +373,29 @@ impl Host {
         }
     }
 
+    /// Synchronizes the controller's authoritative `Motion` so compositor
+    /// transitions never silently fall back to `Motion::default()` after `set_canvas`.
+    pub fn set_motion(&mut self, motion: Motion) {
+        self.synced_motion = Some(motion);
+    }
+
+    /// Supplies the unified monotonic microsecond timestamp for the current frame.
+    pub fn set_frame_time_us(&mut self, now_us: u64) {
+        self.frame_time_us = Some(now_us);
+    }
+
+    /// Active frame timestamp in microseconds from the shared monotonic clock.
+    pub fn frame_now_us(&self) -> u64 {
+        self.frame_time_us
+            .unwrap_or_else(crate::runtime::clock::now_us)
+    }
+
+    /// Invalidates cached OS preference state (e.g. transparency toggle) on `WM_SETTINGCHANGE`.
+    pub fn invalidate_system_prefs(&mut self) {
+        self.shell.invalidate_system_prefs();
+        self.dirty = true;
+    }
+
     /// Keeps the Win32 input region covering the top-center Smart Peek trigger zone
     /// while a suppressed window is temporarily peeked open (prevents `WM_MOUSELEAVE`
     /// oscillation in Click mode, on outer trigger edges, and across Capsule's top gap).
@@ -399,11 +428,13 @@ impl Host {
         {
             self.repair_z_order();
         }
-        let mut motion = self
-            .last_motion
-            .map_or_else(Motion::default, |(prev, m)| m.select(prev, u.motion_state));
+        let now_us = self.frame_now_us();
+        let mut motion = self.synced_motion.unwrap_or_else(|| {
+            self.last_motion
+                .map_or_else(Motion::default, |(prev, m)| m.select(prev, u.motion_state))
+        });
         motion.slow = u.slow_motion;
-        let duration_ms = self.transition_duration_ms(&u, motion);
+        let base_horizon_ms = self.transition_duration_ms(&u, motion);
         let is_smart_peek = u.visual_state == visual_state::SMART_PEEK;
         let is_notch = u.shape == 0 && !is_smart_peek;
         let dpi = self.dpi;
@@ -415,6 +446,16 @@ impl Host {
         } else {
             0.0
         };
+        let sh_px = if is_notch {
+            let raw_sh = if u.shoulder_height > 0.0 {
+                u.shoulder_height
+            } else {
+                u.shoulder
+            };
+            (raw_sh * dpi).clamp(0.0, (h_px - r_px).max(0.0))
+        } else {
+            0.0
+        };
         let target = ShellTarget {
             x: (u.body_x + u.body_w / 2.) * dpi - w_px / 2.,
             y: (u.body_y * dpi).round(),
@@ -422,6 +463,7 @@ impl Host {
             h: h_px,
             r: r_px,
             s: s_px,
+            sh: sh_px,
             notch: if is_notch { 1.0 } else { 0.0 },
             expand: if u.visual_state == visual_state::EXPANDED {
                 1.0
@@ -449,6 +491,7 @@ impl Host {
                 h: trig_h,
                 r: 0.0,
                 s: -1.0,
+                sh: 0.0,
                 notch: 0.0,
                 expand: 0.0,
             }
@@ -474,6 +517,7 @@ impl Host {
                     h: (y1 - y0).max(1.0),
                     r: 0.0,
                     s: -1.0,
+                    sh: 0.0,
                     notch: 0.0,
                     expand: 0.0,
                 }
@@ -482,6 +526,13 @@ impl Host {
             target
         };
 
+        let origin = self.shell.current_live_at(now_us).unwrap_or(target);
+        let span_px = origin.max_span_px(target);
+        let duration_ms = if base_horizon_ms == 0 {
+            0
+        } else {
+            motion.settle_horizon_ms(span_px)
+        };
         let is_hover_only = self.prev_visual_state == Some(u.visual_state)
             && self
                 .last_motion
@@ -498,7 +549,20 @@ impl Host {
                 &self.counters,
             )?;
             self.shell
-                .set_smart_peek_visual(&self.c, is_smart_peek, u.skin, dpi, duration_ms)?;
+                .sync_content_clip(&self.content_container, is_notch)?;
+            self.shell.set_smart_peek_visual(
+                &self.c,
+                is_smart_peek,
+                u.skin,
+                dpi,
+                if base_horizon_ms == 0 {
+                    0
+                } else {
+                    duration_ms.max(motion.settle_horizon_ms(64.0))
+                },
+                now_us,
+                &self.counters,
+            )?;
             self.shell.set_smart_peek_hit_zone(
                 is_smart_peek,
                 region_target.x,
@@ -508,22 +572,24 @@ impl Host {
             )?;
             self.shell
                 .set_key_line(u.skin, key_line_accent(&u), is_smart_peek)?;
-            let origin = self.shell.current_live().unwrap_or(target);
             let shell_changed =
                 self.shell
-                    .animate_to(target, motion, duration_ms, &self.counters)?;
+                    .animate_to(target, motion, duration_ms, now_us, &self.counters)?;
             let reg_t0 = Instant::now();
             if shell_changed
                 || bridge_changed
-                || duration_ms == 0
+                || base_horizon_ms == 0
                 || self.region.needs_initial_region()
             {
-                // Leave room for the elastic peak in a single SetWindowRgn call until settle.
+                // Leave room for the analytical elastic peak in one SetWindowRgn call until settle.
+                // Overdamped / critical profiles (overshoot_ratio == 0.0) skip ExpandThenShrink.
+                let overshoot = motion.overshoot_ratio();
                 let peak = (!is_smart_peek
                     && duration_ms > 0
+                    && overshoot > 0.0
                     && (target.w > origin.w || target.h > origin.h))
                     .then(|| {
-                        let mut p = ShellTarget::lerp(origin, target, 1.06);
+                        let mut p = ShellTarget::lerp(origin, target, 1.0 + overshoot);
                         p.r = origin.r.min(target.r);
                         p
                     });
@@ -540,12 +606,19 @@ impl Host {
                 reg_t0.elapsed().as_micros() as u64,
             );
 
+            let content_base_ms = if base_horizon_ms == 0 {
+                0
+            } else if shell_changed {
+                duration_ms.max(motion.settle_horizon_ms(96.0))
+            } else {
+                base_horizon_ms
+            };
             let (content_motion, content_duration_ms) = content_timing(
                 u.reduced_motion,
                 motion,
-                duration_ms,
+                content_base_ms,
                 shell_changed,
-                self.shell.is_animating(),
+                self.shell.is_animating_at(now_us),
                 is_hover_only,
             );
             let content_changed = self.content.sync(
@@ -556,9 +629,10 @@ impl Host {
                 &self.device.write,
                 &u,
                 dpi,
+                now_us,
                 content_duration_ms,
                 content_motion,
-                |height| self.shell.room_delay(height * dpi),
+                |height| self.shell.room_delay(height * dpi, now_us),
                 &self.counters,
             )?;
             Ok(shell_changed || content_changed)
@@ -626,6 +700,7 @@ impl Host {
         if res.is_err() || unsafe { self.device.d3d.GetDeviceRemovedReason() }.is_err() {
             res = self.rebuild();
         }
+        self.frame_time_us = None;
         let elapsed_us = t0.elapsed().as_micros() as u64;
         match res {
             Ok(changed) => {
@@ -1068,7 +1143,7 @@ pub fn run_memory_checkpoint_profile(
     let shell = RetainedShell::new(&c, &counters).map_err(|e| e.to_string())?;
     let content_container = c.CreateContainerVisual().map_err(|e| e.to_string())?;
     content_container
-        .SetClip(&shell.content_clip)
+        .SetClip(shell.content_clip(true))
         .map_err(|e| e.to_string())?;
     let root = c.CreateContainerVisual().map_err(|e| e.to_string())?;
     let children = root.Children().map_err(|e| e.to_string())?;
@@ -1130,6 +1205,8 @@ pub fn run_memory_checkpoint_profile(
         state: None,
         prev_visual_state: None,
         last_motion: None,
+        synced_motion: None,
+        frame_time_us: None,
         dirty: true,
         last_submitted_outcome: None,
         last_capture_provenance: RefCell::new(CaptureProvenance::NotCaptured),
@@ -1557,7 +1634,7 @@ mod recovery_tests {
             ("header", true, false, 288, 4, 44, 24),
             ("expanded lyrics", true, false, 163, 135, 200, 50),
             ("compact lyrics", false, false, 220, 5, 100, 26),
-            ("compact clock", false, false, 244, 5, 52, 26),
+            ("compact clock", false, false, 260, 5, 52, 26),
         ] {
             u.visual_state = if expanded {
                 visual_state::EXPANDED
@@ -1566,6 +1643,8 @@ mod recovery_tests {
             };
             u.active_tab = if timer { 1 } else { 0 };
             u.timer_running = timer;
+            u.has_media = name != "compact clock";
+            u.playing = name != "compact clock";
             u.lyrics_enabled = name != "compact clock";
             u.body_h = if expanded { 230. } else { 36. };
             u.body_w = if expanded { 420. } else { 190. };

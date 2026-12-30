@@ -16,8 +16,8 @@ pub enum OverlayShape {
 pub enum PanelScale {
     Tiny,
     ExtraSmall,
-    #[default]
     Small,
+    #[default]
     Standard,
     Large,
 }
@@ -802,9 +802,9 @@ impl TimerState {
         self.anchor_mono_ms = now_ms;
     }
 
-    /// Set the configured duration (1..=1439 minutes) and reset.
+    /// Set the configured duration (5..=1439 minutes) and reset.
     pub fn set_minutes(&mut self, minutes: u32, now_ms: u64) {
-        let clamped = minutes.clamp(1, 1439);
+        let clamped = minutes.clamp(5, 1439);
         if self.mode == PomodoroMode::Focus {
             self.focus_minutes = clamped;
             self.break_minutes = paired_break_minutes(clamped);
@@ -1117,6 +1117,7 @@ pub enum AppEvent {
     TimerReset,
     TimerSetMinutes(u32),
     TimerAddMinutes(i32),
+    TimerExtendMinutes(i32),
     StopwatchToggle,
     StopwatchReset,
     TimeSelectStopwatch(bool),

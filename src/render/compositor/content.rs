@@ -20,12 +20,16 @@ use super::components::{
     paint_text_dc, upload_rgba_cover_surface, ElementId, Ink,
 };
 use super::counters::CounterBank;
-use super::d2d::{BrushCache, CoverLru, SurfaceCache, TextFormatCache, MAX_SURFACE_CACHE};
+use super::d2d::{
+    comp_color, BrushCache, CoverLru, Rgba, SurfaceCache, TextAlign, TextFormatCache,
+    MAX_SURFACE_CACHE,
+};
 use super::widgets::{build_full_scene, mood, Mood};
 use crate::core::motion::{Motion, Profile, SpringScalar};
+use crate::runtime::clock::{now_us as clock_now_us, us_to_ms};
 use crate::ui::UiState;
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use windows::Foundation::TimeSpan;
 use windows::UI::Color;
 use windows::{
     core::{Result, HSTRING},
@@ -37,6 +41,80 @@ use windows::{
 use windows_numerics::{Vector2, Vector3};
 
 const TICKS_PER_MS: i64 = 10_000;
+const PRESS_KEY_SAMPLES: usize = 41;
+const EQ_SETTLE_MS: i64 = 260;
+const EQ_WAVE_MS: [i64; 4] = [1720, 2140, 1920, 2240];
+const STATUS_DOT_PULSE_MS: i64 = 3400;
+const STATUS_DOT_MIN_OPACITY: f32 = 0.42;
+
+fn status_dot_pulse_active(ui: &UiState) -> bool {
+    ui.timer_running && !ui.reduced_motion
+}
+// Normalized keyframes shared across all bars so reused ScalarKeyFrameAnimations
+// overwrite every slot cleanly. Each curve starts/ends near the resting bar
+// height ([4.0, 6.0, 4.0] DIP within the 16 DIP host) for a seamless Forever
+// loop wrap and a gentle ramp-in on resume.
+const EQ_WAVE_CURVES: [[(f32, f32); 5]; 4] = [
+    [
+        (0.0, 4.2),
+        (0.25, 13.8),
+        (0.50, 5.0),
+        (0.75, 10.6),
+        (1.0, 4.2),
+    ],
+    [
+        (0.0, 5.0),
+        (0.25, 15.2),
+        (0.50, 6.4),
+        (0.75, 13.0),
+        (1.0, 5.0),
+    ],
+    [
+        (0.0, 4.4),
+        (0.25, 12.6),
+        (0.50, 4.2),
+        (0.75, 14.2),
+        (1.0, 4.4),
+    ],
+    [
+        (0.0, 4.8),
+        (0.25, 13.2),
+        (0.50, 5.0),
+        (0.75, 12.8),
+        (1.0, 4.8),
+    ],
+];
+
+fn press_key_times(duration_ms: u64) -> [(f32, u64); PRESS_KEY_SAMPLES] {
+    const LAST: u64 = (PRESS_KEY_SAMPLES - 1) as u64;
+    const DENOM: u64 = LAST * 3 * LAST;
+    std::array::from_fn(|i| {
+        let i = i as u64;
+        if i == LAST {
+            (1.0, duration_ms)
+        } else {
+            let num = i * (LAST + 2 * i);
+            (
+                num as f32 / DENOM as f32,
+                (duration_ms.saturating_mul(num) + DENOM / 2) / DENOM,
+            )
+        }
+    })
+}
+
+fn is_capsule_bar(id: ElementId) -> bool {
+    matches!(
+        id,
+        ElementId::SeekTrack
+            | ElementId::SeekFill
+            | ElementId::MusicVolTrack
+            | ElementId::MusicVolFill
+            | ElementId::TimeProgressTrack
+            | ElementId::TimeProgressFill
+            | ElementId::VisualizerBar(_)
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Path([SpringScalar; 2]);
 impl Path {
@@ -44,13 +122,13 @@ impl Path {
         m: Motion,
         from: [f32; 2],
         to: [f32; 2],
-        prior: Option<(Self, Instant)>,
-        now: Instant,
+        prior: Option<(Self, u64)>,
+        now_us: u64,
     ) -> Self {
         Self(std::array::from_fn(|i| {
-            let velocity = prior.map(|(path, start)| {
+            let velocity = prior.map(|(path, start_us)| {
                 path.0[i]
-                    .eval_at(now.saturating_duration_since(start).as_millis() as u64)
+                    .eval_at(us_to_ms(now_us.saturating_sub(start_us)))
                     .1
             });
             m.spring(from[i], to[i], velocity, false)
@@ -78,36 +156,35 @@ struct Vec3Track {
     path: Option<Path>,
     from: Vector3,
     to: Vector3,
-    start: Instant,
-    duration_ms: u64,
+    start_us: u64,
+    duration_us: u64,
 }
 
 impl Vec3Track {
-    fn static_at(v: Vector3, now: Instant) -> Self {
+    fn static_at(v: Vector3, now_us: u64) -> Self {
         Self {
             path: None,
             from: v,
             to: v,
-            start: now,
-            duration_ms: 0,
+            start_us: now_us,
+            duration_us: 0,
         }
     }
 
-    fn is_in_flight(&self, now: Instant) -> bool {
-        self.duration_ms > 0
-            && (now.saturating_duration_since(self.start).as_millis() as u64) < self.duration_ms
+    fn is_in_flight(&self, now_us: u64) -> bool {
+        self.duration_us > 0 && now_us.saturating_sub(self.start_us) < self.duration_us
     }
 
-    fn sample(&self, now: Instant) -> Vector3 {
-        if !self.is_in_flight(now) {
+    fn sample(&self, now_us: u64) -> Vector3 {
+        if !self.is_in_flight(now_us) {
             return self.to;
         }
+        let elapsed_us = now_us.saturating_sub(self.start_us);
         if let Some(path) = self.path {
-            let [x, y] = path.at(now.saturating_duration_since(self.start).as_millis() as u64);
+            let [x, y] = path.at(us_to_ms(elapsed_us));
             return Vector3 { x, y, z: 0. };
         }
-        let elapsed_ms = now.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
-        let k = 1. - (1. - elapsed_ms / self.duration_ms as f32).powi(2);
+        let k = 1. - (1. - elapsed_us as f32 / self.duration_us as f32).powi(2);
         Vector3 {
             x: self.from.x + (self.to.x - self.from.x) * k,
             y: self.from.y + (self.to.y - self.from.y) * k,
@@ -120,33 +197,32 @@ impl Vec3Track {
 struct Vec2Track {
     path: Option<Path>,
     to: Vector2,
-    start: Instant,
-    duration_ms: u64,
+    start_us: u64,
+    duration_us: u64,
 }
 
 impl Vec2Track {
-    fn static_at(v: Vector2, now: Instant) -> Self {
+    fn static_at(v: Vector2, now_us: u64) -> Self {
         Self {
             path: None,
             to: v,
-            start: now,
-            duration_ms: 0,
+            start_us: now_us,
+            duration_us: 0,
         }
     }
 
-    fn is_in_flight(&self, now: Instant) -> bool {
-        self.duration_ms > 0
-            && (now.saturating_duration_since(self.start).as_millis() as u64) < self.duration_ms
+    fn is_in_flight(&self, now_us: u64) -> bool {
+        self.duration_us > 0 && now_us.saturating_sub(self.start_us) < self.duration_us
     }
 
-    fn sample(&self, now: Instant) -> Vector2 {
-        if !self.is_in_flight(now) {
+    fn sample(&self, now_us: u64) -> Vector2 {
+        if !self.is_in_flight(now_us) {
             return self.to;
         }
         let [x, y] = self
             .path
             .unwrap()
-            .at(now.saturating_duration_since(self.start).as_millis() as u64);
+            .at(us_to_ms(now_us.saturating_sub(self.start_us)));
         Vector2 { x, y }
     }
 }
@@ -155,26 +231,29 @@ impl Vec2Track {
 struct ScalarTrack {
     from: f32,
     to: f32,
-    start: Instant,
-    duration_ms: u64,
+    start_us: u64,
+    duration_us: u64,
 }
 
 impl ScalarTrack {
-    fn static_at(v: f32, now: Instant) -> Self {
+    fn static_at(v: f32, now_us: u64) -> Self {
         Self {
             from: v,
             to: v,
-            start: now,
-            duration_ms: 0,
+            start_us: now_us,
+            duration_us: 0,
         }
     }
 
-    fn sample(&self, now: Instant) -> f32 {
-        if self.duration_ms == 0 {
+    fn sample(&self, now_us: u64) -> f32 {
+        if self.duration_us == 0 {
             return self.to;
         }
-        let elapsed_ms = now.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
-        let t = (elapsed_ms / self.duration_ms as f32).min(1.);
+        let elapsed_us = now_us.saturating_sub(self.start_us);
+        if elapsed_us >= self.duration_us {
+            return self.to;
+        }
+        let t = (elapsed_us as f32 / self.duration_us as f32).min(1.);
         self.from + (self.to - self.from) * (1. - (1. - t).powi(2))
     }
 }
@@ -264,7 +343,7 @@ impl Reveals {
         reveal: super::components::RevealGroup,
         timing: Entrance,
         newly_visible: bool,
-        now: Instant,
+        now_us: u64,
         ms: u64,
         counters: &CounterBank,
     ) -> Result<ScalarTrack> {
@@ -272,7 +351,7 @@ impl Reveals {
             sprite.StopAnimation(&self.opacity)?;
             *slot = None;
             sprite.SetOpacity(to)?;
-            return Ok(ScalarTrack::static_at(to, now));
+            return Ok(ScalarTrack::static_at(to, now_us));
         }
         use super::components::RevealGroup;
         let index = match reveal {
@@ -305,8 +384,8 @@ impl Reveals {
         Ok(ScalarTrack {
             from,
             to,
-            start: now + std::time::Duration::from_millis(delay),
-            duration_ms: span,
+            start_us: now_us.saturating_add(delay.saturating_mul(1_000)),
+            duration_us: span.saturating_mul(1_000),
         })
     }
     #[allow(clippy::too_many_arguments)]
@@ -316,7 +395,7 @@ impl Reveals {
         slot: &mut Option<usize>,
         exit_pulse: &mut PulseState,
         from: f32,
-        now: Instant,
+        now_us: u64,
         exit_ms: u64,
         counters: &CounterBank,
     ) -> Result<ScalarTrack> {
@@ -342,8 +421,8 @@ impl Reveals {
         Ok(ScalarTrack {
             from,
             to: 0.0,
-            start: now,
-            duration_ms: exit_ms,
+            start_us: now_us,
+            duration_us: exit_ms.saturating_mul(1_000),
         })
     }
 }
@@ -496,31 +575,38 @@ fn should_spatial_reveal(
     )
 }
 
-// The ring's geometry stays on the compositor between countdown ticks.
+// The ring's geometry stays on the compositor across both countdown ticks and
+// compact <-> expanded size morphs via expression-driven stroke ratio scaling.
 struct ProgressRing {
-    large: bool,
-    running_until: Option<(Instant, u32, bool)>,
+    dpi: f32,
+    running_until: Option<(u64, u32, bool, bool)>,
+    arc_shape: CompositionSpriteShape,
     arc: CompositionEllipseGeometry,
     track_brush: CompositionColorBrush,
-    brush: CompositionColorBrush,
+    solid_brush: CompositionColorBrush,
+    grad_brush: CompositionLinearGradientBrush,
+    linear: LinearEasingFunction,
+    trim_anim: ScalarKeyFrameAnimation,
+    using_grad: bool,
 }
 impl ProgressRing {
-    fn new(c: &Compositor, sprite: &SpriteVisual, size: Vector2, dpi: f32) -> Result<Self> {
-        let (large, stroke, radius_scalar) = super::components::ring_metrics(size.x, dpi);
+    fn new(c: &Compositor, sprite: &SpriteVisual, dpi: f32) -> Result<Self> {
+        let base_size = 76.0 * dpi.max(0.5);
         let host = c.CreateShapeVisual()?;
-        let scale = c.CreateExpressionAnimationWithExpression(&HSTRING::from(
-            "Vector3(parentRing.Size.X/baseSize,parentRing.Size.Y/baseSize,1.0)",
-        ))?;
-        scale.SetReferenceParameter(&HSTRING::from("parentRing"), sprite)?;
-        scale.SetScalarParameter(&HSTRING::from("baseSize"), size.x)?;
-        host.SetSize(size)?;
-        let center = Vector2 {
-            x: size.x / 2.,
-            y: size.y / 2.,
+        let bind_parent = |expr: &str| -> Result<ExpressionAnimation> {
+            let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+            e.SetReferenceParameter(&HSTRING::from("parentRing"), sprite)?;
+            e.SetScalarParameter(&HSTRING::from("baseSize"), base_size)?;
+            e.SetScalarParameter(&HSTRING::from("dpi"), dpi.max(0.5))?;
+            Ok(e)
         };
-        let radius = Vector2 {
-            x: radius_scalar,
-            y: radius_scalar,
+        host.SetSize(Vector2 {
+            x: base_size,
+            y: base_size,
+        })?;
+        let center = Vector2 {
+            x: base_size / 2.,
+            y: base_size / 2.,
         };
         host.SetCenterPoint(Vector3 {
             x: center.x,
@@ -528,83 +614,295 @@ impl ProgressRing {
             z: 0.,
         })?;
         host.SetRotationAngleInDegrees(-90.)?;
+        // Smoothly interpolate stroke ratio between compact (0.125 at 18 DIP) and expanded
+        // (0.075 at 76 DIP) without destroying/recreating the ring on size flips.
+        let ratio_expr =
+            "Clamp(0.125 - 0.05 * ((parentRing.Size.X / dpi - 18.0) / 58.0), 0.075, 0.125)";
+        let stroke_expr = format!("({ratio_expr}) * baseSize");
+        let radius_expr = format!("Vector2((0.452 - 0.5 * ({ratio_expr})) * baseSize, (0.452 - 0.5 * ({ratio_expr})) * baseSize)");
         let circle = |color: Color| -> Result<_> {
             let arc = c.CreateEllipseGeometry()?;
             arc.SetCenter(center)?;
-            arc.SetRadius(radius)?;
+            arc.StartAnimation(&HSTRING::from("Radius"), &bind_parent(&radius_expr)?)?;
             let shape = c.CreateSpriteShapeWithGeometry(&arc)?;
             let brush = c.CreateColorBrushWithColor(color)?;
             shape.SetStrokeBrush(&brush)?;
-            shape.SetStrokeThickness(stroke)?;
+            shape.StartAnimation(
+                &HSTRING::from("StrokeThickness"),
+                &bind_parent(&stroke_expr)?,
+            )?;
             shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
             shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
             host.Shapes()?.Append(&shape)?;
-            Ok((arc, brush))
+            Ok((shape, arc, brush))
         };
-        let (_, track_brush) = circle(Color::default())?;
-        let (arc, brush) = circle(Color::default())?;
+        let (_, _, track_brush) = circle(Color::default())?;
+        let (arc_shape, arc, solid_brush) = circle(Color::default())?;
+
+        // Pre-build Laguna Blue (#1D55FF) -> Laguna Cyan (#05CEEC) gradient brush for running Focus.
+        let grad_brush = c.CreateLinearGradientBrush()?;
+        grad_brush.SetMappingMode(CompositionMappingMode::Relative)?;
+        grad_brush.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
+        grad_brush.SetEndPoint(Vector2 { x: 1.0, y: 1.0 })?;
+        let stops = grad_brush.ColorStops()?;
+        let s0 = c.CreateColorGradientStopWithOffsetAndColor(
+            0.0,
+            Color {
+                A: 255,
+                R: super::components::LAGUNA_BLUE.0,
+                G: super::components::LAGUNA_BLUE.1,
+                B: super::components::LAGUNA_BLUE.2,
+            },
+        )?;
+        let s1 = c.CreateColorGradientStopWithOffsetAndColor(
+            1.0,
+            Color {
+                A: 255,
+                R: super::components::LAGUNA_CYAN.0,
+                G: super::components::LAGUNA_CYAN.1,
+                B: super::components::LAGUNA_CYAN.2,
+            },
+        )?;
+        stops.Append(&s0)?;
+        stops.Append(&s1)?;
+
         sprite.Children()?.RemoveAll()?;
         let wrapper = c.CreateContainerVisual()?;
         wrapper.Children()?.InsertAtTop(&host)?;
-        wrapper.StartAnimation(&HSTRING::from("Scale"), &scale)?;
+        wrapper.StartAnimation(
+            &HSTRING::from("Scale"),
+            &bind_parent("Vector3(parentRing.Size.X/baseSize,parentRing.Size.Y/baseSize,1.0)")?,
+        )?;
         sprite.Children()?.InsertAtTop(&wrapper)?;
         Ok(Self {
-            large,
+            dpi,
+            arc_shape,
             arc,
             track_brush,
-            brush,
+            solid_brush,
+            grad_brush,
+            linear: c.CreateLinearEasingFunction()?,
+            trim_anim: c.CreateScalarKeyFrameAnimation()?,
+            using_grad: false,
             running_until: None,
         })
     }
-    fn sync(&mut self, c: &Compositor, ui: &UiState) -> Result<()> {
-        let deadline = Instant::now() + std::time::Duration::from_millis(ui.timer_remaining_ms);
+    fn sync(&mut self, ui: &UiState, now_us: u64) -> Result<()> {
+        let configured_ms = ui.timer_minutes.max(1) as u64 * 60_000;
+        let light = ui.skin.is_light();
+        let deadline_us = now_us.saturating_add(ui.timer_remaining_ms.saturating_mul(1_000));
         let running = ui.timer_running && !ui.reduced_motion && ui.timer_remaining_ms > 0;
         if running
-            && self.running_until.is_some_and(|(end, minutes, rest)| {
-                minutes == ui.timer_minutes as u32
-                    && rest == ui.break_mode
-                    && end
-                        .max(deadline)
-                        .duration_since(end.min(deadline))
-                        .as_millis()
-                        < 100
-            })
+            && self
+                .running_until
+                .is_some_and(|(end_us, minutes, rest, lt)| {
+                    minutes == ui.timer_minutes as u32
+                        && rest == ui.break_mode
+                        && lt == light
+                        && end_us.abs_diff(deadline_us) < 100_000
+                })
         {
             return Ok(());
         }
-        self.running_until = running.then_some((deadline, ui.timer_minutes as u32, ui.break_mode));
-        let (r, g, b, a) = if ui.break_mode {
-            super::components::BATTERY_GREEN
+        self.running_until =
+            running.then_some((deadline_us, ui.timer_minutes as u32, ui.break_mode, light));
+
+        let track = if light {
+            super::components::RING_TRACK_LIGHT
         } else {
-            super::components::FOCUS_AMBER
+            super::components::RING_TRACK
         };
-        self.track_brush.SetColor(Color {
-            A: 48,
-            R: r,
-            G: g,
-            B: b,
-        })?;
-        self.brush.SetColor(Color {
-            A: a,
-            R: r,
-            G: g,
-            B: b,
-        })?;
-        let remaining_frac = (ui.timer_remaining_ms as f32
-            / (ui.timer_minutes.max(1) as f32 * 60000.))
-            .clamp(0., 1.);
+        self.track_brush.SetColor(comp_color(track))?;
+
+        let is_paused = !ui.break_mode
+            && !ui.timer_running
+            && ui.timer_remaining_ms > 0
+            && ui.timer_remaining_ms < configured_ms;
+        let is_ready = !ui.break_mode && !ui.timer_running && !is_paused;
+
+        if ui.timer_running && !ui.break_mode {
+            if !self.using_grad {
+                self.arc_shape.SetStrokeBrush(&self.grad_brush)?;
+                self.using_grad = true;
+            }
+        } else {
+            let rgba = if ui.break_mode {
+                if light {
+                    super::components::EMERALD_TEXT_LIGHT
+                } else {
+                    super::components::EMERALD_BREAK
+                }
+            } else if is_paused {
+                super::components::SLATE_BLUE_PAUSED
+            } else {
+                (0, 0, 0, 0)
+            };
+            self.solid_brush.SetColor(comp_color(rgba))?;
+            if self.using_grad {
+                self.arc_shape.SetStrokeBrush(&self.solid_brush)?;
+                self.using_grad = false;
+            }
+        }
+
+        let remaining_frac = if is_ready {
+            0.0
+        } else {
+            (ui.timer_remaining_ms as f32 / configured_ms as f32).clamp(0., 1.)
+        };
         let property = HSTRING::from("TrimEnd");
         self.arc.StopAnimation(&property)?;
         self.arc.SetTrimEnd(remaining_frac)?;
         if running {
-            let anim = c.CreateScalarKeyFrameAnimation()?;
-            anim.InsertKeyFrame(0., remaining_frac)?;
-            anim.InsertKeyFrameWithEasingFunction(1., 0., &c.CreateLinearEasingFunction()?)?;
-            let mut duration = anim.Duration()?;
+            self.trim_anim.InsertKeyFrame(0., remaining_frac)?;
+            self.trim_anim
+                .InsertKeyFrameWithEasingFunction(1., 0., &self.linear)?;
+            let mut duration = self.trim_anim.Duration()?;
             duration.duration = ui.timer_remaining_ms as i64 * TICKS_PER_MS;
-            anim.SetDuration(duration)?;
-            self.arc.StartAnimation(&property, &anim)?;
+            self.trim_anim.SetDuration(duration)?;
+            self.arc.StartAnimation(&property, &self.trim_anim)?;
         }
+        Ok(())
+    }
+}
+
+struct CapsuleBar {
+    visual: ShapeVisual,
+    geom: CompositionRoundedRectangleGeometry,
+    brush: CompositionColorBrush,
+    color: Rgba,
+    host_h: f32,
+    cur_w: f32,
+    cur_h: f32,
+    h_track: ScalarTrack,
+    dpi: f32,
+    eq_active: bool,
+    seek_running: Option<(u64, f32, u32)>,
+    timer_prog_running: Option<(u64, f32, u32, bool)>,
+}
+
+impl CapsuleBar {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        c: &Compositor,
+        sprite: &SpriteVisual,
+        color: Rgba,
+        w_px: f32,
+        h_px: f32,
+        host_h: f32,
+        sprite_h: f32,
+        dpi: f32,
+        now_us: u64,
+    ) -> Result<Self> {
+        let geom = c.CreateRoundedRectangleGeometry()?;
+        let r = w_px.min(h_px) * 0.5;
+        geom.SetOffset(Vector2 {
+            x: 0.0,
+            y: (host_h - h_px) * 0.5,
+        })?;
+        geom.SetSize(Vector2 { x: w_px, y: h_px })?;
+        geom.SetCornerRadius(Vector2 { x: r, y: r })?;
+        let brush = c.CreateColorBrushWithColor(comp_color(color))?;
+        let shape = c.CreateSpriteShapeWithGeometry(&geom)?;
+        shape.SetFillBrush(&brush)?;
+        let visual = c.CreateShapeVisual()?;
+        visual.SetSize(Vector2 {
+            x: w_px.max(1.0),
+            y: host_h.max(1.0),
+        })?;
+        visual.SetOffset(Vector3 {
+            x: 0.0,
+            y: (sprite_h - host_h) * 0.5,
+            z: 0.0,
+        })?;
+        visual.Shapes()?.Append(&shape)?;
+        sprite.SetBrush(None::<&CompositionBrush>)?;
+        sprite.Children()?.InsertAtTop(&visual)?;
+        Ok(Self {
+            visual,
+            geom,
+            brush,
+            color,
+            host_h,
+            cur_w: w_px,
+            cur_h: h_px,
+            h_track: ScalarTrack::static_at(h_px, now_us),
+            dpi,
+            eq_active: false,
+            seek_running: None,
+            timer_prog_running: None,
+        })
+    }
+
+    fn set_color(&mut self, color: Rgba) -> Result<()> {
+        if self.color != color {
+            self.color = color;
+            self.brush.SetColor(comp_color(color))?;
+        }
+        Ok(())
+    }
+
+    fn animate_thickness(
+        &mut self,
+        target_h: f32,
+        animate: bool,
+        anim: &ScalarKeyFrameAnimation,
+        ease: &CubicBezierEasingFunction,
+        now_us: u64,
+        counters: &CounterBank,
+    ) -> Result<()> {
+        let live_h = self.h_track.sample(now_us);
+        if (self.h_track.to - target_h).abs() < 0.05
+            && (!animate || (live_h - target_h).abs() < 0.05)
+        {
+            return Ok(());
+        }
+        let target_off_y = (self.host_h - target_h) * 0.5;
+        let target_r = target_h * 0.5;
+        if !animate {
+            for prop in ["Size.Y", "Offset.Y", "CornerRadius.X", "CornerRadius.Y"] {
+                self.geom.StopAnimation(&HSTRING::from(prop))?;
+            }
+            self.geom.SetSize(Vector2 {
+                x: self.cur_w,
+                y: target_h,
+            })?;
+            self.geom.SetOffset(Vector2 {
+                x: 0.0,
+                y: target_off_y,
+            })?;
+            self.geom.SetCornerRadius(Vector2 {
+                x: target_r,
+                y: target_r,
+            })?;
+            self.h_track = ScalarTrack::static_at(target_h, now_us);
+            self.cur_h = target_h;
+            return Ok(());
+        }
+        let dur_ms: u64 = 120;
+        let live_off_y = (self.host_h - live_h) * 0.5;
+        let live_r = live_h * 0.5;
+        let mut span = anim.Duration()?;
+        span.duration = dur_ms as i64 * TICKS_PER_MS;
+        anim.SetDuration(span)?;
+        anim.SetDelayTime(TimeSpan { duration: 0 })?;
+        for (prop, from, to) in [
+            ("Size.Y", live_h, target_h),
+            ("Offset.Y", live_off_y, target_off_y),
+            ("CornerRadius.X", live_r, target_r),
+            ("CornerRadius.Y", live_r, target_r),
+        ] {
+            anim.InsertKeyFrame(0.0, from)?;
+            anim.InsertKeyFrameWithEasingFunction(1.0, to, ease)?;
+            self.geom.StartAnimation(&HSTRING::from(prop), anim)?;
+        }
+        CounterBank::add(&counters.animation_starts, 4);
+        self.h_track = ScalarTrack {
+            from: live_h,
+            to: target_h,
+            start_us: now_us,
+            duration_us: dur_ms * 1_000,
+        };
+        self.cur_h = target_h;
         Ok(())
     }
 }
@@ -614,6 +912,23 @@ type TextSurface = (
     CompositionSurfaceBrush,
     (i32, i32),
 );
+
+fn digit_strip_edges(width: f32, digit: f32, colon: f32, align: TextAlign) -> [f32; 6] {
+    let text_w = 4. * digit + colon;
+    let start = match align {
+        TextAlign::Left => 0.,
+        TextAlign::Center => (width - text_w) * 0.5,
+        TextAlign::Right => width - text_w,
+    };
+    [
+        0.,
+        (start + digit).round().clamp(0., width),
+        (start + 2. * digit).round().clamp(0., width),
+        (start + 2. * digit + colon).round().clamp(0., width),
+        (start + 3. * digit + colon).round().clamp(0., width),
+        width,
+    ]
+}
 
 fn swap_columns(id: ElementId, old: &str, new: &str, animate: bool) -> Option<Vec<bool>> {
     use ElementId::*;
@@ -651,15 +966,17 @@ struct LineMotion {
 struct RetainedLayer {
     strips: Vec<[SpriteVisual; 2]>,
     previous: Option<TextSurface>,
-    countdown_size: Option<(SpringScalar, Instant)>,
-    feedback: Option<(SpringScalar, Instant)>,
+    fade_overlay: Option<SpriteVisual>,
+    fade_overlay_end_us: Option<u64>,
+    countdown_size: Option<(SpringScalar, u64)>,
+    feedback: Option<(SpringScalar, u64)>,
     spatial_reveal_active: bool,
     loop_active: bool,
     pulse: Option<usize>,
     sprite: SpriteVisual,
     visible: bool,
     exiting: bool,
-    exit_end: Option<Instant>,
+    exit_end_us: Option<u64>,
     owned_surface: Option<TextSurface>,
     ink: Ink,
     px_dim: (i32, i32),
@@ -676,7 +993,13 @@ fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> 
         HeaderPinIcon | HoverPill(0) => Z::HeaderPin,
         HeaderSettingsIcon | HoverPill(2) => Z::HeaderSettings,
         HeaderModeIcon | HoverPill(1) => Z::HeaderMode,
+        FooterIcon(i) => Z::Footer(i as usize),
+        HoverPill(i @ 30..=31) => Z::Footer((i - 30) as usize),
         HoverPill(i @ 10..=14) => return control(PlaybackBtnIcon(i - 10), ui),
+        MusicVolClose | HoverPill(15) => Z::MusicVolumeClose,
+        MusicVolMuteIcon | HoverPill(16) => Z::DeviceMute,
+        SessionPrev => Z::SessionPrev,
+        SessionNext => Z::SessionNext,
         PlaybackBtnIcon(i) => *[
             Z::MusicLyric,
             Z::Prev,
@@ -686,10 +1009,16 @@ fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> 
         ]
         .get(i as usize)?,
         ResetIcon | HoverPill(20) => Z::TimerReset,
+        TimeExtend | HoverPill(21) => Z::TimerExtend,
+        TimeStepMinus | HoverPill(22) => Z::TimerStepMinus,
+        TimeStepPlus | HoverPill(23) => Z::TimerStepPlus,
+        BreakSkip | HoverPill(24) => Z::BreakSkip,
         TimeModePill(0) | TimeBtnLabel(0) => Z::FocusMode,
-        TimeModePill(1) | TimeBtnLabel(1) => Z::BreakMode,
-        TimeToggleBg | TimeBtnLabel(2) => Z::TimerToggle,
-        TimePreset(i) | TimePresetText(i) => Z::FocusPreset(i),
+        TimeModePill(1) | TimeBtnLabel(1) | HoverPill(25) => Z::BreakMode,
+        TimeToggleBg | TimeToggleIcon | TimeBtnLabel(2) => Z::TimerToggle,
+        TimePreset(i) | TimePresetText(i) | HoverPill(i @ 26..=28) => {
+            Z::FocusPreset(if i >= 26 { i - 26 } else { i })
+        }
         TodayLabel(0) => Z::TodayAgenda,
         TodayLabel(1) => Z::TodayTasks,
         TodayLabel(2) => Z::TodayAdd,
@@ -723,7 +1052,7 @@ impl RetainedLayer {
     fn resize_countdown(
         &mut self,
         next: &Ink,
-        now: Instant,
+        now_us: u64,
         motion: Motion,
         instant: bool,
         counters: &CounterBank,
@@ -745,8 +1074,8 @@ impl RetainedLayer {
         if from == to || *to <= 0. {
             return Ok(());
         }
-        let (start, velocity) = self.countdown_size.map_or((*from, None), |(s, t)| {
-            let (x, v) = s.eval_at(now.saturating_duration_since(t).as_millis() as u64);
+        let (start, velocity) = self.countdown_size.map_or((*from, None), |(s, t_us)| {
+            let (x, v) = s.eval_at(us_to_ms(now_us.saturating_sub(t_us)));
             (x, Some(v))
         });
         let s = motion.spring(start, *to, velocity, false);
@@ -771,20 +1100,63 @@ impl RetainedLayer {
             z: 0.,
         })?;
         self.sprite.StartAnimation(&key, &anim)?;
-        self.countdown_size = Some((s, now));
+        self.countdown_size = Some((s, now_us));
         CounterBank::inc(&counters.animation_creations);
         CounterBank::inc(&counters.animation_starts);
         Ok(())
     }
     fn reset_text(&mut self) -> Result<()> {
         if !self.strips.is_empty() {
-            self.sprite.Children()?.RemoveAll()?;
-            self.strips.clear();
+            for pair in self.strips.drain(..) {
+                let children = self.sprite.Children()?;
+                let _ = children.Remove(&pair[0]);
+                let _ = children.Remove(&pair[1]);
+            }
             if let Some((_, brush, _)) = &self.owned_surface {
                 self.sprite.SetBrush(brush)?;
             }
         }
         self.previous = None;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn crossfade_old_brush(
+        &mut self,
+        c: &Compositor,
+        old_brush: &CompositionBrush,
+        sz: Vector2,
+        dur_ms: u64,
+        now_us: u64,
+        anim: &ScalarKeyFrameAnimation,
+        easing: &CubicBezierEasingFunction,
+        counters: &CounterBank,
+    ) -> Result<()> {
+        let overlay = if let Some(existing) = &self.fade_overlay {
+            existing.clone()
+        } else {
+            let sp = c.CreateSpriteVisual()?;
+            let bind_sz = c.CreateExpressionAnimationWithExpression(&HSTRING::from("p.Size"))?;
+            bind_sz.SetReferenceParameter(&HSTRING::from("p"), &self.sprite)?;
+            sp.StartAnimation(&HSTRING::from("Size"), &bind_sz)?;
+            self.sprite.Children()?.InsertAtTop(&sp)?;
+            self.fade_overlay = Some(sp.clone());
+            CounterBank::inc(&counters.layer_creations);
+            sp
+        };
+        overlay.SetIsVisible(true)?;
+        overlay.SetSize(sz)?;
+        overlay.SetBrush(old_brush)?;
+        anim.InsertKeyFrame(0.0, 1.0)?;
+        anim.InsertKeyFrameWithEasingFunction(1.0, 0.0, easing)?;
+        let mut span = anim.Duration()?;
+        span.duration = dur_ms as i64 * TICKS_PER_MS;
+        anim.SetDuration(span)?;
+        anim.SetDelayTime(TimeSpan { duration: 0 })?;
+        overlay.SetOpacity(0.0)?;
+        overlay.StartAnimation(&HSTRING::from("Opacity"), anim)?;
+        self.fade_overlay_end_us = Some(now_us.saturating_add(dur_ms.saturating_mul(1_000)));
+        CounterBank::inc(&counters.animation_starts);
         Ok(())
     }
 
@@ -794,10 +1166,11 @@ impl RetainedLayer {
         c: &Compositor,
         changed: &[bool],
         line: Option<LineMotion>,
+        swap_anim: &ScalarKeyFrameAnimation,
         easing: &CubicBezierEasingFunction,
         counters: &CounterBank,
     ) -> Result<()> {
-        let (Ink::Text { size, .. }, Some((_, old, _)), Some((_, brush, (w, h)))) =
+        let (Ink::Text { size, align, .. }, Some((_, old, _)), Some((_, brush, (w, h)))) =
             (&self.ink, &self.previous, &self.owned_surface)
         else {
             return Ok(());
@@ -808,15 +1181,7 @@ impl RetainedLayer {
             let edges = if digits {
                 let digit = crate::shell::geometry::measure_weighted("0", *size, 600)? * self.dpi;
                 let colon = crate::shell::geometry::measure_weighted(":", *size, 600)? * self.dpi;
-                let mid = width / 2.;
-                vec![
-                    0.,
-                    (mid - colon / 2. - digit).round(),
-                    (mid - colon / 2.).round(),
-                    (mid + colon / 2.).round(),
-                    (mid + colon / 2. + digit).round(),
-                    width,
-                ]
+                digit_strip_edges(width, digit, colon, *align).to_vec()
             } else {
                 vec![0., width]
             };
@@ -835,6 +1200,12 @@ impl RetainedLayer {
             }
         }
         self.sprite.SetBrush(None::<&CompositionBrush>)?;
+        let out_x = match align {
+            TextAlign::Left => 0.,
+            TextAlign::Center => (*w - self.px_dim.0) as f32 * 0.5,
+            TextAlign::Right => (*w - self.px_dim.0) as f32,
+        };
+        swap_anim.SetDelayTime(TimeSpan { duration: 0 })?;
         for (&change, [outgoing, incoming]) in changed.iter().zip(&self.strips) {
             if !digits {
                 incoming.SetSize(Vector2 {
@@ -846,7 +1217,7 @@ impl RetainedLayer {
                     y: self.px_dim.1 as f32,
                 })?;
                 outgoing.SetOffset(Vector3 {
-                    x: (*w - self.px_dim.0) as f32 * 0.5,
+                    x: out_x,
                     y: 0.,
                     z: 0.,
                 })?;
@@ -874,26 +1245,27 @@ impl RetainedLayer {
                 if from == to {
                     continue;
                 }
-                let animation = c.CreateScalarKeyFrameAnimation()?;
-                animation.InsertKeyFrame(0., from)?;
-                animation.InsertKeyFrameWithEasingFunction(1., to, easing)?;
-                let mut duration = animation.Duration()?;
+                swap_anim.InsertKeyFrame(0., from)?;
+                swap_anim.InsertKeyFrameWithEasingFunction(1., to, easing)?;
+                let mut duration = swap_anim.Duration()?;
                 duration.duration =
                     line.map_or(if digits { 165 } else { 170 }, |l| l.ms as i64) * TICKS_PER_MS;
-                animation.SetDuration(duration)?;
-                strip.StartAnimation(&HSTRING::from(key), &animation)?;
-                CounterBank::inc(&counters.animation_creations);
+                swap_anim.SetDuration(duration)?;
+                strip.StartAnimation(&HSTRING::from(key), swap_anim)?;
                 CounterBank::inc(&counters.animation_starts);
             }
         }
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
     fn press(
         &mut self,
         pressed: bool,
-        now: Instant,
+        now_us: u64,
         motion: Motion,
         instant: bool,
+        pivot_center: Option<Vector3>,
+        press_anim: &Vector3KeyFrameAnimation,
         linear: &LinearEasingFunction,
         counters: &CounterBank,
     ) -> Result<bool> {
@@ -913,8 +1285,8 @@ impl RetainedLayer {
             return Ok(false);
         }
         let duration = 240 * motion.stretch();
-        let (x, v) = self.feedback.map_or((1., 0.), |(s, start)| {
-            let t = now.saturating_duration_since(start).as_millis() as u64;
+        let (x, v) = self.feedback.map_or((1., 0.), |(s, start_us)| {
+            let t = us_to_ms(now_us.saturating_sub(start_us));
             if t >= duration {
                 (s.target, 0.)
             } else {
@@ -927,27 +1299,26 @@ impl RetainedLayer {
             ..motion
         }
         .spring(x, scale, Some(v), false);
-        let anim = self.sprite.Compositor()?.CreateVector3KeyFrameAnimation()?;
-        for i in 0..=20 {
-            let value = if i == 20 {
+        let grid = press_key_times(duration);
+        for (idx, &(frac, ms)) in grid.iter().enumerate() {
+            let value = if idx + 1 == PRESS_KEY_SAMPLES {
                 scale
             } else {
-                spring.position(duration * i / 20)
+                spring.position(ms)
             };
-            anim.InsertKeyFrameWithEasingFunction(i as f32 / 20., vector(value), linear)?;
+            press_anim.InsertKeyFrameWithEasingFunction(frac, vector(value), linear)?;
         }
-        let mut span = anim.Duration()?;
+        let mut span = press_anim.Duration()?;
         span.duration = duration as i64 * TICKS_PER_MS;
-        anim.SetDuration(span)?;
-        self.sprite.SetCenterPoint(Vector3 {
+        press_anim.SetDuration(span)?;
+        self.sprite.SetCenterPoint(pivot_center.unwrap_or(Vector3 {
             x: self.size_track.to.x / 2.,
             y: self.size_track.to.y / 2.,
             z: 0.,
-        })?;
+        }))?;
         self.sprite.SetScale(vector(scale))?;
-        self.sprite.StartAnimation(&key, &anim)?;
-        self.feedback = Some((spring, now));
-        CounterBank::inc(&counters.animation_creations);
+        self.sprite.StartAnimation(&key, press_anim)?;
+        self.feedback = Some((spring, now_us));
         CounterBank::inc(&counters.animation_starts);
         Ok(true)
     }
@@ -1011,11 +1382,30 @@ pub(super) struct ContentScene {
     #[cfg(test)]
     pub(super) clock_fixture: Option<windows::Win32::Foundation::SYSTEMTIME>,
     ring: Option<ProgressRing>,
+    bars: HashMap<ElementId, CapsuleBar>,
+    cover_clip_geom: CompositionRoundedRectangleGeometry,
+    cover_clip: CompositionGeometricClip,
+    cover_radius_track: ScalarTrack,
+    cover_clip_attached: bool,
+    seek_thumb_expr: ExpressionAnimation,
+    seek_thumb_bound: bool,
     reduced_motion: bool,
     previous_tab: Option<usize>,
     reveals: Reveals,
     offset: Vector3KeyFrameAnimation,
     size: Vector2KeyFrameAnimation,
+    press_anim: Vector3KeyFrameAnimation,
+    swap_anim: ScalarKeyFrameAnimation,
+    bar_anim: ScalarKeyFrameAnimation,
+    crossfade_anim: ScalarKeyFrameAnimation,
+    slide_anim: ScalarKeyFrameAnimation,
+    seek_linear_anim: ScalarKeyFrameAnimation,
+    eq_size_anim: ScalarKeyFrameAnimation,
+    eq_off_anim: ScalarKeyFrameAnimation,
+    eq_settle_anim: ScalarKeyFrameAnimation,
+    dot_pulse_anim: ScalarKeyFrameAnimation,
+    eq_ease: CubicBezierEasingFunction,
+    eq_settle_ease: CubicBezierEasingFunction,
     linear: LinearEasingFunction,
     layers: HashMap<ElementId, RetainedLayer>,
     active_count: usize,
@@ -1027,9 +1417,29 @@ pub(super) struct ContentScene {
 
 impl ContentScene {
     pub(super) fn new(c: &Compositor, counters: &CounterBank) -> Result<Self> {
-        CounterBank::add(&counters.animation_creations, 2);
+        CounterBank::add(&counters.animation_creations, 12);
+        let cover_clip_geom = c.CreateRoundedRectangleGeometry()?;
+        let cover_clip = c.CreateGeometricClipWithGeometry(&cover_clip_geom)?;
+        let seek_thumb_expr = c.CreateExpressionAnimationWithExpression(&HSTRING::from(
+            "Vector3(trackX + fillGeom.Size.X - halfThumb, thumbY, 0.0)",
+        ))?;
+        let eq_ease = c.CreateCubicBezierEasingFunction(
+            Vector2 { x: 0.37, y: 0.0 },
+            Vector2 { x: 0.63, y: 1.0 },
+        )?;
+        let eq_settle_ease = c.CreateCubicBezierEasingFunction(
+            Vector2 { x: 0.22, y: 1.0 },
+            Vector2 { x: 0.36, y: 1.0 },
+        )?;
         Ok(Self {
             ring: None,
+            bars: HashMap::with_capacity(8),
+            cover_clip_geom,
+            cover_clip,
+            cover_radius_track: ScalarTrack::static_at(0.0, 0),
+            cover_clip_attached: false,
+            seek_thumb_expr,
+            seek_thumb_bound: false,
             lyric_track_key: String::new(),
             lyric_index: -1,
             #[cfg(test)]
@@ -1039,6 +1449,18 @@ impl ContentScene {
             reveals: Reveals::new(c, counters)?,
             offset: c.CreateVector3KeyFrameAnimation()?,
             size: c.CreateVector2KeyFrameAnimation()?,
+            press_anim: c.CreateVector3KeyFrameAnimation()?,
+            swap_anim: c.CreateScalarKeyFrameAnimation()?,
+            bar_anim: c.CreateScalarKeyFrameAnimation()?,
+            crossfade_anim: c.CreateScalarKeyFrameAnimation()?,
+            slide_anim: c.CreateScalarKeyFrameAnimation()?,
+            seek_linear_anim: c.CreateScalarKeyFrameAnimation()?,
+            eq_size_anim: c.CreateScalarKeyFrameAnimation()?,
+            eq_off_anim: c.CreateScalarKeyFrameAnimation()?,
+            eq_settle_anim: c.CreateScalarKeyFrameAnimation()?,
+            dot_pulse_anim: c.CreateScalarKeyFrameAnimation()?,
+            eq_ease,
+            eq_settle_ease,
             linear: c.CreateLinearEasingFunction()?,
             layers: HashMap::with_capacity(48),
             active_count: 0,
@@ -1052,6 +1474,10 @@ impl ContentScene {
     pub(super) fn clear(&mut self, container: &ContainerVisual) -> Result<()> {
         container.Children()?.RemoveAll()?;
         self.ring = None;
+        self.bars.clear();
+        self.cover_clip_attached = false;
+        self.cover_radius_track = ScalarTrack::static_at(0.0, 0);
+        self.seek_thumb_bound = false;
         self.layers.clear();
         self.lyric_track_key.clear();
         self.lyric_index = -1;
@@ -1104,28 +1530,36 @@ impl ContentScene {
     /// Earliest remaining exit animation duration (ms) + 16 ms guard so
     /// `ShellTaskId::CompositorSettle` hides exiting layers cleanly with zero ghost layers.
     pub(super) fn pending_exit_delay_ms(&self) -> Option<u64> {
-        let now = Instant::now();
+        let now_us = clock_now_us();
         self.layers
             .values()
             .filter(|l| l.visible && l.exiting)
-            .filter_map(|l| l.exit_end)
+            .filter_map(|l| l.exit_end_us)
             .max()
-            .map(|end| end.saturating_duration_since(now).as_millis() as u64 + 16)
+            .map(|end_us| us_to_ms(end_us.saturating_sub(now_us)) + 16)
     }
 
-    /// Hides exiting layers whose coordinated fade-out has completed.
-    pub(super) fn finish_exiting(&mut self, now: Instant, counters: &CounterBank) -> Result<bool> {
+    /// Hides exiting layers whose coordinated fade-out has completed, plus finished cross-fade overlays.
+    pub(super) fn finish_exiting(&mut self, now_us: u64, counters: &CounterBank) -> Result<bool> {
         let mut hid_any = false;
         for layer in self.layers.values_mut() {
-            if layer.visible && layer.exiting && layer.exit_end.is_none_or(|end| now >= end) {
+            if let Some(end_us) = layer.fade_overlay_end_us {
+                if now_us >= end_us {
+                    if let Some(overlay) = &layer.fade_overlay {
+                        overlay.SetIsVisible(false)?;
+                    }
+                    layer.fade_overlay_end_us = None;
+                }
+            }
+            if layer.visible && layer.exiting && layer.exit_end_us.is_none_or(|end| now_us >= end) {
                 if layer.pulse.is_none() {
                     let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
                 }
                 layer.sprite.SetIsVisible(false)?;
                 layer.visible = false;
                 layer.exiting = false;
-                layer.exit_end = None;
-                layer.opacity_track = ScalarTrack::static_at(0.0, now);
+                layer.exit_end_us = None;
+                layer.opacity_track = ScalarTrack::static_at(0.0, now_us);
                 CounterBank::inc(&counters.layer_hides);
                 hid_any = true;
             }
@@ -1143,15 +1577,16 @@ impl ContentScene {
         write: &IDWriteFactory,
         ui: &UiState,
         dpi: f32,
+        now_us: u64,
         animate_ms: u64,
         motion: Motion,
         room: impl Fn(f32) -> u64,
         counters: &CounterBank,
     ) -> Result<bool> {
-        let sync_t0 = Instant::now();
+        let sync_t0 = std::time::Instant::now();
         CounterBank::inc(&counters.layer_sync_calls);
 
-        let build_t0 = Instant::now();
+        let build_t0 = std::time::Instant::now();
         let motion_changed = self.reduced_motion != ui.reduced_motion;
         self.reduced_motion = ui.reduced_motion;
         let mut items = build_full_scene(ui);
@@ -1193,6 +1628,19 @@ impl ContentScene {
                 item.id = ElementId::HudAvatarContent;
             }
         }
+        let toggle_pivot = items
+            .iter()
+            .find(|i| i.id == ElementId::TimeToggleBg)
+            .map(|i| {
+                let (x, y, w, h) = super::components::canvas_rect(ui, i.rect, dpi);
+                Vector3 {
+                    x: x + w * 0.5,
+                    y: y + h * 0.5,
+                    z: 0.0,
+                }
+            });
+        let seek_playing =
+            ui.playing && !ui.is_scrubbing && !ui.reduced_motion && ui.duration_sec > 0;
         let tab = (ui.visual_state == crate::ui::view_model::visual_state::EXPANDED
             && !ui.mode_grid_open)
             .then(|| ui.grid_items.iter().position(|i| i.selected))
@@ -1210,14 +1658,14 @@ impl ContentScene {
             build_t0.elapsed().as_micros() as u64,
         );
 
-        let now = Instant::now();
+        let span_us = animate_ms.saturating_mul(1_000);
         let anchor = |id| {
             self.layers
                 .get(&id)
-                .filter(|l| l.visible && l.opacity_track.sample(now) > 0.)
+                .filter(|l| l.visible && l.opacity_track.sample(now_us) > 0.)
                 .map(|l| {
-                    let off = l.offset_track.sample(now);
-                    let sz = l.size_track.sample(now);
+                    let off = l.offset_track.sample(now_us);
+                    let sz = l.size_track.sample(now_us);
                     (
                         Vector3 {
                             x: off.x + sz.x / 2.,
@@ -1225,7 +1673,7 @@ impl ContentScene {
                             z: 0.,
                         },
                         l.offset_track,
-                        l.opacity_track.sample(now),
+                        l.opacity_track.sample(now_us),
                     )
                 })
         };
@@ -1259,7 +1707,7 @@ impl ContentScene {
             let entering = self
                 .layers
                 .get(&item.id)
-                .is_none_or(|l| !l.visible || l.opacity_track.sample(now) == 0.);
+                .is_none_or(|l| !l.visible || l.opacity_track.sample(now_us) == 0.);
             let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
             let px_dim = if matches!(
                 item.ink,
@@ -1269,9 +1717,20 @@ impl ContentScene {
             } else {
                 (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32)
             };
+            let is_slider_bar = matches!(
+                item.id,
+                ElementId::SeekTrack
+                    | ElementId::SeekFill
+                    | ElementId::MusicVolTrack
+                    | ElementId::MusicVolFill
+                    | ElementId::TimeProgressTrack
+                    | ElementId::TimeProgressFill
+            );
+            let slider_host_h = (6.0 * dpi).max(h_px);
             // Snap settled text & glyph sprites to integer physical pixels so fractional DPI
             // (125%, 150%) renders 1:1 without bilinear resampling blur.
             let snap_px = !item.id.animates_size()
+                && !is_slider_bar
                 && matches!(
                     item.ink,
                     Ink::Text { .. }
@@ -1282,13 +1741,33 @@ impl ContentScene {
                 );
             let target_off = Vector3 {
                 x: if snap_px { ox.round() } else { ox },
-                y: if snap_px { oy.round() } else { oy },
+                y: if is_slider_bar {
+                    oy + (h_px - slider_host_h) * 0.5
+                } else if snap_px {
+                    oy.round()
+                } else {
+                    oy
+                },
                 z: 0.0,
             };
             let target_sz = Vector2 {
                 x: if snap_px { px_dim.0 as f32 } else { w_px },
-                y: if snap_px { px_dim.1 as f32 } else { h_px },
+                y: if is_slider_bar {
+                    slider_host_h
+                } else if snap_px {
+                    px_dim.1 as f32
+                } else {
+                    h_px
+                },
             };
+            let is_scrub_target = ui.is_scrubbing
+                && matches!(
+                    item.id,
+                    ElementId::SeekFill
+                        | ElementId::SeekThumb
+                        | ElementId::MusicVolFill
+                        | ElementId::MusicVolThumb
+                );
 
             let tile = match item.id {
                 ElementId::ModeGridIcon(i)
@@ -1299,6 +1778,25 @@ impl ContentScene {
             let drag = ui.dragged_widget.filter(|(kind, _)| Some(*kind) == tile);
             let newly_visible;
             let mut reveal_timing = None;
+            let is_cover = item.id == ElementId::Cover;
+            let is_hover_crossfade = matches!(
+                item.id,
+                ElementId::HeaderPinIcon
+                    | ElementId::HeaderSettingsIcon
+                    | ElementId::ModeGridTile(_)
+                    | ElementId::ClipboardRowBg(_)
+                    | ElementId::ControlCenter(_, 0)
+            );
+            let is_text_crossfade =
+                matches!(item.id, ElementId::TrackTitle | ElementId::TrackArtist);
+            let is_non_adj_lyric = !adjacent
+                && matches!(
+                    item.id,
+                    ElementId::LyricsPrev
+                        | ElementId::LyricsActive
+                        | ElementId::LyricsNext
+                        | ElementId::CompactLyric
+                );
             if let Some(mut existing) = self.layers.remove(&item.id) {
                 if tile.is_some() {
                     existing.sprite.SetCenterPoint(Vector3 {
@@ -1318,7 +1816,7 @@ impl ContentScene {
                 let was_hidden = !existing.visible || (was_exiting && entering);
                 if was_exiting {
                     existing.exiting = false;
-                    existing.exit_end = None;
+                    existing.exit_end_us = None;
                     any_changed = true;
                 }
                 if was_hidden {
@@ -1336,12 +1834,35 @@ impl ContentScene {
                         old.clone_from(new);
                     }
                 }
+                let cover_art_changed = is_cover
+                    && match (&existing.ink, &item.ink) {
+                        (
+                            Ink::Cover {
+                                image: a,
+                                accent: ac_a,
+                                seed: s_a,
+                                ..
+                            },
+                            Ink::Cover {
+                                image: b,
+                                accent: ac_b,
+                                seed: s_b,
+                                ..
+                            },
+                        ) => {
+                            let ah = a.as_ref().filter(|c| c.is_valid()).map(|c| c.hash);
+                            let bh = b.as_ref().filter(|c| c.is_valid()).map(|c| c.hash);
+                            ah != bh || (ah.is_none() && (ac_a != ac_b || s_a != s_b))
+                        }
+                        _ => false,
+                    };
                 let ink_changed = (motion_changed && matches!(item.id, ElementId::ClockDigits(_)))
                     || ((motion_changed || was_hidden || was_exiting)
                         && item.id == ElementId::TrackTitle)
                     || existing.ink != item.ink
                     || (existing.dpi - dpi).abs() > 0.01;
                 let size_repaint = !item.id.animates_size()
+                    && !is_capsule_bar(item.id)
                     && !matches!(item.ink, Ink::Solid(_))
                     && existing.px_dim != px_dim;
 
@@ -1351,29 +1872,50 @@ impl ContentScene {
                     || (size_repaint
                         && !matches!(item.id, ElementId::CompactLyric | ElementId::HeaderDate))
                     || existing.dpi != dpi;
-                let line = lyric_motion(item.id, ui.reduced_motion, adjacent).map(|ms| {
-                    let (incoming, outgoing) = match item.id {
-                        ElementId::LyricsPrev => (above, -edge),
-                        ElementId::LyricsActive => (below, -above),
-                        ElementId::LyricsNext => (edge, -below),
-                        _ => (edge, -edge),
-                    };
-                    LineMotion {
-                        ms,
-                        incoming,
-                        outgoing,
-                    }
-                });
+                let line = lyric_motion(item.id, ui.reduced_motion, adjacent)
+                    .map(|ms| {
+                        let (incoming, outgoing) = match item.id {
+                            ElementId::LyricsPrev => (above, -edge),
+                            ElementId::LyricsActive => (below, -above),
+                            ElementId::LyricsNext => (edge, -below),
+                            _ => (edge, -edge),
+                        };
+                        LineMotion {
+                            ms,
+                            incoming,
+                            outgoing,
+                        }
+                    })
+                    .or_else(|| {
+                        (is_non_adj_lyric && !ui.reduced_motion && animate_ms > 0).then_some(
+                            LineMotion {
+                                ms: 170,
+                                incoming: 0.,
+                                outgoing: 0.,
+                            },
+                        )
+                    });
                 let can_swap = line.is_some() || lyric_motion(item.id, false, true).is_none();
                 let swap = match (&existing.ink, &item.ink) {
                     (
                         Ink::Text {
-                            text: old, size: a, ..
+                            text: old,
+                            size: a,
+                            align: align_a,
+                            ..
                         },
                         Ink::Text {
-                            text: new, size: b, ..
+                            text: new,
+                            size: b,
+                            align: align_b,
+                            ..
                         },
-                    ) => swap_columns(item.id, old, new, can_swap && !reset_digits && a == b),
+                    ) if !is_text_crossfade => swap_columns(
+                        item.id,
+                        old,
+                        new,
+                        can_swap && !reset_digits && a == b && align_a == align_b,
+                    ),
                     _ => None,
                 };
                 if swap.is_some() {
@@ -1384,51 +1926,163 @@ impl ContentScene {
                 if item.id == ElementId::TimeMainDisplay && (ink_changed || reset_digits) {
                     let instant = animate_ms == 0 || was_hidden || existing.dpi != dpi;
                     existing.px_dim = px_dim;
-                    existing.resize_countdown(&item.ink, now, motion, instant, counters)?;
+                    existing.resize_countdown(&item.ink, now_us, motion, instant, counters)?;
                 }
-                if ink_changed || size_repaint {
-                    self.apply_ink(
-                        c,
-                        graphics,
-                        d2d_factory,
-                        write,
-                        &existing.sprite,
-                        item.id,
-                        &mut existing.owned_surface,
-                        &item.ink,
-                        px_dim,
-                        dpi,
-                        counters,
-                    )?;
+                let need_brush_fade = !was_hidden
+                    && !was_exiting
+                    && !ui.reduced_motion
+                    && animate_ms > 0
+                    && !is_capsule_bar(item.id)
+                    && ((is_cover && cover_art_changed)
+                        || (is_text_crossfade && ink_changed)
+                        || (is_hover_crossfade && ink_changed));
+                let old_brush = need_brush_fade
+                    .then(|| existing.sprite.Brush().ok())
+                    .flatten();
+                let clipboard_enter = matches!(item.id, ElementId::ClipboardRowBg(_));
+                let old_was_transparent = matches!(
+                    existing.ink,
+                    Ink::Pill {
+                        fill: (_, _, _, 0),
+                        ..
+                    }
+                );
+                let new_is_transparent = matches!(
+                    item.ink,
+                    Ink::Pill {
+                        fill: (_, _, _, 0),
+                        ..
+                    }
+                );
+                if (ink_changed || size_repaint) && !is_capsule_bar(item.id) {
+                    let cover_only_radius =
+                        is_cover && !cover_art_changed && (existing.dpi - dpi).abs() <= 0.01;
+                    if !cover_only_radius {
+                        self.apply_ink(
+                            c,
+                            graphics,
+                            d2d_factory,
+                            write,
+                            &existing.sprite,
+                            item.id,
+                            &mut existing.owned_surface,
+                            &item.ink,
+                            px_dim,
+                            dpi,
+                            counters,
+                        )?;
+                    }
                     if let Some(changed) = swap {
-                        existing.swap_text(c, &changed, line, &self.reveals.easing, counters)?;
+                        existing.swap_text(
+                            c,
+                            &changed,
+                            line,
+                            &self.swap_anim,
+                            &self.reveals.easing,
+                            counters,
+                        )?;
+                    } else if let Some(prev_brush) = old_brush {
+                        if !(clipboard_enter && old_was_transparent) {
+                            let dur_ms = if is_cover {
+                                200
+                            } else if is_text_crossfade {
+                                180
+                            } else {
+                                120
+                            };
+                            existing.crossfade_old_brush(
+                                c,
+                                &prev_brush,
+                                target_sz,
+                                dur_ms,
+                                now_us,
+                                &self.crossfade_anim,
+                                &self.reveals.easing,
+                                counters,
+                            )?;
+                        }
+                    }
+                    if clipboard_enter
+                        && old_was_transparent
+                        && !new_is_transparent
+                        && !ui.reduced_motion
+                        && animate_ms > 0
+                    {
+                        self.crossfade_anim.InsertKeyFrame(0.0, 0.0)?;
+                        self.crossfade_anim.InsertKeyFrameWithEasingFunction(
+                            1.0,
+                            item.opacity,
+                            &self.reveals.easing,
+                        )?;
+                        let mut span = self.crossfade_anim.Duration()?;
+                        span.duration = 120 * TICKS_PER_MS;
+                        self.crossfade_anim.SetDuration(span)?;
+                        self.crossfade_anim.SetDelayTime(TimeSpan { duration: 0 })?;
+                        existing.sprite.SetOpacity(item.opacity)?;
+                        existing
+                            .sprite
+                            .StartAnimation(&self.reveals.opacity, &self.crossfade_anim)?;
+                        existing.opacity_track = ScalarTrack {
+                            from: 0.0,
+                            to: item.opacity,
+                            start_us: now_us,
+                            duration_us: 120_000,
+                        };
                     }
                     existing.ink = item.ink;
                     existing.px_dim = px_dim;
                     existing.dpi = dpi;
                     any_changed = true;
+                } else if is_capsule_bar(item.id) {
+                    existing.ink = item.ink;
+                    existing.px_dim = px_dim;
+                    existing.dpi = dpi;
                 }
 
-                let anim_t0 = Instant::now();
-                let mut live_off = existing.offset_track.sample(now);
-                let live_sz = existing.size_track.sample(now);
+                let anim_t0 = std::time::Instant::now();
+                let mut live_off = existing.offset_track.sample(now_us);
+                let live_sz = existing.size_track.sample(now_us);
+                let is_left_text = matches!(
+                    existing.ink,
+                    Ink::Text {
+                        align: TextAlign::Left,
+                        ..
+                    }
+                );
                 if item.id.is_shared() && !item.id.animates_size() && !was_hidden {
-                    live_off.x += (live_sz.x - target_sz.x) * 0.5;
+                    if !is_left_text {
+                        live_off.x += (live_sz.x - target_sz.x) * 0.5;
+                    }
                     live_off.y += (live_sz.y - target_sz.y) * 0.5;
                 }
-                let live_op = existing.opacity_track.sample(now);
+                let live_op = existing.opacity_track.sample(now_us);
 
+                let thumb_follows_gpu = item.id == ElementId::SeekThumb && seek_playing;
+                let seek_thumb_unbound =
+                    !thumb_follows_gpu && item.id == ElementId::SeekThumb && self.seek_thumb_bound;
+                if seek_thumb_unbound {
+                    let _ = existing.sprite.StopAnimation(&HSTRING::from("Offset"));
+                    self.seek_thumb_bound = false;
+                }
                 let moved = vec3_changed(existing.offset_track.to, target_off)
                     || (item.id.is_shared()
                         && !item.id.animates_size()
                         && vec2_changed(live_sz, target_sz));
-                if moved
-                    || (animate_ms == 0 && existing.offset_track.is_in_flight(now))
-                    || was_hidden
+                if !thumb_follows_gpu
+                    && (moved
+                        || is_scrub_target
+                        || seek_thumb_unbound
+                        || (animate_ms == 0 && existing.offset_track.is_in_flight(now_us))
+                        || was_hidden)
                 {
-                    if drag.is_none() && !was_hidden && item.id.is_shared() {
+                    if drag.is_none()
+                        && !is_scrub_target
+                        && !seek_thumb_unbound
+                        && !was_hidden
+                        && item.id.is_shared()
+                    {
                         if animate_ms > 0 {
-                            if existing.offset_track.is_in_flight(now) {
+                            if existing.offset_track.is_in_flight(now_us) {
                                 CounterBank::inc(&counters.reversal_retargets);
                             }
                             let anim = &self.offset;
@@ -1438,9 +2092,9 @@ impl ContentScene {
                                 [live_off.x, live_off.y],
                                 [target_off.x, target_off.y],
                                 old.path
-                                    .filter(|_| old.is_in_flight(now))
-                                    .map(|p| (p, old.start)),
-                                now,
+                                    .filter(|_| old.is_in_flight(now_us))
+                                    .map(|p| (p, old.start_us)),
+                                now_us,
                             );
                             for (t, [x, y]) in path.frames(animate_ms) {
                                 anim.InsertKeyFrameWithEasingFunction(
@@ -1461,30 +2115,35 @@ impl ContentScene {
                                 path: Some(path),
                                 from: live_off,
                                 to: target_off,
-                                start: now,
-                                duration_ms: animate_ms,
+                                start_us: now_us,
+                                duration_us: span_us,
                             };
                         } else {
                             let _ = existing.sprite.StopAnimation(&HSTRING::from("Offset"));
                             existing.sprite.SetOffset(target_off)?;
-                            existing.offset_track = Vec3Track::static_at(target_off, now);
+                            existing.offset_track = Vec3Track::static_at(target_off, now_us);
                         }
                     } else {
                         let _ = existing.sprite.StopAnimation(&HSTRING::from("Offset"));
                         existing.sprite.SetOffset(target_off)?;
-                        existing.offset_track = Vec3Track::static_at(target_off, now);
+                        existing.offset_track = Vec3Track::static_at(target_off, now_us);
                     }
                     any_changed = true;
                 }
 
+                let skip_sprite_size_anim = is_slider_bar;
                 let resized = vec2_changed(existing.size_track.to, target_sz);
                 if resized
-                    || (animate_ms == 0 && existing.size_track.is_in_flight(now))
+                    || (animate_ms == 0 && existing.size_track.is_in_flight(now_us))
                     || was_hidden
                 {
-                    if !was_hidden && item.id.animates_size() {
+                    if !was_hidden
+                        && !is_scrub_target
+                        && !skip_sprite_size_anim
+                        && item.id.animates_size()
+                    {
                         if animate_ms > 0 {
-                            if existing.size_track.is_in_flight(now) {
+                            if existing.size_track.is_in_flight(now_us) {
                                 CounterBank::inc(&counters.reversal_retargets);
                             }
                             let anim = &self.size;
@@ -1494,9 +2153,9 @@ impl ContentScene {
                                 [live_sz.x, live_sz.y],
                                 [target_sz.x, target_sz.y],
                                 old.path
-                                    .filter(|_| old.is_in_flight(now))
-                                    .map(|p| (p, old.start)),
-                                now,
+                                    .filter(|_| old.is_in_flight(now_us))
+                                    .map(|p| (p, old.start_us)),
+                                now_us,
                             );
                             for (t, [x, y]) in path.frames(animate_ms) {
                                 anim.InsertKeyFrameWithEasingFunction(
@@ -1519,18 +2178,18 @@ impl ContentScene {
                             existing.size_track = Vec2Track {
                                 path: Some(path),
                                 to: target_sz,
-                                start: now,
-                                duration_ms: animate_ms,
+                                start_us: now_us,
+                                duration_us: span_us,
                             };
                         } else {
                             let _ = existing.sprite.StopAnimation(&HSTRING::from("Size"));
                             existing.sprite.SetSize(target_sz)?;
-                            existing.size_track = Vec2Track::static_at(target_sz, now);
+                            existing.size_track = Vec2Track::static_at(target_sz, now_us);
                         }
                     } else {
                         let _ = existing.sprite.StopAnimation(&HSTRING::from("Size"));
                         existing.sprite.SetSize(target_sz)?;
-                        existing.size_track = Vec2Track::static_at(target_sz, now);
+                        existing.size_track = Vec2Track::static_at(target_sz, now_us);
                     }
                     any_changed = true;
                 }
@@ -1538,9 +2197,14 @@ impl ContentScene {
                 // Coordinated reveal when coming back from hidden pool or opacity changes
                 newly_visible = was_hidden;
                 let start_op = if was_hidden { 0.0 } else { live_op };
-                if was_hidden
-                    || (animate_ms == 0 && live_op != item.opacity)
-                    || (existing.opacity_track.to - item.opacity).abs() > 0.01
+                let dot_pulse_owns_opacity = item.id == ElementId::TimeStatusDot
+                    && !was_hidden
+                    && existing.loop_active
+                    && status_dot_pulse_active(ui);
+                if !dot_pulse_owns_opacity
+                    && (was_hidden
+                        || (animate_ms == 0 && live_op != item.opacity)
+                        || (existing.opacity_track.to - item.opacity).abs() > 0.01)
                 {
                     let timing = entrance(ui, item.id, item.reveal, motion, &room);
                     reveal_timing = Some(timing);
@@ -1553,7 +2217,7 @@ impl ContentScene {
                         item.reveal,
                         timing,
                         was_hidden,
-                        now,
+                        now_us,
                         animate_ms,
                         counters,
                     )?;
@@ -1573,22 +2237,24 @@ impl ContentScene {
                 CounterBank::inc(&counters.layer_creations);
 
                 let mut owned_surface = None;
-                self.apply_ink(
-                    c,
-                    graphics,
-                    d2d_factory,
-                    write,
-                    &sprite,
-                    item.id,
-                    &mut owned_surface,
-                    &item.ink,
-                    px_dim,
-                    dpi,
-                    counters,
-                )?;
+                if !is_capsule_bar(item.id) {
+                    self.apply_ink(
+                        c,
+                        graphics,
+                        d2d_factory,
+                        write,
+                        &sprite,
+                        item.id,
+                        &mut owned_surface,
+                        &item.ink,
+                        px_dim,
+                        dpi,
+                        counters,
+                    )?;
+                }
                 children.InsertAtTop(&sprite)?;
 
-                let anim_t0 = Instant::now();
+                let anim_t0 = std::time::Instant::now();
                 let mut pulse = None;
                 newly_visible = true;
                 let timing = entrance(ui, item.id, item.reveal, motion, &room);
@@ -1602,7 +2268,7 @@ impl ContentScene {
                     item.reveal,
                     timing,
                     true,
-                    now,
+                    now_us,
                     animate_ms,
                     counters,
                 )?;
@@ -1616,6 +2282,8 @@ impl ContentScene {
                     RetainedLayer {
                         strips: Vec::new(),
                         previous: None,
+                        fade_overlay: None,
+                        fade_overlay_end_us: None,
                         countdown_size: None,
                         feedback: None,
                         spatial_reveal_active: false,
@@ -1624,25 +2292,36 @@ impl ContentScene {
                         sprite,
                         visible: true,
                         exiting: false,
-                        exit_end: None,
+                        exit_end_us: None,
                         owned_surface,
                         ink: item.ink,
                         px_dim,
                         dpi,
-                        offset_track: Vec3Track::static_at(target_off, now),
-                        size_track: Vec2Track::static_at(target_sz, now),
+                        offset_track: Vec3Track::static_at(target_off, now_us),
+                        size_track: Vec2Track::static_at(target_sz, now_us),
                         opacity_track,
                     },
                 );
                 any_changed = true;
             }
             if let Some(layer) = self.layers.get_mut(&item.id) {
-                let pressed = control(item.id, ui) == Some(ui.pressed);
+                let ctrl = control(item.id, ui);
+                let pressed = ctrl == Some(ui.pressed);
+                let pivot_center = (ctrl == Some(crate::core::layout::HitZone::TimerToggle))
+                    .then_some(toggle_pivot)
+                    .flatten()
+                    .map(|p| Vector3 {
+                        x: p.x - target_off.x,
+                        y: p.y - target_off.y,
+                        z: 0.0,
+                    });
                 let press_changed = layer.press(
                     pressed,
-                    now,
+                    now_us,
                     motion,
                     animate_ms == 0,
+                    pivot_center,
+                    &self.press_anim,
                     &self.linear,
                     counters,
                 )?;
@@ -1650,12 +2329,8 @@ impl ContentScene {
                 if press_changed {
                     layer.spatial_reveal_active = false;
                 }
-                let loop_owns_scale = !ui.reduced_motion
-                    && matches!(
-                        item.id,
-                        ElementId::MascotEye(_) | ElementId::VisualizerBar(_)
-                    )
-                    && (!matches!(item.id, ElementId::VisualizerBar(_)) || ui.playing);
+                let loop_owns_scale =
+                    !ui.reduced_motion && matches!(item.id, ElementId::MascotEye(_));
                 if animate_ms == 0 || ui.reduced_motion {
                     if item.id != ElementId::TimeMainDisplay
                         && !pressed
@@ -1676,6 +2351,7 @@ impl ContentScene {
                 } else if newly_visible
                     && !pressed
                     && !loop_owns_scale
+                    && !matches!(item.id, ElementId::VisualizerBar(_))
                     && should_spatial_reveal(item.id, item.reveal, ui.reduced_motion)
                 {
                     let timing = reveal_timing
@@ -1684,6 +2360,288 @@ impl ContentScene {
                     any_changed = true;
                 }
                 let sprite = &layer.sprite;
+                // GPU-clipped Cover corner radius morph (8 <-> 16 DIP)
+                if item.id == ElementId::Cover {
+                    if let Ink::Cover { radius, .. } = layer.ink {
+                        let target_r = radius * dpi;
+                        if !self.cover_clip_attached {
+                            let bind_sz = c.CreateExpressionAnimationWithExpression(
+                                &HSTRING::from("cov.Size"),
+                            )?;
+                            bind_sz.SetReferenceParameter(&HSTRING::from("cov"), sprite)?;
+                            self.cover_clip_geom
+                                .StartAnimation(&HSTRING::from("Size"), &bind_sz)?;
+                            sprite.SetClip(&self.cover_clip)?;
+                            self.cover_clip_attached = true;
+                            self.cover_clip_geom.SetCornerRadius(Vector2 {
+                                x: target_r,
+                                y: target_r,
+                            })?;
+                            self.cover_radius_track = ScalarTrack::static_at(target_r, now_us);
+                        } else {
+                            let live_r = self.cover_radius_track.sample(now_us);
+                            if (self.cover_radius_track.to - target_r).abs() > 0.1
+                                || (animate_ms == 0 && (live_r - target_r).abs() > 0.1)
+                            {
+                                if animate_ms > 0 && !newly_visible {
+                                    self.bar_anim.InsertKeyFrame(0.0, live_r)?;
+                                    self.bar_anim.InsertKeyFrameWithEasingFunction(
+                                        1.0,
+                                        target_r,
+                                        &self.reveals.easing,
+                                    )?;
+                                    let mut rspan = self.bar_anim.Duration()?;
+                                    rspan.duration = span_ticks;
+                                    self.bar_anim.SetDuration(rspan)?;
+                                    self.bar_anim.SetDelayTime(TimeSpan { duration: 0 })?;
+                                    self.cover_clip_geom.StartAnimation(
+                                        &HSTRING::from("CornerRadius.X"),
+                                        &self.bar_anim,
+                                    )?;
+                                    self.cover_clip_geom.StartAnimation(
+                                        &HSTRING::from("CornerRadius.Y"),
+                                        &self.bar_anim,
+                                    )?;
+                                    CounterBank::add(&counters.animation_starts, 2);
+                                    self.cover_radius_track = ScalarTrack {
+                                        from: live_r,
+                                        to: target_r,
+                                        start_us: now_us,
+                                        duration_us: span_us,
+                                    };
+                                } else {
+                                    for prop in ["CornerRadius.X", "CornerRadius.Y"] {
+                                        let _ = self
+                                            .cover_clip_geom
+                                            .StopAnimation(&HSTRING::from(prop));
+                                    }
+                                    self.cover_clip_geom.SetCornerRadius(Vector2 {
+                                        x: target_r,
+                                        y: target_r,
+                                    })?;
+                                    self.cover_radius_track =
+                                        ScalarTrack::static_at(target_r, now_us);
+                                }
+                            }
+                        }
+                    }
+                }
+                // GPU-backed slider tracks/fills & VisualizerBar capsules
+                if is_slider_bar {
+                    let fill_rgba = match layer.ink {
+                        Ink::Pill { fill, .. } => fill,
+                        _ => (255, 255, 255, 255),
+                    };
+                    let animate_thick = !ui.reduced_motion && animate_ms > 0 && !newly_visible;
+                    let bar = match self.bars.entry(item.id) {
+                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(e) => e.insert(CapsuleBar::new(
+                            c,
+                            sprite,
+                            fill_rgba,
+                            w_px,
+                            h_px,
+                            slider_host_h,
+                            target_sz.y,
+                            dpi,
+                            now_us,
+                        )?),
+                    };
+                    bar.set_color(fill_rgba)?;
+                    if (bar.dpi - dpi).abs() > 0.01 || (bar.host_h - slider_host_h).abs() > 0.1 {
+                        bar.dpi = dpi;
+                        bar.host_h = slider_host_h;
+                        bar.visual.SetSize(Vector2 {
+                            x: w_px.max(1.0),
+                            y: slider_host_h,
+                        })?;
+                        bar.visual.SetOffset(Vector3 {
+                            x: 0.0,
+                            y: (target_sz.y - slider_host_h) * 0.5,
+                            z: 0.0,
+                        })?;
+                        bar.seek_running = None;
+                        bar.timer_prog_running = None;
+                    }
+                    bar.animate_thickness(
+                        h_px,
+                        animate_thick,
+                        &self.bar_anim,
+                        &self.reveals.easing,
+                        now_us,
+                        counters,
+                    )?;
+                    if item.id == ElementId::SeekFill {
+                        let track_w_px = (ui.layout.seek_track.w * dpi).max(1.0);
+                        if seek_playing {
+                            let duration_ms = ui.duration_sec as u64 * 1_000;
+                            let elapsed_us = if ui.position_anchor_us > 0 {
+                                now_us.saturating_sub(ui.position_anchor_us)
+                            } else {
+                                0
+                            };
+                            let live_pos_ms = ui
+                                .position_ms
+                                .saturating_add(elapsed_us / 1_000)
+                                .min(duration_ms);
+                            let remaining_ms = duration_ms.saturating_sub(live_pos_ms);
+                            let end_us = now_us.saturating_add(remaining_ms.saturating_mul(1_000));
+                            let live_w = (live_pos_ms as f32 / duration_ms as f32 * track_w_px)
+                                .clamp(0.0, track_w_px);
+                            let already_synced =
+                                bar.seek_running
+                                    .is_some_and(|(prev_end, prev_tw, prev_dur)| {
+                                        prev_dur == ui.duration_sec
+                                            && (prev_tw - track_w_px).abs() < 0.5
+                                            && prev_end.abs_diff(end_us) < 150_000
+                                    });
+                            if !already_synced || newly_visible {
+                                let _ = bar.geom.StopAnimation(&HSTRING::from("Size.X"));
+                                bar.visual.SetSize(Vector2 {
+                                    x: track_w_px,
+                                    y: slider_host_h,
+                                })?;
+                                if remaining_ms > 0 {
+                                    self.seek_linear_anim.InsertKeyFrame(0.0, live_w)?;
+                                    self.seek_linear_anim.InsertKeyFrameWithEasingFunction(
+                                        1.0,
+                                        track_w_px,
+                                        &self.linear,
+                                    )?;
+                                    let mut sspan = self.seek_linear_anim.Duration()?;
+                                    sspan.duration = remaining_ms as i64 * TICKS_PER_MS;
+                                    self.seek_linear_anim.SetDuration(sspan)?;
+                                    self.seek_linear_anim
+                                        .SetDelayTime(TimeSpan { duration: 0 })?;
+                                    bar.geom.StartAnimation(
+                                        &HSTRING::from("Size.X"),
+                                        &self.seek_linear_anim,
+                                    )?;
+                                    CounterBank::inc(&counters.animation_starts);
+                                } else {
+                                    bar.geom.SetSize(Vector2 {
+                                        x: track_w_px,
+                                        y: bar.cur_h,
+                                    })?;
+                                }
+                                bar.seek_running = Some((end_us, track_w_px, ui.duration_sec));
+                                bar.cur_w = track_w_px;
+                            }
+                        } else {
+                            if bar.seek_running.is_some()
+                                || (bar.cur_w - w_px).abs() > 0.25
+                                || newly_visible
+                            {
+                                let _ = bar.geom.StopAnimation(&HSTRING::from("Size.X"));
+                                bar.seek_running = None;
+                                bar.visual.SetSize(Vector2 {
+                                    x: w_px.max(1.0),
+                                    y: slider_host_h,
+                                })?;
+                                bar.geom.SetSize(Vector2 {
+                                    x: w_px,
+                                    y: bar.cur_h,
+                                })?;
+                                bar.cur_w = w_px;
+                            }
+                        }
+                    } else if item.id == ElementId::TimeProgressFill {
+                        let track_w_px = (ui.layout.timer_progress_track.w * dpi).max(1.0);
+                        let configured_ms = (ui.timer_minutes.max(1) as u64) * 60_000;
+                        let timer_live =
+                            ui.timer_running && !ui.reduced_motion && ui.timer_remaining_ms > 0;
+                        let _ = bar.geom.SetCornerRadius(Vector2 {
+                            x: bar.cur_h * 0.5,
+                            y: bar.cur_h * 0.5,
+                        });
+                        if timer_live {
+                            let remaining_ms = ui.timer_remaining_ms.min(configured_ms);
+                            let end_us = now_us.saturating_add(remaining_ms.saturating_mul(1_000));
+                            let live_w = ((1.0 - remaining_ms as f32 / configured_ms as f32)
+                                * track_w_px)
+                                .clamp(0.0, track_w_px);
+                            let already_synced = bar.timer_prog_running.is_some_and(
+                                |(prev_end, prev_tw, prev_min, prev_brk)| {
+                                    prev_min == ui.timer_minutes as u32
+                                        && prev_brk == ui.break_mode
+                                        && (prev_tw - track_w_px).abs() < 0.5
+                                        && prev_end.abs_diff(end_us) < 150_000
+                                },
+                            );
+                            if !already_synced || newly_visible {
+                                let _ = bar.geom.StopAnimation(&HSTRING::from("Size.X"));
+                                bar.visual.SetSize(Vector2 {
+                                    x: track_w_px,
+                                    y: slider_host_h,
+                                })?;
+                                self.seek_linear_anim.InsertKeyFrame(0.0, live_w)?;
+                                self.seek_linear_anim.InsertKeyFrameWithEasingFunction(
+                                    1.0,
+                                    track_w_px,
+                                    &self.linear,
+                                )?;
+                                let mut sspan = self.seek_linear_anim.Duration()?;
+                                sspan.duration = remaining_ms as i64 * TICKS_PER_MS;
+                                self.seek_linear_anim.SetDuration(sspan)?;
+                                self.seek_linear_anim
+                                    .SetDelayTime(TimeSpan { duration: 0 })?;
+                                bar.geom.StartAnimation(
+                                    &HSTRING::from("Size.X"),
+                                    &self.seek_linear_anim,
+                                )?;
+                                CounterBank::inc(&counters.animation_starts);
+                                bar.timer_prog_running = Some((
+                                    end_us,
+                                    track_w_px,
+                                    ui.timer_minutes as u32,
+                                    ui.break_mode,
+                                ));
+                                bar.cur_w = track_w_px;
+                            }
+                        } else if bar.timer_prog_running.is_some()
+                            || (bar.cur_w - w_px).abs() > 0.25
+                            || newly_visible
+                        {
+                            let _ = bar.geom.StopAnimation(&HSTRING::from("Size.X"));
+                            bar.timer_prog_running = None;
+                            bar.visual.SetSize(Vector2 {
+                                x: w_px.max(1.0),
+                                y: slider_host_h,
+                            })?;
+                            bar.geom.SetSize(Vector2 {
+                                x: w_px,
+                                y: bar.cur_h,
+                            })?;
+                            bar.cur_w = w_px;
+                        }
+                    } else if (bar.cur_w - w_px).abs() > 0.25 || newly_visible {
+                        let _ = bar.geom.StopAnimation(&HSTRING::from("Size.X"));
+                        bar.visual.SetSize(Vector2 {
+                            x: w_px.max(1.0),
+                            y: slider_host_h,
+                        })?;
+                        bar.geom.SetSize(Vector2 {
+                            x: w_px,
+                            y: bar.cur_h,
+                        })?;
+                        bar.cur_w = w_px;
+                    }
+                }
+                if item.id == ElementId::SeekThumb && seek_playing {
+                    if let Some(fill_bar) = self.bars.get(&ElementId::SeekFill) {
+                        let track_x = (ui.body_x + ui.layout.seek_track.x) * dpi;
+                        self.seek_thumb_expr
+                            .SetReferenceParameter(&HSTRING::from("fillGeom"), &fill_bar.geom)?;
+                        self.seek_thumb_expr
+                            .SetScalarParameter(&HSTRING::from("trackX"), track_x)?;
+                        self.seek_thumb_expr
+                            .SetScalarParameter(&HSTRING::from("halfThumb"), w_px * 0.5)?;
+                        self.seek_thumb_expr
+                            .SetScalarParameter(&HSTRING::from("thumbY"), target_off.y)?;
+                        sprite.StartAnimation(&HSTRING::from("Offset"), &self.seek_thumb_expr)?;
+                        self.seek_thumb_bound = true;
+                    }
+                }
                 let handoff = match item.id {
                     ElementId::HeaderDate if header_clock => clock_anchor,
                     ElementId::HeaderClock if header_clock => clock_anchor,
@@ -1726,7 +2684,7 @@ impl ContentScene {
                             item.reveal,
                             entrance(ui, item.id, item.reveal, motion, &room),
                             false,
-                            now,
+                            now_us,
                             animate_ms,
                             counters,
                         )?;
@@ -1737,9 +2695,9 @@ impl ContentScene {
                         [target_off.x, target_off.y],
                         prior
                             .path
-                            .filter(|_| prior.is_in_flight(now))
-                            .map(|p| (p, prior.start)),
-                        now,
+                            .filter(|_| prior.is_in_flight(now_us))
+                            .map(|p| (p, prior.start_us)),
+                        now_us,
                     );
                     let anim = &self.offset;
                     for (t, [x, y]) in path.frames(animate_ms) {
@@ -1757,18 +2715,21 @@ impl ContentScene {
                         path: Some(path),
                         from,
                         to: target_off,
-                        start: now,
-                        duration_ms: animate_ms,
+                        start_us: now_us,
+                        duration_us: span_us,
                     };
                     CounterBank::inc(&counters.animation_starts);
                 }
                 if item.id == ElementId::TimeRing {
-                    let large = super::components::ring_metrics(target_sz.x, dpi).0;
-                    if self.ring.as_ref().is_none_or(|r| r.large != large) {
-                        self.ring = Some(ProgressRing::new(c, sprite, target_sz, dpi)?);
+                    if self
+                        .ring
+                        .as_ref()
+                        .is_none_or(|r| (r.dpi - dpi).abs() > 0.01)
+                    {
+                        self.ring = Some(ProgressRing::new(c, sprite, dpi)?);
                     }
                     if let Some(ring) = &mut self.ring {
-                        ring.sync(c, ui)?;
+                        ring.sync(ui, now_us)?;
                     }
                 }
                 if ui.reduced_motion {
@@ -1776,9 +2737,9 @@ impl ContentScene {
                     sprite.SetOffset(target_off)?;
                 }
                 if slide != 0.
-                    && !layer.offset_track.is_in_flight(now)
+                    && !layer.offset_track.is_in_flight(now_us)
                     && layer.opacity_track.from == 0.
-                    && layer.opacity_track.start >= now
+                    && layer.opacity_track.start_us >= now_us
                     && !matches!(
                         item.id,
                         ElementId::HeaderSettingsIcon
@@ -1786,6 +2747,9 @@ impl ContentScene {
                             | ElementId::HeaderDate
                             | ElementId::HeaderClock
                             | ElementId::HeaderModeDot(_)
+                            | ElementId::FooterPill
+                            | ElementId::FooterIcon(_)
+                            | ElementId::FooterLiveDot
                     )
                 {
                     let anim = &self.offset;
@@ -1798,7 +2762,7 @@ impl ContentScene {
                         [from.x, from.y],
                         [target_off.x, target_off.y],
                         None,
-                        now,
+                        now_us,
                     );
                     for (t, [x, y]) in path.frames(animate_ms) {
                         anim.InsertKeyFrameWithEasingFunction(
@@ -1815,17 +2779,119 @@ impl ContentScene {
                         path: Some(path),
                         from,
                         to: target_off,
-                        start: now,
-                        duration_ms: animate_ms,
+                        start_us: now_us,
+                        duration_us: span_us,
                     };
                     CounterBank::inc(&counters.animation_starts);
                 }
-                if matches!(
-                    item.id,
-                    ElementId::MascotEye(_) | ElementId::VisualizerBar(_)
-                ) {
-                    let active = !ui.reduced_motion
-                        && (!matches!(item.id, ElementId::VisualizerBar(_)) || ui.playing);
+                if let ElementId::VisualizerBar(i) = item.id {
+                    let active = !ui.reduced_motion && ui.playing;
+                    let fill_rgba = match layer.ink {
+                        Ink::Pill { fill, .. } => fill,
+                        _ => (255, 255, 255, 255),
+                    };
+                    let s_px = (w_px / 2.4).max(0.5);
+                    let host_h = (16.0 * s_px).max(h_px);
+                    let bar = match self.bars.entry(item.id) {
+                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(e) => e.insert(CapsuleBar::new(
+                            c, sprite, fill_rgba, w_px, h_px, host_h, h_px, dpi, now_us,
+                        )?),
+                    };
+                    bar.set_color(fill_rgba)?;
+                    let geom_changed = (bar.dpi - dpi).abs() > 0.01
+                        || (bar.cur_w - w_px).abs() > 0.1
+                        || (bar.host_h - host_h).abs() > 0.1;
+                    if geom_changed {
+                        bar.dpi = dpi;
+                        bar.cur_w = w_px;
+                        bar.host_h = host_h;
+                        bar.visual.SetSize(Vector2 {
+                            x: w_px.max(1.0),
+                            y: host_h,
+                        })?;
+                        bar.visual.SetOffset(Vector3 {
+                            x: 0.0,
+                            y: (h_px - host_h) * 0.5,
+                            z: 0.0,
+                        })?;
+                        bar.geom.SetSize(Vector2 { x: w_px, y: h_px })?;
+                        bar.geom.SetCornerRadius(Vector2 {
+                            x: w_px * 0.5,
+                            y: w_px * 0.5,
+                        })?;
+                    }
+                    if bar.eq_active != active || geom_changed || newly_visible {
+                        let was_playing = bar.eq_active;
+                        bar.eq_active = active;
+                        bar.visual.SetOffset(Vector3 {
+                            x: 0.0,
+                            y: (h_px - host_h) * 0.5,
+                            z: 0.0,
+                        })?;
+                        if active {
+                            let idx = (i as usize) % EQ_WAVE_MS.len();
+                            let dur = EQ_WAVE_MS[idx] * TICKS_PER_MS;
+                            let mut sspan = self.eq_size_anim.Duration()?;
+                            sspan.duration = dur;
+                            self.eq_size_anim.SetDuration(sspan)?;
+                            self.eq_off_anim.SetDuration(sspan)?;
+                            self.eq_size_anim
+                                .SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                            self.eq_off_anim
+                                .SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                            for (t, h_dip) in EQ_WAVE_CURVES[idx] {
+                                let bh = (h_dip * s_px).max(w_px);
+                                self.eq_size_anim.InsertKeyFrameWithEasingFunction(
+                                    t,
+                                    bh,
+                                    &self.eq_ease,
+                                )?;
+                                self.eq_off_anim.InsertKeyFrameWithEasingFunction(
+                                    t,
+                                    (host_h - bh) * 0.5,
+                                    &self.eq_ease,
+                                )?;
+                            }
+                            bar.geom
+                                .StartAnimation(&HSTRING::from("Size.Y"), &self.eq_size_anim)?;
+                            bar.geom
+                                .StartAnimation(&HSTRING::from("Offset.Y"), &self.eq_off_anim)?;
+                            CounterBank::add(&counters.animation_starts, 2);
+                        } else if was_playing && !ui.reduced_motion && animate_ms > 0 {
+                            // Smoothly settle from live GPU height down to resting [4, 6, 4] over 260 ms.
+                            let mut sspan = self.eq_settle_anim.Duration()?;
+                            sspan.duration = EQ_SETTLE_MS * TICKS_PER_MS;
+                            self.eq_settle_anim.SetDuration(sspan)?;
+                            self.eq_settle_anim.InsertKeyFrameWithEasingFunction(
+                                1.0,
+                                h_px,
+                                &self.eq_settle_ease,
+                            )?;
+                            bar.geom
+                                .StartAnimation(&HSTRING::from("Size.Y"), &self.eq_settle_anim)?;
+                            self.eq_settle_anim.InsertKeyFrameWithEasingFunction(
+                                1.0,
+                                (host_h - h_px) * 0.5,
+                                &self.eq_settle_ease,
+                            )?;
+                            bar.geom
+                                .StartAnimation(&HSTRING::from("Offset.Y"), &self.eq_settle_anim)?;
+                            CounterBank::add(&counters.animation_starts, 2);
+                        } else {
+                            for prop in ["Size.Y", "Offset.Y"] {
+                                let _ = bar.geom.StopAnimation(&HSTRING::from(prop));
+                            }
+                            bar.geom.SetSize(Vector2 { x: w_px, y: h_px })?;
+                            bar.geom.SetOffset(Vector2 {
+                                x: 0.0,
+                                y: (host_h - h_px) * 0.5,
+                            })?;
+                        }
+                        bar.cur_h = h_px;
+                    }
+                } else if matches!(item.id, ElementId::MascotEye(_)) {
+                    let active = !ui.reduced_motion;
                     if layer.loop_active == active {
                         continue;
                     }
@@ -1841,10 +2907,7 @@ impl ContentScene {
                     let gaze = HSTRING::from("AnchorPoint");
                     sprite.StopAnimation(&gaze)?;
                     sprite.SetAnchorPoint(Vector2::default())?;
-                    if !ui.reduced_motion
-                        && matches!(item.id, ElementId::MascotEye(_))
-                        && mood(ui) == Mood::Idle
-                    {
+                    if !ui.reduced_motion && mood(ui) == Mood::Idle {
                         let glance = c.CreateVector2KeyFrameAnimation()?;
                         for (t, x) in [
                             (0., 0.),
@@ -1870,62 +2933,43 @@ impl ContentScene {
                     if active {
                         let anim = c.CreateVector3KeyFrameAnimation()?;
                         let mut span = anim.Duration()?;
-                        if let ElementId::VisualizerBar(i) = item.id {
-                            const WAVE_MS: [i64; 4] = [1450, 1720, 1320, 1580];
-                            const WAVE_CURVES: [[(f32, f32); 5]; 4] = [
-                                [
-                                    (0.0, 0.30),
-                                    (0.28, 0.96),
-                                    (0.56, 0.38),
-                                    (0.80, 0.76),
-                                    (1.0, 0.30),
-                                ],
-                                [
-                                    (0.0, 0.94),
-                                    (0.26, 0.34),
-                                    (0.54, 0.88),
-                                    (0.78, 0.42),
-                                    (1.0, 0.94),
-                                ],
-                                [
-                                    (0.0, 0.34),
-                                    (0.24, 0.86),
-                                    (0.50, 0.30),
-                                    (0.76, 1.00),
-                                    (1.0, 0.34),
-                                ],
-                                [
-                                    (0.0, 0.84),
-                                    (0.30, 0.32),
-                                    (0.60, 0.92),
-                                    (0.82, 0.40),
-                                    (1.0, 0.84),
-                                ],
-                            ];
-                            let idx = (i as usize) % WAVE_MS.len();
-                            span.duration = WAVE_MS[idx] * TICKS_PER_MS;
-                            anim.SetDuration(span)?;
-                            let smooth_ease = c.CreateCubicBezierEasingFunction(
-                                Vector2 { x: 0.37, y: 0.0 },
-                                Vector2 { x: 0.63, y: 1.0 },
-                            )?;
-                            for (t, y) in WAVE_CURVES[idx] {
-                                anim.InsertKeyFrameWithEasingFunction(
-                                    t,
-                                    Vector3 { x: 1., y, z: 1. },
-                                    &smooth_ease,
-                                )?;
-                            }
-                        } else {
-                            span.duration = 4800 * TICKS_PER_MS;
-                            anim.SetDuration(span)?;
-                            let frames = [(0., 1.), (0.95, 1.), (0.975, 0.12), (1., 1.)];
-                            for (t, y) in frames {
-                                anim.InsertKeyFrame(t, Vector3 { x: 1., y, z: 1. })?;
-                            }
+                        span.duration = 4800 * TICKS_PER_MS;
+                        anim.SetDuration(span)?;
+                        let frames = [(0., 1.), (0.95, 1.), (0.975, 0.12), (1., 1.)];
+                        for (t, y) in frames {
+                            anim.InsertKeyFrame(t, Vector3 { x: 1., y, z: 1. })?;
                         }
                         anim.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
                         sprite.StartAnimation(&scale, &anim)?;
+                    }
+                } else if item.id == ElementId::TimeStatusDot {
+                    let active = status_dot_pulse_active(ui);
+                    if layer.loop_active != active || newly_visible {
+                        layer.loop_active = active;
+                        let op = &self.reveals.opacity;
+                        let _ = sprite.StopAnimation(op);
+                        layer.pulse = None;
+                        if active {
+                            let anim = &self.dot_pulse_anim;
+                            let mut span = anim.Duration()?;
+                            span.duration = STATUS_DOT_PULSE_MS * TICKS_PER_MS;
+                            anim.SetDuration(span)?;
+                            anim.SetDelayTime(TimeSpan { duration: 0 })?;
+                            anim.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                            anim.InsertKeyFrame(0.0, 1.0)?;
+                            anim.InsertKeyFrameWithEasingFunction(
+                                0.5,
+                                STATUS_DOT_MIN_OPACITY,
+                                &self.eq_ease,
+                            )?;
+                            anim.InsertKeyFrameWithEasingFunction(1.0, 1.0, &self.eq_ease)?;
+                            sprite.StartAnimation(op, anim)?;
+                            layer.opacity_track = ScalarTrack::static_at(1.0, now_us);
+                            CounterBank::inc(&counters.animation_starts);
+                        } else {
+                            sprite.SetOpacity(item.opacity)?;
+                            layer.opacity_track = ScalarTrack::static_at(item.opacity, now_us);
+                        }
                     }
                 }
             }
@@ -1933,7 +2977,10 @@ impl ContentScene {
         // Coordinated exit for secondary layers on animated collapse/mode switch,
         // and immediate hide on reduced-motion/snap or once an exit fade finishes.
         let mut exit_pulse = if self.layers.values().any(|l| {
-            l.visible && l.exiting && l.pulse == Some(4) && l.exit_end.is_some_and(|e| now < e)
+            l.visible
+                && l.exiting
+                && l.pulse == Some(4)
+                && l.exit_end_us.is_some_and(|e| now_us < e)
         }) {
             PulseState::Occupied
         } else {
@@ -1942,9 +2989,34 @@ impl ContentScene {
         for (&id, layer) in &mut self.layers {
             if !active_ids.contains(&id) && layer.visible {
                 if layer.loop_active {
-                    layer.sprite.StopAnimation(&HSTRING::from("Scale"))?;
-                    layer.sprite.StopAnimation(&HSTRING::from("AnchorPoint"))?;
+                    if id == ElementId::TimeStatusDot {
+                        let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
+                        let _ = layer.sprite.SetOpacity(1.0);
+                    } else {
+                        layer.sprite.StopAnimation(&HSTRING::from("Scale"))?;
+                        layer.sprite.StopAnimation(&HSTRING::from("AnchorPoint"))?;
+                    }
                     layer.loop_active = false;
+                }
+                if id == ElementId::SeekThumb && self.seek_thumb_bound {
+                    let _ = layer.sprite.StopAnimation(&HSTRING::from("Offset"));
+                    self.seek_thumb_bound = false;
+                }
+                if let Some(bar) = self.bars.get_mut(&id) {
+                    if bar.eq_active {
+                        for prop in ["Size.Y", "Offset.Y"] {
+                            let _ = bar.geom.StopAnimation(&HSTRING::from(prop));
+                        }
+                        bar.eq_active = false;
+                    }
+                    if bar.seek_running.is_some() {
+                        let _ = bar.geom.StopAnimation(&HSTRING::from("Size.X"));
+                        bar.seek_running = None;
+                    }
+                    if bar.timer_prog_running.is_some() {
+                        let _ = bar.geom.StopAnimation(&HSTRING::from("Size.X"));
+                        bar.timer_prog_running = None;
+                    }
                 }
                 if id == ElementId::TrackTitle && !layer.exiting {
                     if let Some((_, brush, _)) = layer.owned_surface.as_ref() {
@@ -1967,7 +3039,7 @@ impl ContentScene {
                     || (header_clock
                         && matches!(id, ElementId::ClockDigits(_) | ElementId::CompactColon))
                     || (split_clock && id == ElementId::HeaderClock)
-                    || (layer.exiting && layer.exit_end.is_none_or(|e| now >= e))
+                    || (layer.exiting && layer.exit_end_us.is_none_or(|e| now_us >= e))
                 {
                     if layer.pulse.is_none() {
                         let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
@@ -1975,8 +3047,8 @@ impl ContentScene {
                     layer.sprite.SetIsVisible(false)?;
                     layer.visible = false;
                     layer.exiting = false;
-                    layer.exit_end = None;
-                    layer.opacity_track = ScalarTrack::static_at(0.0, now);
+                    layer.exit_end_us = None;
+                    layer.opacity_track = ScalarTrack::static_at(0.0, now_us);
                     CounterBank::inc(&counters.layer_hides);
                     any_changed = true;
                 } else if !layer.exiting {
@@ -1997,7 +3069,7 @@ impl ContentScene {
                             .sprite
                             .StartAnimation(&HSTRING::from("Scale"), &perk)?;
                     }
-                    let live_op = layer.opacity_track.sample(now);
+                    let live_op = layer.opacity_track.sample(now_us);
                     if live_op <= 0. {
                         if layer.pulse.is_none() {
                             let _ = layer.sprite.StopAnimation(&self.reveals.opacity);
@@ -2005,11 +3077,11 @@ impl ContentScene {
                         layer.sprite.SetIsVisible(false)?;
                         layer.visible = false;
                         layer.exiting = false;
-                        layer.exit_end = None;
-                        layer.opacity_track = ScalarTrack::static_at(0.0, now);
+                        layer.exit_end_us = None;
+                        layer.opacity_track = ScalarTrack::static_at(0.0, now_us);
                         CounterBank::inc(&counters.layer_hides);
                     } else {
-                        let anim_t0 = Instant::now();
+                        let anim_t0 = std::time::Instant::now();
                         let (exit_ms, independent_pulse) = exit_timing(id, motion, live_op);
                         let mut independent = PulseState::Occupied;
                         layer.opacity_track = self.reveals.fade_out(
@@ -2021,16 +3093,50 @@ impl ContentScene {
                                 &mut exit_pulse
                             },
                             live_op,
-                            now,
+                            now_us,
                             exit_ms,
                             counters,
                         )?;
+                        if slide != 0.
+                            && !matches!(
+                                id,
+                                ElementId::HeaderSettingsIcon
+                                    | ElementId::HeaderPinIcon
+                                    | ElementId::HeaderDate
+                                    | ElementId::HeaderClock
+                                    | ElementId::HeaderModeDot(_)
+                                    | ElementId::FooterPill
+                                    | ElementId::FooterIcon(_)
+                                    | ElementId::FooterLiveDot
+                                    | ElementId::HoverPill(_)
+                                    | ElementId::FocusRing
+                                    | ElementId::Cover
+                                    | ElementId::TimeRing
+                            )
+                        {
+                            let live_off = layer.offset_track.sample(now_us);
+                            self.slide_anim.InsertKeyFrame(0.0, live_off.x)?;
+                            self.slide_anim.InsertKeyFrameWithEasingFunction(
+                                1.0,
+                                live_off.x - slide,
+                                &self.reveals.easing,
+                            )?;
+                            let mut sspan = self.slide_anim.Duration()?;
+                            sspan.duration = exit_ms as i64 * TICKS_PER_MS;
+                            self.slide_anim.SetDuration(sspan)?;
+                            self.slide_anim.SetDelayTime(TimeSpan { duration: 0 })?;
+                            layer
+                                .sprite
+                                .StartAnimation(&HSTRING::from("Offset.X"), &self.slide_anim)?;
+                            CounterBank::inc(&counters.animation_starts);
+                        }
                         CounterBank::add(
                             &counters.stage_anim_submit_us,
                             anim_t0.elapsed().as_micros() as u64,
                         );
                         layer.exiting = true;
-                        layer.exit_end = Some(now + std::time::Duration::from_millis(exit_ms));
+                        layer.exit_end_us =
+                            Some(now_us.saturating_add(exit_ms.saturating_mul(1_000)));
                     }
                     any_changed = true;
                 }
@@ -2077,17 +3183,16 @@ impl ContentScene {
                 image,
                 accent,
                 seed,
-                radius,
+                ..
             } => {
                 if let Some(cov) = image.as_ref().filter(|cv| cv.is_valid()) {
-                    // Cache by image and normalized corner radius. Use a square crop just
-                    // large enough for the expanded cover, including when compact appears first.
+                    // Single shared square bitmap keyed solely by `(cov.hash, side)`;
+                    // corner rounding (8 <-> 16 DIP) is driven by GPU `cover_clip`.
                     let side = (108. * dpi).ceil().min(cov.w.min(cov.h) as f32).max(1.);
-                    let r = side * radius * dpi / px_dim.0.max(1) as f32;
                     let key = {
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
-                        (cov.hash, side.to_bits(), r.to_bits()).hash(&mut h);
+                        (cov.hash, side.to_bits()).hash(&mut h);
                         h.finish()
                     };
                     if let Some(brush) = self.cover_lru.get(key) {
@@ -2105,7 +3210,7 @@ impl ContentScene {
                         DirectXAlphaMode::Premultiplied,
                     )?;
                     CounterBank::inc(&counters.surface_creations);
-                    upload_rgba_cover_surface(&surface, cov, d2d_factory, side, r, counters)?;
+                    upload_rgba_cover_surface(&surface, cov, d2d_factory, side, 0.0, counters)?;
                     let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
                     brush.SetStretch(CompositionStretch::UniformToFill)?;
                     brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
@@ -2117,15 +3222,19 @@ impl ContentScene {
                     crate::runtime::metrics::record_artwork_conversion();
                     return Ok(());
                 }
-                let key = ink.surface_cache_key(px_dim, dpi).expect("cover cache key");
-                let w = px_dim.0.max(1) as f32;
-                let h = px_dim.1.max(1) as f32;
-                let r = *radius * dpi;
+                let side = (108. * dpi).ceil().max(1.);
+                let side_i = side as i32;
+                let key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (5u8, accent, seed, side_i).hash(&mut h);
+                    h.finish()
+                };
                 let brush = self.surface_cache.get_or_paint(
                     c,
                     graphics,
                     key,
-                    px_dim,
+                    (side_i, side_i),
                     counters,
                     |dc, ox, oy| {
                         unsafe {
@@ -2137,10 +3246,10 @@ impl ContentScene {
                             d2d_factory,
                             ox,
                             oy,
-                            w,
-                            h,
+                            side,
+                            side,
                             &super::components::procedural_cover(*seed, *accent),
-                            r,
+                            0.0,
                         )
                     },
                 )?;
@@ -2292,18 +3401,27 @@ impl ContentScene {
                             let mask = c.CreateLinearGradientBrush()?;
                             mask.SetStartPoint(Vector2::default())?;
                             mask.SetEndPoint(Vector2 { x: 1., y: 0. })?;
-                            for (pos, alpha) in [(0., 255), (1. - fade / w, 255), (1., 0)] {
-                                mask.ColorStops()?.Append(
-                                    &c.CreateColorGradientStopWithOffsetAndColor(
-                                        pos,
-                                        Color {
-                                            A: alpha,
-                                            R: 255,
-                                            G: 255,
-                                            B: 255,
-                                        },
-                                    )?,
-                                )?;
+                            let stops = mask.ColorStops()?;
+                            let left_edge = c.CreateColorGradientStopWithOffsetAndColor(
+                                0.,
+                                Color {
+                                    A: 255,
+                                    R: 255,
+                                    G: 255,
+                                    B: 255,
+                                },
+                            )?;
+                            stops.Append(&left_edge)?;
+                            for (pos, alpha) in [(fade / w, 255), (1. - fade / w, 255), (1., 0)] {
+                                stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(
+                                    pos,
+                                    Color {
+                                        A: alpha,
+                                        R: 255,
+                                        G: 255,
+                                        B: 255,
+                                    },
+                                )?)?;
                             }
                             let clipped = c.CreateMaskBrush()?;
                             clipped.SetSource(&brush)?;
@@ -2329,7 +3447,36 @@ impl ContentScene {
                                 ((distance / dpi / 28. * 2500.).max(5500.) as i64) * TICKS_PER_MS;
                             scroll.SetDuration(span)?;
                             scroll.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                            // Feather the left edge only while scrolling so resting titles stay
+                            // razor crisp without hard-cutting exiting letters next to cover art.
+                            let left_fade_anim = c.CreateColorKeyFrameAnimation()?;
+                            let ramp = (0.4 * (fade / distance.max(1.))).clamp(0.01, 0.12);
+                            let opaque = Color {
+                                A: 255,
+                                R: 255,
+                                G: 255,
+                                B: 255,
+                            };
+                            let clear = Color {
+                                A: 0,
+                                R: 255,
+                                G: 255,
+                                B: 255,
+                            };
+                            for (t, col) in [
+                                (0., opaque),
+                                (0.1, opaque),
+                                (0.1 + ramp, clear),
+                                (1. - ramp, clear),
+                                (1., opaque),
+                            ] {
+                                left_fade_anim.InsertKeyFrameWithEasingFunction(t, col, &linear)?;
+                            }
+                            left_fade_anim.SetDuration(span)?;
+                            left_fade_anim
+                                .SetIterationBehavior(AnimationIterationBehavior::Forever)?;
                             brush.StartAnimation(&HSTRING::from("Offset"), &scroll)?;
+                            left_edge.StartAnimation(&HSTRING::from("Color"), &left_fade_anim)?;
                             sprite.SetBrush(&clipped)?;
                             *owned_surface = Some((surface, brush, (width as i32, px_dim.1)));
                             return Ok(());
@@ -2540,7 +3687,6 @@ fn paint_owned_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     #[test]
     fn lyric_motion_timing() {
         use ElementId::*;
@@ -2584,14 +3730,14 @@ mod tests {
     }
     #[test]
     fn interrupted_opacity_samples_quadratic_reveal() {
-        let start = Instant::now();
+        let start_us = 1_000_000u64;
         let fade = ScalarTrack {
             from: 0.,
             to: 1.,
-            start,
-            duration_ms: 144,
+            start_us,
+            duration_us: 144_000,
         };
-        assert!((fade.sample(start + Duration::from_millis(72)) - 0.75).abs() < 0.0001);
+        assert!((fade.sample(start_us + 72_000) - 0.75).abs() < 0.0001);
     }
     #[test]
     fn notification_anchors_follow_moving_shell() {
@@ -2671,14 +3817,14 @@ mod tests {
     }
     #[test]
     fn retarget_shared_anchor_carries_both_velocity_components() {
-        let t = Instant::now();
-        let p = Path::new(Motion::default(), [10., 36.], [100., 18.], None, t);
+        let t_us = 1_000_000u64;
+        let p = Path::new(Motion::default(), [10., 36.], [100., 18.], None, t_us);
         let next = Path::new(
             Motion::default(),
             p.at(73),
             [10., 36.],
-            Some((p, t)),
-            t + Duration::from_millis(73),
+            Some((p, t_us)),
+            t_us + 73_000,
         );
         for i in 0..2 {
             assert_eq!(p.0[i].eval_at(73), next.0[i].eval_at(0));
@@ -2687,7 +3833,7 @@ mod tests {
 
     #[test]
     fn vec3_track_samples_mid_flight_for_continuous_reversal() {
-        let t0 = Instant::now() - Duration::from_millis(100);
+        let t0_us = 1_000_000u64;
         let tr = Vec3Track {
             path: None,
             from: Vector3 {
@@ -2700,14 +3846,39 @@ mod tests {
                 y: 100.0,
                 z: 0.0,
             },
-            start: t0,
-            duration_ms: 240,
+            start_us: t0_us,
+            duration_us: 240_000,
         };
-        let now = Instant::now();
-        assert!(tr.is_in_flight(now));
-        let mid = tr.sample(now);
+        let now_us = t0_us + 100_000;
+        assert!(tr.is_in_flight(now_us));
+        let mid = tr.sample(now_us);
         assert!(mid.x > 10.0 && mid.x < 195.0, "mid.x={}", mid.x);
         assert!(mid.y > 5.0 && mid.y < 98.0, "mid.y={}", mid.y);
+    }
+
+    #[test]
+    fn digit_strip_edges_respect_alignment() {
+        let left = digit_strip_edges(79.0, 8.0, 3.0, TextAlign::Left);
+        assert_eq!(left, [0.0, 8.0, 16.0, 19.0, 27.0, 79.0]);
+
+        let center = digit_strip_edges(80.0, 8.0, 4.0, TextAlign::Center);
+        assert_eq!(center, [0.0, 30.0, 38.0, 42.0, 50.0, 80.0]);
+
+        let right = digit_strip_edges(80.0, 8.0, 4.0, TextAlign::Right);
+        assert_eq!(right, [0.0, 52.0, 60.0, 64.0, 72.0, 80.0]);
+    }
+
+    #[test]
+    fn press_key_times_are_41_front_loaded_samples() {
+        let grid = press_key_times(240);
+        assert_eq!(grid.len(), 41);
+        assert_eq!(grid[0], (0.0, 0));
+        assert_eq!(grid[40], (1.0, 240));
+        assert!(grid[1].1 < grid[40].1 - grid[39].1);
+        for w in grid.windows(2) {
+            assert!(w[1].0 > w[0].0);
+            assert!(w[1].1 >= w[0].1);
+        }
     }
 
     #[test]
@@ -2799,5 +3970,66 @@ mod tests {
                 assert!(!should_spatial_reveal(id, group, true));
             }
         }
+    }
+
+    #[test]
+    fn eq_wave_curves_are_calm_seamless_and_non_harmonic() {
+        assert_eq!(EQ_SETTLE_MS, 260);
+        // Periods sit inside the calm 1680..=2240 ms breathing range and are distinct.
+        for (i, &ms) in EQ_WAVE_MS.iter().enumerate() {
+            assert!(
+                (1680..=2240).contains(&ms),
+                "bar {i} period {ms}ms out of range"
+            );
+            for &other in &EQ_WAVE_MS[i + 1..] {
+                assert_ne!(ms, other, "EQ wave periods must be distinct");
+            }
+        }
+        // First 3 compact bars share identical normalized times, wrap seamlessly,
+        // start near resting heights [4.0, 6.0, 4.0], and span gentle valley..peak bounds.
+        let times: Vec<f32> = EQ_WAVE_CURVES[0].iter().map(|(t, _)| *t).collect();
+        assert_eq!(times, vec![0.0, 0.25, 0.50, 0.75, 1.0]);
+        for (i, curve) in EQ_WAVE_CURVES.iter().enumerate() {
+            let curve_times: Vec<f32> = curve.iter().map(|(t, _)| *t).collect();
+            assert_eq!(curve_times, times, "bar {i} times must match shared slots");
+            assert_eq!(
+                curve[0].1, curve[4].1,
+                "bar {i} must wrap seamlessly (start == end)"
+            );
+            let min_h = curve.iter().map(|(_, h)| *h).fold(f32::INFINITY, f32::min);
+            let max_h = curve
+                .iter()
+                .map(|(_, h)| *h)
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                (3.8..=5.2).contains(&min_h),
+                "bar {i} valley {min_h} outside calm ~0.24..0.32 of 16 DIP"
+            );
+            assert!(
+                (12.5..=16.0).contains(&max_h),
+                "bar {i} peak {max_h} outside gentle ~0.78..1.0 of 16 DIP"
+            );
+        }
+    }
+
+    #[test]
+    fn status_dot_breathing_pulse_timing_and_guards() {
+        assert_eq!(STATUS_DOT_PULSE_MS, 3400);
+        assert!((STATUS_DOT_MIN_OPACITY - 0.42).abs() < 0.001);
+
+        let mut ui = UiState {
+            timer_running: false,
+            reduced_motion: false,
+            ..Default::default()
+        };
+        assert!(!status_dot_pulse_active(&ui));
+
+        ui.timer_running = true;
+        ui.reduced_motion = false;
+        assert!(status_dot_pulse_active(&ui));
+
+        ui.timer_running = true;
+        ui.reduced_motion = true;
+        assert!(!status_dot_pulse_active(&ui));
     }
 }

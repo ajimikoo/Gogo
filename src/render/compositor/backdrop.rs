@@ -42,6 +42,10 @@ use windows::{
 const PERSONALIZE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const ENABLE_TRANSPARENCY_VALUE: &str = "EnableTransparency";
 
+const TRANSPARENCY_UNSET: u8 = u8::MAX;
+static TRANSPARENCY_CACHE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(TRANSPARENCY_UNSET);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct BackdropParams {
     pub sigma: f32,
@@ -63,9 +67,25 @@ pub(super) fn backdrop_blur_params(
     })
 }
 
-/// Reads `HKCU\...\Themes\Personalize\EnableTransparency` (`REG_DWORD`).
+/// Reads `HKCU\...\Themes\Personalize\EnableTransparency` (`REG_DWORD`) with
+/// process-wide caching invalidated on `WM_SETTINGCHANGE | WM_SYSCOLORCHANGE`.
 /// Defaults to `true` when the key or value is absent or unreadable.
 pub(super) fn is_windows_transparency_enabled() -> bool {
+    let cached = TRANSPARENCY_CACHE.load(Ordering::Relaxed);
+    if cached != TRANSPARENCY_UNSET {
+        return cached != 0;
+    }
+    let enabled = read_windows_transparency_enabled();
+    TRANSPARENCY_CACHE.store(u8::from(enabled), Ordering::Relaxed);
+    enabled
+}
+
+/// Clears the cached OS transparency preference so the next render refreshes it.
+pub(super) fn invalidate_transparency_cache() {
+    TRANSPARENCY_CACHE.store(TRANSPARENCY_UNSET, Ordering::Relaxed);
+}
+
+fn read_windows_transparency_enabled() -> bool {
     let subkey = HSTRING::from(PERSONALIZE_SUBKEY);
     let value_name = HSTRING::from(ENABLE_TRANSPARENCY_VALUE);
     let mut data: u32 = 1;
@@ -346,7 +366,10 @@ mod tests {
 
     #[test]
     fn is_windows_transparency_enabled_does_not_panic() {
-        let _ = is_windows_transparency_enabled();
+        invalidate_transparency_cache();
+        let first = is_windows_transparency_enabled();
+        let second = is_windows_transparency_enabled();
+        assert_eq!(first, second);
     }
 
     #[test]

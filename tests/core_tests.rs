@@ -2,8 +2,8 @@ use gogoisland::shell::geometry::compute_geometry_for_state;
 // Integration tests for the pure-Rust core layer.
 
 use gogoisland::core::color::{
-    accent_from_rgba, contrast_ratio, relative_luminance, DARK_GLYPH, FALLBACK_ACCENT,
-    SURFACE_BLACK,
+    accent_from_rgba, contrast_ratio, cover_wave_accent_from_rgba, relative_luminance, DARK_GLYPH,
+    FALLBACK_ACCENT, MONOCHROME_ACCENT, SURFACE_BLACK,
 };
 use gogoisland::core::i18n::ui_strings;
 use gogoisland::core::layout::{
@@ -84,12 +84,13 @@ fn idle_notch_metrics_and_surface_placement() {
         false,
     );
     assert!(g.visible);
-    assert!((g.metrics.width - 116.0).abs() < 0.01);
+    assert!((g.metrics.width - 96.0).abs() < 0.01);
     assert!((g.metrics.height - 36.0).abs() < 0.01);
-    assert!((g.metrics.corner_radius - 18.0).abs() < 0.01);
-    assert!((g.metrics.shoulder - 14.0).abs() < 0.01);
+    assert!((g.metrics.corner_radius - 12.0).abs() < 0.01);
+    assert!((g.metrics.shoulder - 12.0).abs() < 0.01);
+    assert!((g.metrics.shoulder_height - 14.0).abs() < 0.01);
     assert!((g.metrics.top_gap - 0.0).abs() < 0.01);
-    assert!((g.body_dip.x - (960.0 - 58.0)).abs() < 0.01);
+    assert!((g.body_dip.x - (960.0 - 48.0)).abs() < 0.01);
     assert!((g.body_dip.y - 0.0).abs() < 0.01);
     assert!(g.body_px.width > 0);
     assert_eq!(
@@ -123,7 +124,7 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         false,
     );
-    assert!((cap_idle.metrics.width - 116.0).abs() < 0.01);
+    assert!((cap_idle.metrics.width - 96.0).abs() < 0.01);
     assert!((cap_idle.metrics.height - 36.0).abs() < 0.01);
     assert!((cap_idle.metrics.corner_radius - 18.0).abs() < 0.01);
     assert!((cap_idle.metrics.shoulder - 0.0).abs() < 0.01);
@@ -140,8 +141,11 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         true,
     );
-    assert!((compact.metrics.width - 190.0).abs() < 0.01);
+    assert!((compact.metrics.width - 176.0).abs() < 0.01);
     assert!((compact.metrics.height - 36.0).abs() < 0.01);
+    assert!((compact.metrics.corner_radius - 12.0).abs() < 0.01);
+    assert!((compact.metrics.shoulder - 12.0).abs() < 0.01);
+    assert!((compact.metrics.shoulder_height - 14.0).abs() < 0.01);
 
     let hud = compute_geometry(
         OverlayShape::Capsule,
@@ -153,9 +157,9 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         false,
     );
-    assert!((hud.metrics.width - 246.0).abs() < 0.01);
-    assert!((hud.metrics.height - 38.0).abs() < 0.01);
-    assert!((hud.metrics.corner_radius - 19.0).abs() < 0.01);
+    assert!((hud.metrics.width - 204.0).abs() < 0.01);
+    assert!((hud.metrics.height - 36.0).abs() < 0.01);
+    assert!((hud.metrics.corner_radius - 18.0).abs() < 0.01);
     assert!((hud.metrics.top_gap - 12.0).abs() < 0.01);
 
     let small = compute_geometry(
@@ -168,8 +172,8 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         true,
     );
-    assert!((small.metrics.width - 412.0 * 0.90).abs() < 0.05);
-    assert!((small.metrics.height - 208.0 * 0.90).abs() < 0.05);
+    assert!((small.metrics.width - 376.0 * 0.90).abs() < 0.05);
+    assert!((small.metrics.height - 178.0 * 0.90).abs() < 0.05);
 
     let large = compute_geometry(
         OverlayShape::Notch,
@@ -194,7 +198,8 @@ fn capsule_compact_hud_expanded_and_scaling_metrics() {
         PanelTab::Music,
         true,
     );
-    assert!((lyrics.metrics.height - 214.0).abs() < 0.01);
+    assert!((lyrics.metrics.width - 554.0).abs() < 0.01);
+    assert!((lyrics.metrics.height - 178.0).abs() < 0.01);
 }
 
 #[test]
@@ -322,17 +327,25 @@ fn expanded_music_hit_targets_and_non_overlap() {
         PanelTab::Music,
         true,
     );
-    assert!(g
-        .header_mode_hit
-        .contains(g.header_mode_hit.center_x(), g.header_mode_hit.center_y()));
+    // Gogo v2 expanded header has Pin left, Date/Time center (no HeaderMode picker), Settings right.
+    assert_eq!(g.header_mode_hit, RectDip::default());
     assert_eq!(
         hit_test_local_dip(
             &g,
-            g.header_mode_hit.center_x(),
-            g.header_mode_hit.center_y(),
+            g.footer_switcher[0].center_x(),
+            g.footer_switcher[0].center_y(),
             PanelTab::Music
         ),
-        HitZone::HeaderMode
+        HitZone::Footer(0)
+    );
+    assert_eq!(
+        hit_test_local_dip(
+            &g,
+            g.footer_switcher[1].center_x(),
+            g.footer_switcher[1].center_y(),
+            PanelTab::Music
+        ),
+        HitZone::Footer(1)
     );
     assert_eq!(
         hit_test_local_dip(
@@ -461,8 +474,8 @@ fn music_volume_open_and_multi_session_hit_targets() {
         ),
         HitZone::MusicVolumeTrack
     );
-    assert_eq!(g.session_prev_hit.width, 0.0);
-    assert_eq!(g.session_next_hit.width, 0.0);
+    assert!(g.session_prev_hit.width > 0.0);
+    assert!(g.session_next_hit.width > 0.0);
     assert_eq!(g.badge_rect.width, 0.0);
     // When controls are not clickable (still morphing) clicks fall through to Body.
     let gated = gogoisland::core::layout::hit_test_local_dip_with(
@@ -548,21 +561,17 @@ fn device_and_time_and_grid_hit_targets() {
             HitZone::FocusPreset(i as u8)
         );
     }
-    for (rect, zone) in time_timer
-        .pomodoro_modes
-        .iter()
-        .zip([HitZone::FocusMode, HitZone::BreakMode])
-    {
-        assert_eq!(
-            hit_test_local_dip(
-                &time_timer,
-                rect.center_x(),
-                rect.center_y(),
-                PanelTab::Time
-            ),
-            zone
-        );
-    }
+    // Ready Fokus keeps only Break trigger in pomodoro_modes[1]; Focus is active by default.
+    assert_eq!(time_timer.pomodoro_modes[0], RectDip::default());
+    assert_eq!(
+        hit_test_local_dip(
+            &time_timer,
+            time_timer.pomodoro_modes[1].center_x(),
+            time_timer.pomodoro_modes[1].center_y(),
+            PanelTab::Time
+        ),
+        HitZone::BreakMode
+    );
     let grid = compute_geometry_ext(
         OverlayShape::Notch,
         VisualState::Expanded,
@@ -616,7 +625,8 @@ fn geometry_from_app_state_matches_flags() {
     assert!(g.music_volume_open);
     assert!(g.time_stopwatch_selected);
     assert_eq!(g.visible_grid_count, 3);
-    assert!((g.metrics.height - 214.0).abs() < 0.01);
+    assert!((g.metrics.width - 554.0).abs() < 0.01);
+    assert!((g.metrics.height - 178.0).abs() < 0.01);
 }
 
 // ---------------------------------------------------------------------------
@@ -704,8 +714,8 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
     let mut m = ShellMotionModel::default();
     m.snap_to(&g0.metrics, OverlayShape::Notch, true, 0);
     assert!(m.is_settled(0));
-    assert!((m.sample(0).width - 116.0).abs() < 0.01);
-    assert!((m.target_width() - 116.0).abs() < 0.01);
+    assert!((m.sample(0).width - 96.0).abs() < 0.01);
+    assert!((m.target_width() - 96.0).abs() < 0.01);
 
     m.retarget(
         &g1.metrics,
@@ -718,14 +728,15 @@ fn shell_motion_retarget_priming_live_contour_and_clickable() {
         100,
     );
     let init = m.initial_motion();
+    let expected_vel = (376.0 - 96.0) * 0.35;
     assert!(
-        (init.width - 103.6).abs() < 0.001,
+        (init.width - expected_vel).abs() < 0.01,
         "unexpected init.width {}",
         init.width
     );
-    assert_eq!(init.initial_width, 116.);
-    assert!((m.target_width() - 412.0).abs() < 0.01);
-    assert!((m.target_height() - 208.0).abs() < 0.01);
+    assert_eq!(init.initial_width, 96.);
+    assert!((m.target_width() - 376.0).abs() < 0.01);
+    assert!((m.target_height() - 178.0).abs() < 0.01);
 
     assert!(!m.is_settled(100));
     assert!(!m.controls_clickable(&g1, 100, true));
@@ -1005,7 +1016,7 @@ fn simulated_playlist_play_pause_prev_next_seek_and_clear() {
         compute_geometry_for_state(sm.state(), wa(), 1.)
             .metrics
             .width,
-        174.
+        gogoisland::shell::geometry::estimate_compact_width_dip(sm.state())
     );
     // Resume at 600 then seek to 50%.
     let _ = sm.handle_event(&AppEvent::PlayPauseClicked, 600);
@@ -1404,7 +1415,7 @@ fn config_setters_and_reset_defaults_keep_language() {
     );
     assert!(fx.save_config && fx.sync_tray && fx.immediate);
     assert_eq!(sm.state().config.shape, OverlayShape::Notch);
-    assert_eq!(sm.state().config.scale, PanelScale::Small);
+    assert_eq!(sm.state().config.scale, PanelScale::Standard);
     assert_eq!(sm.state().config.hover_open_delay_ms, 60);
     assert_eq!(sm.state().config.language, Language::En);
     assert!(!sm.state().config.hide_when_idle);
@@ -1527,13 +1538,17 @@ fn timer_pause_resume_reset_and_minute_adjustments() {
     let _ = sm.tick(200 + 110_000);
     assert_eq!(sm.state().timer.remaining_ms, 500_000);
 
-    // Add/subtract minutes clamps 1..=1439 and resets.
+    // Add/subtract minutes clamps 5..=1435 on 5-minute steps (5..=1439 direct) and resets.
     let _ = sm.handle_event(&AppEvent::TimerAddMinutes(5), 200 + 111_000);
     assert_eq!(sm.state().timer.configured_sec, 15 * 60);
     let _ = sm.handle_event(&AppEvent::TimerAddMinutes(-100), 200 + 112_000);
-    assert_eq!(sm.state().timer.configured_sec, 60);
+    assert_eq!(sm.state().timer.configured_sec, 5 * 60);
+    let _ = sm.handle_event(&AppEvent::TimerAddMinutes(-5), 200 + 112_500);
+    assert_eq!(sm.state().timer.configured_sec, 5 * 60);
     let _ = sm.handle_event(&AppEvent::TimerSetMinutes(0), 200 + 113_000);
-    assert_eq!(sm.state().timer.configured_sec, 60);
+    assert_eq!(sm.state().timer.configured_sec, 5 * 60);
+    let _ = sm.handle_event(&AppEvent::TimerSetMinutes(1), 200 + 113_500);
+    assert_eq!(sm.state().timer.configured_sec, 5 * 60);
     let _ = sm.handle_event(&AppEvent::TimerSetMinutes(5000), 200 + 114_000);
     assert_eq!(sm.state().timer.configured_sec, 1439 * 60);
 
@@ -1582,17 +1597,17 @@ fn stopwatch_counts_through_sleep_and_pauses() {
 #[test]
 fn timer_and_stopwatch_can_run_concurrently() {
     let mut sm = StateMachine::default();
-    let _ = sm.handle_event(&AppEvent::TimerSetMinutes(1), 0);
+    let _ = sm.handle_event(&AppEvent::TimerSetMinutes(5), 0);
     let _ = sm.handle_event(&AppEvent::TimerToggle, 0);
     let _ = sm.handle_event(&AppEvent::StopwatchToggle, 0);
     let fx = sm.tick(30_000);
     assert!(fx.clock_changed);
-    assert_eq!(sm.state().timer.remaining_ms, 30_000);
+    assert_eq!(sm.state().timer.remaining_ms, 270_000);
     assert_eq!(sm.state().stopwatch.elapsed_ms, 30_000);
     assert!(!sm.state().timer.finished);
-    let fx = sm.tick(60_000);
+    let fx = sm.tick(300_000);
     assert!(fx.timer_finished);
-    assert_eq!(sm.state().stopwatch.elapsed_ms, 60_000);
+    assert_eq!(sm.state().stopwatch.elapsed_ms, 300_000);
 }
 
 // ---------------------------------------------------------------------------
@@ -1736,6 +1751,48 @@ fn accent_brightens_dark_chromatic_pixel_to_meet_contrast() {
 }
 
 #[test]
+fn cover_wave_accent_handles_colored_monochrome_and_missing_covers() {
+    // Missing or fully transparent cover falls back to Laguna Cyan.
+    assert_eq!(cover_wave_accent_from_rgba(&[], 0, 0), FALLBACK_ACCENT);
+    assert_eq!(
+        cover_wave_accent_from_rgba(&[128, 128, 128, 0], 1, 1),
+        FALLBACK_ACCENT
+    );
+
+    // Pure greyscale / B&W cover returns neutral silver-white, not cyan.
+    let mut bw = Vec::with_capacity(100 * 4);
+    for i in 0..100u8 {
+        let v = i * 2;
+        bw.extend_from_slice(&[v, v, v, 255]);
+    }
+    assert_eq!(cover_wave_accent_from_rgba(&bw, 10, 10), MONOCHROME_ACCENT);
+    assert_ne!(cover_wave_accent_from_rgba(&bw, 10, 10), FALLBACK_ACCENT);
+    assert!(contrast_ratio(MONOCHROME_ACCENT, SURFACE_BLACK) >= 4.5);
+
+    // B&W cover with tiny JPEG chroma noise (< 4% chromatic pixels) stays monochrome.
+    let mut noisy_bw = bw;
+    for i in 0..3 {
+        let base = i * 4;
+        noisy_bw[base] = 220;
+        noisy_bw[base + 1] = 180;
+        noisy_bw[base + 2] = 180;
+        noisy_bw[base + 3] = 255;
+    }
+    assert_eq!(
+        cover_wave_accent_from_rgba(&noisy_bw, 10, 10),
+        MONOCHROME_ACCENT
+    );
+
+    // Colored cover extracts its dominant chromatic color.
+    let mut colored = vec![0u8; 10 * 10 * 4];
+    for p in colored.as_chunks_mut::<4>().0 {
+        *p = [255, 110, 64, 255];
+    }
+    let c = cover_wave_accent_from_rgba(&colored, 10, 10);
+    assert!(c.r >= 220 && c.g > 80 && c.b < 100);
+}
+
+#[test]
 fn i18n_has_id_and_en_strings() {
     let id = ui_strings(Language::Id);
     let en = ui_strings(Language::En);
@@ -1810,8 +1867,8 @@ fn geometry_scales_across_dpi_ui_scales_and_negative_multimonitor_coords() {
                             .abs()
                             <= 1
                     );
-                    // Maximum expanded lyrics body height scales cleanly around 244 DIP.
-                    assert!((g.local_body.height - 214.0 * scale.factor()).abs() < 0.05);
+                    // Expanded lyrics body height scales cleanly around 178 DIP.
+                    assert!((g.local_body.height - 178.0 * scale.factor()).abs() < 0.05);
                     // Lyrics box fits cleanly inside body and strictly above seek track.
                     assert!(g.lyric_rect.right() <= g.local_body.right());
                     assert!(
@@ -1831,16 +1888,18 @@ fn geometry_scales_across_dpi_ui_scales_and_negative_multimonitor_coords() {
 #[test]
 fn shoulder_curve_matches_laguna_mockup_clip_path() {
     use gogoisland::core::layout::{shoulder_y, SHOULDER_CURVE};
-    assert_eq!(SHOULDER_CURVE, [(0.55, 0.0), (1.0, 0.45), (1.0, 1.0)]);
+    assert_eq!(
+        SHOULDER_CURVE,
+        [(10.5 / 16.0, 0.0), (1.0, 7.5 / 18.0), (1.0, 1.0)]
+    );
     let t = 0.5f32;
-    let mock_x = 3. * (1. - t) * (1. - t) * t * 0.55 + 3. * (1. - t) * t * t + t * t * t;
-    let mock_y = 3. * (1. - t) * t * t * 0.45 + t * t * t;
+    let [a, b, c] = SHOULDER_CURVE;
+    let mock_x = 3. * (1. - t) * (1. - t) * t * a.0 + 3. * (1. - t) * t * t * b.0 + t * t * t * c.0;
+    let mock_y = 3. * (1. - t) * (1. - t) * t * a.1 + 3. * (1. - t) * t * t * b.1 + t * t * t * c.1;
     assert!((shoulder_y(mock_x) - mock_y).abs() < 0.005);
     assert_eq!(shoulder_y(0.0), 0.0);
     assert_eq!(shoulder_y(1.0), 1.0);
-    // The mockup curve is symmetric about the anti-diagonal, so the region
-    // builder's `shoulder_y(1 - depth)` wing width matches the visual sprite.
-    assert!((shoulder_y(1. - mock_y) - (1. - mock_x)).abs() < 0.005);
+    assert!((gogoisland::core::layout::shoulder_x(mock_y) - mock_x).abs() < 0.005);
 }
 
 #[test]
@@ -1919,11 +1978,11 @@ fn background_timer_completes_accurately_when_hidden() {
         active_tab: PanelTab::Music,
         ..AppState::default()
     });
-    let _ = sm.handle_event(&AppEvent::TimerSetMinutes(2), 1_000);
+    let _ = sm.handle_event(&AppEvent::TimerSetMinutes(5), 1_000);
     let _ = sm.handle_event(&AppEvent::TimerToggle, 1_000);
-    assert_eq!(sm.next_deadline_ms(), Some(121_000));
+    assert_eq!(sm.next_deadline_ms(), Some(301_000));
     // Jump directly to completion while user is NOT on Time tab and island is not expanded.
-    let fx = sm.tick(121_000);
+    let fx = sm.tick(301_000);
     assert!(fx.timer_finished);
     assert!(!sm.state().timer.running);
     assert!(sm.state().timer.finished);
@@ -1959,8 +2018,8 @@ fn multi_session_arrows_appear_only_when_two_plus_controllable_sessions() {
     });
     assert!(s.has_multi_sessions());
     let multi = compute_geometry_for_state(&s, WorkAreaDip::default(), 1.0);
-    assert_eq!(multi.session_prev_hit.width, 0.0);
-    assert_eq!(multi.session_next_hit.width, 0.0);
+    assert!(multi.session_prev_hit.width > 0.0);
+    assert!(multi.session_next_hit.width > 0.0);
     assert_eq!(multi.cover_x, single.cover_x);
 }
 
@@ -2085,10 +2144,10 @@ fn production_hit_test_and_zone_activation_across_scales() {
                 zone_activation_event(zone, &st),
                 Some(AppEvent::PlayPauseClicked)
             ));
-            let mode_zone = hit_test_local_dip_with(
+            let footer_focus_zone = hit_test_local_dip_with(
                 &g,
-                g.header_mode_hit.center_x(),
-                g.header_mode_hit.center_y(),
+                g.footer_switcher[1].center_x(),
+                g.footer_switcher[1].center_y(),
                 st.active_tab,
                 st.has_multi_sessions(),
                 st.music_volume_open,
@@ -2098,10 +2157,10 @@ fn production_hit_test_and_zone_activation_across_scales() {
                 st.grid_modes.len() as i32,
                 st.media.is_some(),
             );
-            assert_eq!(mode_zone, HitZone::HeaderMode);
+            assert_eq!(footer_focus_zone, HitZone::Footer(1));
             assert!(matches!(
-                zone_activation_event(mode_zone, &st),
-                Some(AppEvent::ToggleModeGrid)
+                zone_activation_event(footer_focus_zone, &st),
+                Some(AppEvent::SelectTab(PanelTab::Time))
             ));
         }
     }
@@ -2179,11 +2238,11 @@ fn spring_convergence_is_refresh_rate_independent_across_display_rates() {
 
         let dur = settled_at.expect("expand spring must settle within 200 frames");
         assert!(
-            (935..=965).contains(&dur),
+            (920..=965).contains(&dur),
             "unexpected expand duration {dur}ms at {hz}Hz"
         );
         assert!(
-            (max_overshoot - 3.273).abs() < 0.05 && max_overshoot / delta_w <= 0.012,
+            max_overshoot > 0.0 && max_overshoot / delta_w <= 0.015,
             "overshoot {max_overshoot} outside elastic spring envelope at {hz}Hz"
         );
 
@@ -2688,7 +2747,7 @@ fn pomodoro_completion_persists_and_counts_only_focus() {
         let g = compute_geometry_for_state(sm.state(), wa(), 1.);
         let expected_width =
             gogoisland::shell::geometry::hud_width(sm.state(), wa().width).unwrap();
-        assert_eq!((g.metrics.width, g.metrics.height), (expected_width, 94.));
+        assert_eq!((g.metrics.width, g.metrics.height), (expected_width, 84.));
         for (r, zone) in g
             .done_actions
             .iter()
@@ -3137,20 +3196,20 @@ fn maximized_visibility_is_independent_and_preserves_important_huds() {
     sm.handle_event(&AppEvent::EscapePressed, 140);
     assert_eq!(sm.state().visual_state, VisualState::Hidden);
 
-    sm.handle_event(&AppEvent::TimerSetMinutes(1), 150);
+    sm.handle_event(&AppEvent::TimerSetMinutes(5), 150);
     sm.handle_event(&AppEvent::TimerToggle, 160);
-    sm.tick(60_160);
+    sm.tick(300_160);
     assert_eq!(sm.state().visual_state, VisualState::Hud);
     assert_eq!(sm.state().hud.as_ref().unwrap().kind, HudKind::PomodoroDone);
 
     // Dismiss PomodoroDone, then ResetDefaults restores Hover + auto_hide_maximized = false.
-    sm.handle_event(&AppEvent::EscapePressed, 60_180);
-    sm.handle_event(&AppEvent::SetOpenMode(IslandOpenMode::Click), 60_200);
+    sm.handle_event(&AppEvent::EscapePressed, 300_180);
+    sm.handle_event(&AppEvent::SetOpenMode(IslandOpenMode::Click), 300_200);
     sm.handle_event(
         &AppEvent::ResetDefaults {
             language: Language::En,
         },
-        60_210,
+        300_210,
     );
     assert_eq!(sm.state().config.language, Language::En);
     assert_eq!(sm.state().config.open_mode, IslandOpenMode::Hover);

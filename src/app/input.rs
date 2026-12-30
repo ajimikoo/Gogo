@@ -312,6 +312,7 @@ impl App {
                         });
                     }
                     self.pressed = effective_zone;
+                    self.is_scrubbing = matches!(effective_zone, SeekBar | MusicVolumeTrack);
                     self.compact_press = false;
                     self.focus = Outside;
                     unsafe {
@@ -320,6 +321,7 @@ impl App {
                 } else if click_compact_target {
                     self.compact_press = true;
                     self.pressed = Outside;
+                    self.is_scrubbing = false;
                     self.focus = Outside;
                     unsafe {
                         SetCapture(self.hwnd);
@@ -331,6 +333,7 @@ impl App {
             }
             WM_LBUTTONUP if self.compact_press => {
                 self.compact_press = false;
+                self.is_scrubbing = false;
                 unsafe {
                     if GetCapture() == self.hwnd {
                         let _ = ReleaseCapture();
@@ -376,6 +379,7 @@ impl App {
                 }
             } else if drag.dragging {
                 self.pressed = Outside;
+                self.is_scrubbing = false;
                 unsafe {
                     let _ = ReleaseCapture();
                 }
@@ -396,6 +400,7 @@ impl App {
         };
         if id == WM_LBUTTONUP {
             self.pressed = Outside;
+            self.is_scrubbing = false;
             unsafe {
                 if GetCapture() == self.hwnd {
                     let _ = ReleaseCapture();
@@ -572,6 +577,7 @@ impl App {
         }
         if is_row(self.pressed) {
             self.pressed = Outside;
+            self.is_scrubbing = false;
             unsafe {
                 if GetCapture() == self.hwnd {
                     let _ = ReleaseCapture();
@@ -720,6 +726,7 @@ impl App {
                 self.center_capture_lost();
                 let active = self.pressed.is_control();
                 self.pressed = Outside;
+                self.is_scrubbing = false;
                 self.compact_press = false;
                 self.blind_task_tap = false;
                 if self.picker_drag.take().is_some() || active {
@@ -839,7 +846,11 @@ impl App {
                 self.system_update();
                 self.refresh_today();
             }
-            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => self.system_update(),
+            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+                self.overlay.invalidate_system_prefs();
+                self.system_update();
+                self.draw();
+            }
             WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
                 if id == WM_POWERBROADCAST {
                     self.center_power_changed();
@@ -1361,9 +1372,24 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     click_rect(g.play_hit, g.dpi_scale);
     check(|s| s.media.as_ref().is_some_and(|m| !m.playing), "pause")?;
 
-    // Open Mode Grid via HeaderMode pill and pick Time (Focus).
+    // Switch to Fokus via Gogo v2 footer switcher, then return to Musik.
     let g = geom();
-    click_rect(g.header_mode_hit, g.dpi_scale);
+    click_rect(g.footer_switcher[1], g.dpi_scale);
+    check(
+        |s| s.active_tab == PanelTab::Time && !s.mode_grid_open,
+        "footer_switcher_focus",
+    )?;
+    let g = geom();
+    click_rect(g.footer_switcher[0], g.dpi_scale);
+    check(
+        |s| s.active_tab == PanelTab::Music && !s.mode_grid_open,
+        "footer_switcher_music",
+    )?;
+
+    // Open Mode Grid (legacy picker) and verify drag reorder + selection.
+    APP.with(|a| {
+        a.borrow_mut().as_mut().unwrap().dispatch(ToggleModeGrid);
+    });
     check(|s| s.mode_grid_open, "mode_grid_open")?;
     let g = geom();
     // Exercise the production capture, preview and drop path, then restore the order.
@@ -1416,6 +1442,7 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     click_rect(g.timer_reset, g.dpi_scale);
     let g = geom();
     click_rect(g.pomodoro_modes[1], g.dpi_scale);
+    let g = geom();
     click_rect(g.timer_toggle, g.dpi_scale);
     check(
         |s| {
@@ -1456,8 +1483,9 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
             .unwrap()
             .dispatch(SetWidgetEnabled(PanelMode::Notes, true));
     });
-    let g = geom();
-    click_rect(g.header_mode_hit, g.dpi_scale);
+    APP.with(|a| {
+        a.borrow_mut().as_mut().unwrap().dispatch(ToggleModeGrid);
+    });
     check(
         |s| s.mode_grid_open && s.grid_modes.len() == 5,
         "five enabled widgets",
@@ -1515,8 +1543,9 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
             )?;
         }
     }
-    let g = geom();
-    click_rect(g.header_mode_hit, g.dpi_scale);
+    APP.with(|a| {
+        a.borrow_mut().as_mut().unwrap().dispatch(ToggleModeGrid);
+    });
     unsafe {
         SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RIGHT.0 as usize)), None);
         SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0 as usize)), None);
@@ -1599,8 +1628,9 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
             .unwrap()
             .dispatch(SetWidgetEnabled(PanelMode::Notes, true));
     });
-    let g = geom();
-    click_rect(g.header_mode_hit, g.dpi_scale);
+    APP.with(|a| {
+        a.borrow_mut().as_mut().unwrap().dispatch(ToggleModeGrid);
+    });
     let g = geom();
     click_rect(g.grid_cells[3], g.dpi_scale);
     check(

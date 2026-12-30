@@ -109,7 +109,7 @@ pub(super) fn build(b: &mut SceneBuilder, u: &UiState) {
         tab_active,
         1.25 * f,
         None,
-        RevealGroup::Controls,
+        RevealGroup::Shared,
     );
     label(
         b,

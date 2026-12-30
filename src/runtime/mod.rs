@@ -1,3 +1,4 @@
+pub mod clock;
 pub mod events;
 pub mod frame_clock;
 pub mod frame_timing;
