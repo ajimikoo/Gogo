@@ -3,6 +3,18 @@
 Seluruh perubahan penting pada proyek Gogo dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
 <!-- release-pr:36 -->
+## [0.6.0](https://github.com/ajimikoo/Gogo/compare/v0.5.0...v0.6.0) (2026-12-22)
+
+
+### Added
+
+* **control-center:** add native Control Center, adaptive widget heights, and default Notes off ([#48](https://github.com/ajimikoo/Gogo/issues/48)) ([708f0ad](https://github.com/ajimikoo/Gogo/commit/708f0adb36d99bb5c0078e70744cd216f7f764d9))
+
+
+### Fixed
+
+* **ci:** mark merged Release Please PR as autorelease: tagged ([#50](https://github.com/ajimikoo/Gogo/issues/50)) ([43348f5](https://github.com/ajimikoo/Gogo/commit/43348f59b48d4cc4ce7fb8152aed72253f1a8b9e))
+
 ## [0.5.0](https://github.com/ajimikoo/Gogo/compare/v0.4.0...v0.5.0) (2026-12-21)
 
 
