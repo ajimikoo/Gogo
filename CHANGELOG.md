@@ -3,6 +3,13 @@
 Seluruh perubahan penting pada proyek Gogo dicatat di berkas ini. Nomor versi disinkronkan dari berkas `VERSION` (`Cargo.toml`, `Cargo.lock`, dan `VS_VERSION_INFO`).
 
 <!-- release-pr:36 -->
+## [0.7.0](https://github.com/ajimikoo/Gogo/compare/v0.6.0...v0.7.0) (2026-12-30)
+
+
+### Added
+
+* **island:** redesign v2 Music & Focus widgets, Mac-style Notch, and GPU motion ([#51](https://github.com/ajimikoo/Gogo/issues/51)) ([8d75925](https://github.com/ajimikoo/Gogo/commit/8d7592541d38bfadfa21ba8075b03f6fca8c3350))
+
 ## [0.6.0](https://github.com/ajimikoo/Gogo/compare/v0.5.0...v0.6.0) (2026-12-22)
 
 
