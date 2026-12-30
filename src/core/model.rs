@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-pub const MODE_COUNT: usize = 10;
+pub const MODE_COUNT: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OverlayShape {
@@ -59,8 +59,6 @@ pub enum PanelTab {
     Music,
     Time,
     Device,
-    Tasks,
-    Notes,
     ControlCenter,
 }
 
@@ -68,13 +66,11 @@ pub enum PanelTab {
 pub enum PanelMode {
     Music,
     Focus,
-    Today,
     Shelf,
     Messages,
     Weather,
     Device,
     System,
-    Notes,
     ControlCenter,
 }
 
@@ -82,13 +78,11 @@ impl PanelMode {
     pub const ALL: [PanelMode; MODE_COUNT] = [
         PanelMode::Music,
         PanelMode::Focus,
-        PanelMode::Today,
         PanelMode::Shelf,
         PanelMode::Messages,
         PanelMode::Weather,
         PanelMode::Device,
         PanelMode::System,
-        PanelMode::Notes,
         PanelMode::ControlCenter,
     ];
 
@@ -107,11 +101,6 @@ impl PanelMode {
                 r: 0xFF,
                 g: 159,
                 b: 10,
-            },
-            PanelMode::Today => Rgb {
-                r: 0xFF,
-                g: 0x64,
-                b: 0x5E,
             },
             PanelMode::Shelf => Rgb {
                 r: 0x6A,
@@ -138,7 +127,7 @@ impl PanelMode {
                 g: 132,
                 b: 255,
             },
-            PanelMode::Notes | PanelMode::System => Rgb {
+            PanelMode::System => Rgb {
                 r: 0xBA,
                 g: 0x9D,
                 b: 0xFF,
@@ -150,8 +139,6 @@ impl PanelMode {
         match self {
             PanelMode::Device => PanelTab::Device,
             PanelMode::Focus => PanelTab::Time,
-            PanelMode::Today => PanelTab::Tasks,
-            PanelMode::Notes => PanelTab::Notes,
             PanelMode::ControlCenter => PanelTab::ControlCenter,
             _ => PanelTab::Music,
         }
@@ -162,8 +149,6 @@ impl PanelMode {
             PanelTab::Music => PanelMode::Music,
             PanelTab::Time => PanelMode::Focus,
             PanelTab::Device => PanelMode::Device,
-            PanelTab::Tasks => PanelMode::Today,
-            PanelTab::Notes => PanelMode::Notes,
             PanelTab::ControlCenter => PanelMode::ControlCenter,
         }
     }
@@ -517,6 +502,16 @@ pub enum IslandOpenMode {
 pub const DEFAULT_HOVER_OPEN_DELAY_MS: u32 = 60;
 pub const HOVER_DELAY_PRESETS_MS: [u32; 4] = [60, 100, 200, 290];
 
+pub const fn normalize_hover_open_delay_ms(ms: u32) -> u32 {
+    if ms <= 80 {
+        60
+    } else if ms <= 150 {
+        100
+    } else {
+        200
+    }
+}
+
 pub const WIDGET_ORDERS: [[PanelTab; 3]; 6] = {
     use PanelTab::*;
     [
@@ -528,12 +523,7 @@ pub const WIDGET_ORDERS: [[PanelTab; 3]; 6] = {
         [Device, Time, Music],
     ]
 };
-const REGULAR_PICKER_MODES: [PanelMode; 4] = [
-    PanelMode::Music,
-    PanelMode::Focus,
-    PanelMode::Today,
-    PanelMode::Notes,
-];
+const REGULAR_PICKER_MODES: [PanelMode; 2] = [PanelMode::Music, PanelMode::Focus];
 pub const DEFAULT_PICKER_ORDER: [PanelMode; REGULAR_PICKER_MODES.len() + 1] = {
     let mut order = [PanelMode::ControlCenter; REGULAR_PICKER_MODES.len() + 1];
     let mut i = 0;
@@ -577,7 +567,6 @@ pub struct AppConfig {
     pub daily_focus_sessions: u32,
     pub daily_focus_minutes: u32,
     pub last_seen_changelog_version: String,
-    pub clipboard_enabled: bool,
     pub disabled_widgets: Vec<PanelMode>,
 }
 
@@ -674,8 +663,7 @@ impl Default for AppConfig {
             daily_focus_sessions: 0,
             daily_focus_minutes: 0,
             last_seen_changelog_version: String::new(),
-            clipboard_enabled: false,
-            disabled_widgets: vec![PanelMode::Notes],
+            disabled_widgets: Vec::new(),
         }
     }
 }
@@ -890,16 +878,6 @@ pub struct AppState {
     pub timer: TimerState,
     pub stopwatch: StopwatchState,
     pub time_subtab_stopwatch: bool,
-    pub today_tab: super::today::TodayTab,
-    pub today_composer: super::today::TodayComposer,
-    pub agenda: Vec<super::today::Occurrence>,
-    pub agenda_scroll: usize,
-    pub agenda_now: i64,
-    pub calendar_syncing: bool,
-    pub calendar_status: Option<bool>,
-    pub calendar_synced_at: Option<i64>,
-    pub tasks: crate::core::tasks::TaskListState,
-    pub notes: crate::core::notes::NotesState,
 }
 
 impl Default for AppState {
@@ -954,42 +932,11 @@ impl Default for AppState {
             timer: TimerState::default(),
             stopwatch: StopwatchState::default(),
             time_subtab_stopwatch: false,
-            today_tab: Default::default(),
-            today_composer: Default::default(),
-            agenda: Vec::new(),
-            agenda_scroll: 0,
-            agenda_now: 0,
-            calendar_syncing: false,
-            calendar_status: None,
-            calendar_synced_at: None,
-            tasks: crate::core::tasks::TaskListState::default(),
-            notes: Default::default(),
         }
     }
 }
 
 impl AppState {
-    pub fn agenda_max_scroll(&self) -> usize {
-        self.agenda
-            .len()
-            .saturating_sub(super::layout::AGENDA_VISIBLE_ROWS)
-    }
-
-    pub fn visible_agenda(&self) -> &[super::today::Occurrence] {
-        let start = self.agenda_scroll.min(self.agenda_max_scroll());
-        &self.agenda[start
-            ..self
-                .agenda
-                .len()
-                .min(start + super::layout::AGENDA_VISIBLE_ROWS)]
-    }
-
-    pub fn notes_visible(&self) -> bool {
-        self.visual_state == VisualState::Expanded
-            && self.active_tab == PanelTab::Notes
-            && !self.mode_grid_open
-    }
-
     pub fn effective_reduced_motion(&self) -> bool {
         self.config.reduced_motion || self.system_reduced_motion
     }
@@ -1121,18 +1068,6 @@ pub enum AppEvent {
     StopwatchToggle,
     StopwatchReset,
     TimeSelectStopwatch(bool),
-    // Quick Tasks / Mini Checklist
-    TaskSave(Option<u64>, String, Option<i64>),
-    TaskAdd(String),
-    TaskToggle(u64),
-    TaskDelete(u64),
-    TaskClearCompleted,
-    TaskDraftChar(char),
-    TaskDraftBackspace,
-    TaskDraftSubmit,
-    TaskDraftSet(String),
-    TaskInputFocus(bool),
-    TaskScrollDelta(i32),
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1181,8 +1116,6 @@ pub struct AppEffects {
     pub remote_session_id: String,
     /// Set once when the countdown timer transitions to finished.
     pub timer_finished: bool,
-    /// Set when persisted task list items changed.
-    pub tasks_dirty: bool,
     /// Set when the current surface content requires a repaint.
     pub needs_redraw: bool,
 }
@@ -1240,65 +1173,6 @@ impl AppState {
             && (self.charge_until.is_some()
                 || (!self.device.charging && (0..=15).contains(&self.device.battery_pct)))
     }
-    pub fn next_compact_event(&self) -> Option<&super::today::Occurrence> {
-        self.agenda
-            .iter()
-            .filter(|event| event.start - self.agenda_now <= 86400)
-            .min_by_key(|event| {
-                (
-                    !event.can_join(self.agenda_now),
-                    event.all_day,
-                    event.start,
-                    event.end,
-                )
-            })
-    }
-
-    pub fn compact_today(&self) -> Option<super::today::CompactToday> {
-        use super::today::CompactToday::*;
-        if self.caller.is_some() || self.incoming.is_some() {
-            return None;
-        }
-        let next = self.next_compact_event();
-        if self.timer.running {
-            return next.map(|_| TimerAgenda);
-        }
-        if next.is_some_and(|event| event.can_join(self.agenda_now)) {
-            return Some(Join);
-        }
-        let playing = self.media.as_ref().is_some_and(|media| media.playing);
-        if next.is_some() {
-            return Some(if playing {
-                AgendaMusic
-            } else if self.power_visible() {
-                AgendaBattery
-            } else {
-                Agenda
-            });
-        }
-        if playing {
-            return (self.tasks.remaining_count() > 0).then_some(TasksMusic);
-        }
-        if self.power_visible() {
-            return None;
-        }
-        if self.tasks.items.iter().any(|task| {
-            !task.done
-                && task
-                    .due
-                    .is_some_and(|due| due.saturating_sub(self.agenda_now) <= 86400)
-        }) {
-            return Some(Due);
-        }
-        if self.tasks.remaining_count() > 0 {
-            Some(Tasks)
-        } else if self.tasks.all_done() && self.active_mode == PanelMode::Today {
-            Some(Done)
-        } else {
-            None
-        }
-    }
-
     pub fn signal(&self) -> Signal {
         Signal::resolve(
             self.timer.running,
@@ -1318,27 +1192,17 @@ mod tests {
         let order = DEFAULT_PICKER_ORDER;
         assert_eq!(
             AppConfig::sanitize_disabled_widgets(
-                &[
-                    PanelMode::Notes,
-                    PanelMode::Notes,
-                    PanelMode::Device,
-                    PanelMode::Today
-                ],
+                &[PanelMode::Focus, PanelMode::Focus, PanelMode::Device],
                 &order
             ),
-            vec![PanelMode::Notes, PanelMode::Today]
+            vec![PanelMode::Focus]
         );
         let sanitized = AppConfig::sanitize_disabled_widgets(&order, &order);
         assert!(!sanitized.contains(&order[0]));
         assert_eq!(sanitized.len(), order.len() - 1);
 
         let cfg = AppConfig {
-            picker_order: Some(vec![
-                PanelMode::Focus,
-                PanelMode::Music,
-                PanelMode::Today,
-                PanelMode::Notes,
-            ]),
+            picker_order: Some(vec![PanelMode::Focus, PanelMode::Music]),
             disabled_widgets: order.to_vec(),
             ..Default::default()
         };
@@ -1350,15 +1214,15 @@ mod tests {
     #[test]
     fn new_default_widgets_precede_control_center_and_preserve_a_saved_position() {
         use PanelMode::*;
-        let future = [Music, Focus, Today, Notes, System, ControlCenter];
+        let future = [Music, Focus, System, ControlCenter];
         assert_eq!(merge_picker_order(&[], &future), future);
         assert_eq!(
-            merge_picker_order(&[Notes, Music, Focus, Today], &future),
-            [Notes, Music, Focus, Today, System, ControlCenter]
+            merge_picker_order(&[Focus, Music], &future),
+            [Focus, Music, System, ControlCenter]
         );
         assert_eq!(
-            merge_picker_order(&[Music, ControlCenter, Focus, Today, Notes], &future),
-            [Music, ControlCenter, Focus, Today, Notes, System]
+            merge_picker_order(&[Music, ControlCenter, Focus], &future),
+            [Music, ControlCenter, Focus, System]
         );
     }
 }

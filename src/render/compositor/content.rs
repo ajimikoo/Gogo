@@ -16,8 +16,8 @@
 //!   (`RevealGroup::delay_ms`) completely driven by the Windows Compositor.
 
 use super::components::{
-    paint_composer_field_dc, paint_glyph_dc, paint_gradient_tile_dc, paint_note_dc, paint_pill_dc,
-    paint_text_dc, upload_rgba_cover_surface, ElementId, Ink,
+    paint_glyph_dc, paint_gradient_tile_dc, paint_pill_dc, paint_text_dc,
+    upload_rgba_cover_surface, ElementId, Ink,
 };
 use super::counters::CounterBank;
 use super::d2d::{
@@ -526,7 +526,6 @@ fn entrance(
         EXPANDED if matches!(group, Chrome | Shared) => (0., 0.),
         EXPANDED if ui.mode_grid_open => (24., 108. * f),
         EXPANDED if ui.active_tab == 1 => (20., 117. * f),
-        EXPANDED if ui.active_tab == 3 => (16., 108. * f),
         EXPANDED => (
             group.delay_ms() as f32,
             if matches!(group, Controls) {
@@ -1019,18 +1018,6 @@ fn control(id: ElementId, ui: &UiState) -> Option<crate::core::layout::HitZone> 
         TimePreset(i) | TimePresetText(i) | HoverPill(i @ 26..=28) => {
             Z::FocusPreset(if i >= 26 { i - 26 } else { i })
         }
-        TodayLabel(0) => Z::TodayAgenda,
-        TodayLabel(1) => Z::TodayTasks,
-        TodayLabel(2) => Z::TodayAdd,
-        TodayLabel(3) => Z::TodayRefresh,
-        TodayLabel(6) => Z::TaskClearDone,
-        TodayPlate(5) | TodayLabel(7) => Z::TodayCalendar,
-        TodayPlate(4) | TodayLabel(8) => Z::TodayJoin,
-        TodayPlate(2) | TodayLabel(19) => Z::TodayEmptyAdd,
-        TodayLabel(47) => Z::TodayComposerDelete,
-        TodayLabel(48) | TodayPlate(15) => Z::TodayComposerCancel,
-        TodayLabel(49) | TodayPlate(16) => Z::TodayComposerSave,
-        TaskRowCheck(i) => Z::TaskRow(i),
         SeekThumb => Z::SeekBar,
         MusicVolThumb => Z::MusicVolumeTrack,
         DoneAction(i) | DoneLabel(i) => match ui.hud.as_ref()?.kind {
@@ -1709,10 +1696,7 @@ impl ContentScene {
                 .get(&item.id)
                 .is_none_or(|l| !l.visible || l.opacity_track.sample(now_us) == 0.);
             let (ox, oy, w_px, h_px) = super::components::canvas_rect(ui, item.rect, dpi);
-            let px_dim = if matches!(
-                item.ink,
-                Ink::Text { .. } | Ink::NoteText(..) | Ink::ComposerField(..)
-            ) {
+            let px_dim = if matches!(item.ink, Ink::Text { .. }) {
                 (w_px.ceil().max(1.0) as i32, h_px.ceil().max(1.0) as i32)
             } else {
                 (w_px.round().max(1.0) as i32, h_px.round().max(1.0) as i32)
@@ -1733,11 +1717,7 @@ impl ContentScene {
                 && !is_slider_bar
                 && matches!(
                     item.ink,
-                    Ink::Text { .. }
-                        | Ink::NoteText(..)
-                        | Ink::ComposerField(..)
-                        | Ink::Glyph(_, _)
-                        | Ink::Pill { .. }
+                    Ink::Text { .. } | Ink::Glyph(_, _) | Ink::Pill { .. }
                 );
             let target_off = Vector3 {
                 x: if snap_px { ox.round() } else { ox },
@@ -1784,7 +1764,6 @@ impl ContentScene {
                 ElementId::HeaderPinIcon
                     | ElementId::HeaderSettingsIcon
                     | ElementId::ModeGridTile(_)
-                    | ElementId::ClipboardRowBg(_)
                     | ElementId::ControlCenter(_, 0)
             );
             let is_text_crossfade =
@@ -1939,21 +1918,6 @@ impl ContentScene {
                 let old_brush = need_brush_fade
                     .then(|| existing.sprite.Brush().ok())
                     .flatten();
-                let clipboard_enter = matches!(item.id, ElementId::ClipboardRowBg(_));
-                let old_was_transparent = matches!(
-                    existing.ink,
-                    Ink::Pill {
-                        fill: (_, _, _, 0),
-                        ..
-                    }
-                );
-                let new_is_transparent = matches!(
-                    item.ink,
-                    Ink::Pill {
-                        fill: (_, _, _, 0),
-                        ..
-                    }
-                );
                 if (ink_changed || size_repaint) && !is_capsule_bar(item.id) {
                     let cover_only_radius =
                         is_cover && !cover_art_changed && (existing.dpi - dpi).abs() <= 0.01;
@@ -1982,52 +1946,23 @@ impl ContentScene {
                             counters,
                         )?;
                     } else if let Some(prev_brush) = old_brush {
-                        if !(clipboard_enter && old_was_transparent) {
-                            let dur_ms = if is_cover {
-                                200
-                            } else if is_text_crossfade {
-                                180
-                            } else {
-                                120
-                            };
-                            existing.crossfade_old_brush(
-                                c,
-                                &prev_brush,
-                                target_sz,
-                                dur_ms,
-                                now_us,
-                                &self.crossfade_anim,
-                                &self.reveals.easing,
-                                counters,
-                            )?;
-                        }
-                    }
-                    if clipboard_enter
-                        && old_was_transparent
-                        && !new_is_transparent
-                        && !ui.reduced_motion
-                        && animate_ms > 0
-                    {
-                        self.crossfade_anim.InsertKeyFrame(0.0, 0.0)?;
-                        self.crossfade_anim.InsertKeyFrameWithEasingFunction(
-                            1.0,
-                            item.opacity,
-                            &self.reveals.easing,
-                        )?;
-                        let mut span = self.crossfade_anim.Duration()?;
-                        span.duration = 120 * TICKS_PER_MS;
-                        self.crossfade_anim.SetDuration(span)?;
-                        self.crossfade_anim.SetDelayTime(TimeSpan { duration: 0 })?;
-                        existing.sprite.SetOpacity(item.opacity)?;
-                        existing
-                            .sprite
-                            .StartAnimation(&self.reveals.opacity, &self.crossfade_anim)?;
-                        existing.opacity_track = ScalarTrack {
-                            from: 0.0,
-                            to: item.opacity,
-                            start_us: now_us,
-                            duration_us: 120_000,
+                        let dur_ms = if is_cover {
+                            200
+                        } else if is_text_crossfade {
+                            180
+                        } else {
+                            120
                         };
+                        existing.crossfade_old_brush(
+                            c,
+                            &prev_brush,
+                            target_sz,
+                            dur_ms,
+                            now_us,
+                            &self.crossfade_anim,
+                            &self.reveals.easing,
+                            counters,
+                        )?;
                     }
                     existing.ink = item.ink;
                     existing.px_dim = px_dim;
@@ -3029,13 +2964,7 @@ impl ContentScene {
                         ring.arc.StopAnimation(&HSTRING::from("TrimEnd"))?;
                     }
                 }
-                if id.contains_note_content() {
-                    layer.sprite.SetBrush(None::<&CompositionBrush>)?;
-                    layer.ink = Ink::Solid((0, 0, 0, 0));
-                    layer.owned_surface = None;
-                }
-                if id.contains_note_content()
-                    || animate_ms == 0
+                if animate_ms == 0
                     || (header_clock
                         && matches!(id, ElementId::ClockDigits(_) | ElementId::CompactColon))
                     || (split_clock && id == ElementId::HeaderClock)
@@ -3311,24 +3240,6 @@ impl ContentScene {
                 sprite.SetBrush(&brush)?;
                 Ok(())
             }
-            Ink::NoteText(note, color) => paint_owned_text(
-                c,
-                graphics,
-                sprite,
-                owned_surface,
-                px_dim,
-                counters,
-                |dc, ox, oy| paint_note_dc(write, dc, ox, oy, px_dim, note, *color, dpi),
-            ),
-            Ink::ComposerField(field, color) => paint_owned_text(
-                c,
-                graphics,
-                sprite,
-                owned_surface,
-                px_dim,
-                counters,
-                |dc, ox, oy| paint_composer_field_dc(write, dc, ox, oy, px_dim, field, *color, dpi),
-            ),
             Ink::Text {
                 text,
                 size,

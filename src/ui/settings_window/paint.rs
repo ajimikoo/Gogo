@@ -154,7 +154,7 @@ impl Renderer {
                             if icon {
                                 w!("Segoe MDL2 Assets")
                             } else {
-                                w!("Segoe UI")
+                                w!("Segoe UI Variable")
                             },
                             None,
                             DWRITE_FONT_WEIGHT(weight as i32),
@@ -168,30 +168,6 @@ impl Renderer {
                 }
             };
             Some(font.clone())
-        }
-    }
-
-    fn measure_text_width(&self, t: &str, size: f32, bold: bool) -> f32 {
-        let weight = if bold {
-            DWRITE_FONT_WEIGHT_SEMI_BOLD.0 as u32
-        } else {
-            DWRITE_FONT_WEIGHT_NORMAL.0 as u32
-        };
-        unsafe {
-            let Some(font) = self.text_format(size, weight, false) else {
-                return t.chars().count() as f32 * size * 0.55;
-            };
-            let _ = font.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            let utf16: Vec<u16> = t.encode_utf16().collect();
-            let Ok(layout) = self.write.CreateTextLayout(&utf16, &font, 1000., 64.) else {
-                return t.chars().count() as f32 * size * 0.55;
-            };
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            if layout.GetMetrics(&mut metrics).is_ok() {
-                metrics.width
-            } else {
-                t.chars().count() as f32 * size * 0.55
-            }
         }
     }
 
@@ -214,7 +190,7 @@ impl Renderer {
         );
     }
 
-    fn text_w(
+    pub(super) fn text_w(
         &self,
         r: D2D_RECT_F,
         t: &str,
@@ -424,11 +400,6 @@ impl Renderer {
                     }
                 }
             }
-            ID_TAB_TODAY => {
-                // Calendar outline (13x12, r=2.2) + horizontal header rule.
-                self.outline_w(rect(cx - 6.5, cy - 6., 13., 12.), 2.2, col, 1., 1.25);
-                self.fill(rect(cx - 6., cy - 2.2, 12., 1.3), 0., col);
-            }
             ID_TAB_BEHAVIOR => {
                 // Two horizontal sliders with circular knobs.
                 self.fill(rect(cx - 6.5, cy - 3.65, 13., 1.3), 0.65, col);
@@ -532,38 +503,41 @@ impl Renderer {
                 );
             }
 
-            // Docked mini notch (116x24, bottom radius 12) flush at the top edge.
+            // Docked mini Mac-style concave notch (116x24, bottom radius 8, shoulders 8x9.33).
             let nw = 116.;
             let nh = 24.;
             let nx = sample.left + (sample.right - sample.left - nw) * 0.5;
             let ny = sample.top;
-            let notch_rr = D2D1_ROUNDED_RECT {
-                rect: rect(nx, ny - 12., nw, nh + 12.),
-                radiusX: 12.,
-                radiusY: 12.,
-            };
             let notch_fill = if is_paper { 0xF5F3EE } else { 0x000000 };
-            self.dc
-                .FillRoundedRectangle(&notch_rr, self.ink(notch_fill));
+            let mini_body = rect(nx, ny - 0.5, nw, nh + 0.5);
+            if let Ok(path) = preview::build_notch_path(&self.factory, mini_body, 8., 8., 9.33) {
+                self.dc.FillGeometry(&path, self.ink(notch_fill), None);
+            } else {
+                let notch_rr = D2D1_ROUNDED_RECT {
+                    rect: rect(nx, ny - 8., nw, nh + 8.),
+                    radiusX: 8.,
+                    radiusY: 8.,
+                };
+                self.dc
+                    .FillRoundedRectangle(&notch_rr, self.ink(notch_fill));
+            }
 
-            // Mini coral artwork square + 09:53 + 3-bar warm waveform.
+            // Mini coral cover (12x12, r=4) + subtle title pill (46x4) + 3-bar warm EQ (6, 10, 7).
             self.fill(
-                rect(nx + 10., ny + 7., 10., 10.),
-                3.,
+                rect(nx + 10., ny + 6., 12., 12.),
+                4.,
                 if is_paper { 0xE05A3E } else { 0xFF6B4A },
             );
-            self.text(
-                rect(nx + 28., ny + 1., 50., 22.),
-                "09:53",
-                9.5,
-                true,
+            self.fill_a(
+                rect(nx + 28., ny + 10., 46., 4.),
+                2.,
                 if is_paper { 0x1D1D1F } else { 0xFFFFFF },
-                true,
+                if is_paper { 0.65 } else { 0.75 },
             );
             let wave_col = if is_paper { 0xC84B31 } else { 0xFF8A65 };
             for (i, bh) in [6., 10., 7.].into_iter().enumerate() {
                 self.fill(
-                    rect(nx + 93. + i as f32 * 4., ny + 12. - bh * 0.5, 1.8, bh),
+                    rect(nx + 94. + i as f32 * 4., ny + 12. - bh * 0.5, 1.8, bh),
                     0.9,
                     wave_col,
                 );
@@ -721,10 +695,9 @@ impl Renderer {
                 );
             }
             SettingsTab::Widget => self.widgets(s, p),
-            SettingsTab::Today => self.today(h, s, p),
             SettingsTab::Behavior => {
                 self.head(76., &l.sec_interaction, p);
-                self.card(98., 92., p);
+                self.card(98., 136., p);
                 self.text(
                     rect(INNER_X, 98., 280., 44.),
                     &l.row_open_mode,
@@ -735,7 +708,20 @@ impl Renderer {
                 );
                 self.divider(142., p);
                 self.text(
-                    rect(INNER_X, 152., 340., 17.),
+                    rect(INNER_X, 142., 280., 44.),
+                    if en { "Hover delay" } else { "Jeda hover" },
+                    13.,
+                    false,
+                    if s.open_mode == IslandOpenMode::Hover {
+                        p.text_primary
+                    } else {
+                        p.text_disabled
+                    },
+                    false,
+                );
+                self.divider(186., p);
+                self.text(
+                    rect(INNER_X, 196., 340., 17.),
                     if en {
                         "Global shortcut"
                     } else {
@@ -747,7 +733,7 @@ impl Renderer {
                     false,
                 );
                 self.text(
-                    rect(INNER_X, 170., 440., 15.),
+                    rect(INNER_X, 214., 440., 15.),
                     if en {
                         "Toggle the island from any app with Alt + Shift + I"
                     } else {
@@ -759,9 +745,9 @@ impl Renderer {
                     false,
                 );
 
-                self.head(216., if en { "Visibility" } else { "Visibilitas" }, p);
+                self.head(260., if en { "Visibility" } else { "Visibilitas" }, p);
                 self.group(
-                    238.,
+                    282.,
                     44.,
                     &[
                         &l.row_hide_idle,
@@ -773,7 +759,7 @@ impl Renderer {
                 );
                 let style_active = s.auto_hide_fullscreen || s.auto_hide_maximized;
                 self.text(
-                    rect(INNER_X, 370., 300., 44.),
+                    rect(INNER_X, 414., 300., 44.),
                     &l.row_fs_style,
                     13.,
                     false,
@@ -785,7 +771,7 @@ impl Renderer {
                     false,
                 );
                 self.footnote(
-                    422.,
+                    466.,
                     if en {
                         "Smart Peek leaves a subtle handle at the top edge so you can hover to reveal the island."
                     } else {
@@ -795,7 +781,7 @@ impl Renderer {
                 );
 
                 self.head(
-                    462.,
+                    506.,
                     if en {
                         "Focus and startup"
                     } else {
@@ -803,7 +789,7 @@ impl Renderer {
                     },
                     p,
                 );
-                self.group(484., 44., &[&l.row_quiet_focus, &l.row_startup], p);
+                self.group(528., 44., &[&l.row_quiet_focus, &l.row_startup], p);
             }
             SettingsTab::About => self.about(h, s, p),
         }
@@ -832,9 +818,128 @@ impl Renderer {
         desired_wave
     }
 
-    fn widgets(&self, s: &SettingsState, p: &SettingsPalette) {
+    unsafe fn draw_widget_icon(
+        &self,
+        mode: PanelMode,
+        bx: f32,
+        by: f32,
+        enabled: bool,
+        p: &SettingsPalette,
+    ) {
+        let badge_rgb = if p.is_light { 0x000000 } else { 0xFFFFFF };
+        let badge_alpha = if p.is_light { 0.039 } else { 0.059 } * if enabled { 1.0 } else { 0.55 };
+        self.fill_a(rect(bx, by, 30., 30.), 8., badge_rgb, badge_alpha);
+        let cx = bx + 15.;
+        let cy = by + 15.;
+        match mode {
+            PanelMode::Music => {
+                let col = if !enabled {
+                    p.text_disabled
+                } else if p.is_light {
+                    0x007AFF
+                } else {
+                    0x05CEEC
+                };
+                // Clean vector eighth-note glyph.
+                self.dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            x: cx - 2.0,
+                            y: cy + 3.4,
+                        },
+                        radiusX: 2.7,
+                        radiusY: 2.1,
+                    },
+                    self.ink(col),
+                );
+                self.dc.DrawLine(
+                    Vector2 {
+                        x: cx + 0.4,
+                        y: cy + 3.0,
+                    },
+                    Vector2 {
+                        x: cx + 0.4,
+                        y: cy - 5.2,
+                    },
+                    self.ink(col),
+                    1.4,
+                    None,
+                );
+                if let Ok(path) = self.factory.CreatePathGeometry() {
+                    if let Ok(sink) = path.Open() {
+                        sink.BeginFigure(
+                            Vector2 {
+                                x: cx + 0.4,
+                                y: cy - 5.2,
+                            },
+                            D2D1_FIGURE_BEGIN_HOLLOW,
+                        );
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: Vector2 {
+                                x: cx + 2.6,
+                                y: cy - 4.4,
+                            },
+                            point2: Vector2 {
+                                x: cx + 4.3,
+                                y: cy - 2.9,
+                            },
+                            point3: Vector2 {
+                                x: cx + 3.8,
+                                y: cy - 0.8,
+                            },
+                        });
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        if sink.Close().is_ok() {
+                            self.dc.DrawGeometry(&path, self.ink(col), 1.4, None);
+                        }
+                    }
+                }
+            }
+            PanelMode::Focus => {
+                let col = if !enabled {
+                    p.text_disabled
+                } else if p.is_light {
+                    0x007AFF
+                } else {
+                    0x0A84FF
+                };
+                self.outline_w(rect(cx - 7., cy - 7., 14., 14.), 7., col, 1., 1.3);
+                self.dc.DrawLine(
+                    Vector2 { x: cx, y: cy - 3.6 },
+                    Vector2 { x: cx, y: cy + 0.3 },
+                    self.ink(col),
+                    1.3,
+                    None,
+                );
+                self.dc.DrawLine(
+                    Vector2 { x: cx, y: cy },
+                    Vector2 {
+                        x: cx + 2.8,
+                        y: cy + 1.6,
+                    },
+                    self.ink(col),
+                    1.3,
+                    None,
+                );
+            }
+            _ => {
+                let col = if enabled {
+                    p.text_secondary
+                } else {
+                    p.text_disabled
+                };
+                self.fill(rect(cx - 6.0, cy - 3.4, 12.0, 1.3), 0.65, col);
+                self.fill(rect(cx - 6.0, cy + 2.1, 12.0, 1.3), 0.65, col);
+                self.fill(rect(cx - 4.1, cy - 4.7, 3.8, 3.8), 1.9, col);
+                self.fill(rect(cx + 0.4, cy + 0.8, 3.8, 3.8), 1.9, col);
+            }
+        }
+    }
+
+    unsafe fn widgets(&self, s: &SettingsState, p: &SettingsPalette) {
         let en = s.language == 1;
         let l = &s.labels;
+        let wl = widget_section_layout(s.picker_order.len());
         self.head(
             76.,
             if en {
@@ -844,39 +949,32 @@ impl Renderer {
             },
             p,
         );
-        self.card(98., 54. * s.picker_order.len() as f32, p);
+        self.card(WIDGET_CARD_TOP, wl.card_height, p);
         for (i, &mode) in s.picker_order.iter().enumerate() {
-            let y = 98. + i as f32 * 54.;
+            let y = WIDGET_CARD_TOP + i as f32 * WIDGET_ROW_H;
             if i != 0 {
                 self.divider(y, p);
             }
             let enabled = !s.disabled_widgets.contains(&mode);
+            self.draw_widget_icon(mode, INNER_X, y + 12., enabled, p);
             let (title, sub) = match mode {
                 PanelMode::Music => (
                     if en { "Music" } else { "Musik" },
                     if en {
-                        "Now playing, queue, and synced lyrics"
+                        "Media controls, multi-session, inline volume & synced lyrics"
                     } else {
-                        "Sedang diputar, antrean, dan lirik sinkron"
+                        "Pemutar media, multi-session, volume inline & lirik sinkron"
                     },
                 ),
                 PanelMode::Focus => (
                     if en { "Focus" } else { "Fokus" },
                     if en {
-                        "Pomodoro timer and completion rings"
+                        "Focus timer, 4-dot sessions, live ETA preview & break mode"
                     } else {
-                        "Timer Pomodoro dan cincin penyelesaian"
+                        "Timer fokus, 4 titik sesi harian, preview ETA & mode istirahat"
                     },
                 ),
-                PanelMode::Today => (
-                    if en { "Today" } else { "Hari Ini" },
-                    if en {
-                        "Calendar agenda and dated tasks"
-                    } else {
-                        "Agenda kalender dan tugas bertanggal"
-                    },
-                ),
-                PanelMode::ControlCenter => (
+                _ => (
                     if en {
                         "Control Center"
                     } else {
@@ -888,17 +986,9 @@ impl Renderer {
                         "Konektivitas, audio, layar, dan daya"
                     },
                 ),
-                _ => (
-                    if en { "Notes" } else { "Catatan" },
-                    if en {
-                        "Quick scratchpad and clipboard history"
-                    } else {
-                        "Catatan cepat dan riwayat papan klip"
-                    },
-                ),
             };
             self.text(
-                rect(INNER_X, y + 10., 320., 17.),
+                rect(INNER_X + 40., y + 10., 320., 17.),
                 title,
                 13.,
                 false,
@@ -910,7 +1000,7 @@ impl Renderer {
                 false,
             );
             self.text(
-                rect(INNER_X, y + 28., 494., 15.),
+                rect(INNER_X + 40., y + 28., 454., 15.),
                 sub,
                 11.,
                 false,
@@ -924,7 +1014,7 @@ impl Renderer {
         }
 
         self.footnote(
-            376.,
+            wl.footnote_y,
             if en {
                 "Turn off widgets you don’t use. At least one widget stays enabled. Disabled widgets are hidden from the picker."
             } else {
@@ -934,8 +1024,12 @@ impl Renderer {
         );
 
         let music_enabled = !s.disabled_widgets.contains(&PanelMode::Music);
-        self.head(416., if en { "Music lyrics" } else { "Lirik musik" }, p);
-        self.card(438., 98., p);
+        self.head(
+            wl.lyrics_head_y,
+            if en { "Music lyrics" } else { "Lirik musik" },
+            p,
+        );
+        self.card(wl.lyrics_card_top, 98., p);
         let title_col = if music_enabled {
             p.text_primary
         } else {
@@ -947,7 +1041,7 @@ impl Renderer {
             p.text_disabled
         };
         self.text(
-            rect(INNER_X, 438., 360., 46.),
+            rect(INNER_X, wl.lyrics_card_top, 360., 46.),
             if en {
                 "Show synced lyrics"
             } else {
@@ -958,9 +1052,9 @@ impl Renderer {
             title_col,
             false,
         );
-        self.divider(484., p);
+        self.divider(wl.lyrics_divider_y, p);
         self.text(
-            rect(INNER_X, 494., 360., 17.),
+            rect(INNER_X, wl.lyrics_online_title_y, 360., 17.),
             &l.row_lyrics_online,
             13.,
             false,
@@ -968,7 +1062,7 @@ impl Renderer {
             false,
         );
         self.text(
-            rect(INNER_X, 512., 490., 15.),
+            rect(INNER_X, wl.lyrics_online_sub_y, 490., 15.),
             if en {
                 "Fetches timed lyrics from LRCLIB when no local .lrc file is found"
             } else {
@@ -977,165 +1071,6 @@ impl Renderer {
             11.,
             false,
             sub_col,
-            false,
-        );
-    }
-
-    fn today(&self, h: &WindowHost, s: &SettingsState, p: &SettingsPalette) {
-        let en = s.language == 1;
-        let cal = &s.calendar;
-
-        // Card 1: Calendar subscription
-        self.head(
-            76.,
-            if en {
-                "Calendar subscription"
-            } else {
-                "Langganan kalender"
-            },
-            p,
-        );
-        let conn_label = if cal.configured {
-            if en {
-                "Connected"
-            } else {
-                "Terhubung"
-            }
-        } else if en {
-            "Not connected"
-        } else {
-            "Belum terhubung"
-        };
-        let label_w = self.measure_text_width(conn_label, 11.5, false);
-        let right_edge = CONTENT_X + CONTENT_W;
-        self.fill(
-            rect(right_edge - label_w - 11., 81.5, 6., 6.),
-            3.,
-            if cal.configured {
-                p.green
-            } else {
-                p.text_secondary
-            },
-        );
-        self.type_text(
-            rect(right_edge - label_w - 2., 76., label_w + 2., 16.),
-            conn_label,
-            11.5,
-            false,
-            if cal.configured {
-                p.text_muted
-            } else {
-                p.text_secondary
-            },
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        );
-
-        self.card(98., 142., p);
-        self.text(
-            rect(INNER_X, 111., 320., 15.),
-            if en {
-                "Private calendar link (.ics URL)"
-            } else {
-                "Tautan kalender privat (URL .ics)"
-            },
-            11.5,
-            false,
-            p.text_secondary,
-            false,
-        );
-        let field = rect(INNER_X, 132., 476., 30.);
-        self.fill(field, 7., p.input);
-        if h.edit_focused.get() {
-            self.outline_w(field, 7., p.accent, 1., 1.5);
-        }
-        self.divider(196., p);
-        self.text(
-            rect(INNER_X, 209., 260., 17.),
-            if en {
-                "Auto-refresh"
-            } else {
-                "Segarkan otomatis"
-            },
-            13.,
-            false,
-            if cal.configured {
-                p.text_primary
-            } else {
-                p.text_disabled
-            },
-            false,
-        );
-
-        let now = crate::core::today::wall_now();
-        let (status, status_color) = calendar_status_line(cal, now, en, p);
-        let show_status = cal.syncing || cal.importing || cal.feedback != CalendarFeedback::None;
-        if show_status {
-            self.text(
-                rect(CONTENT_X + 6., 248., CONTENT_W - 12., 15.),
-                &status,
-                11.,
-                false,
-                status_color,
-                false,
-            );
-        } else {
-            self.footnote(
-                248.,
-                if en {
-                    "Read-only subscription. Links are encrypted on this device with Windows DPAPI."
-                } else {
-                    "Langganan hanya-baca. Tautan dienkripsi di perangkat ini dengan Windows DPAPI."
-                },
-                p,
-            );
-        }
-
-        // Card 2: Local calendar file
-        self.head(
-            292.,
-            if en {
-                "Local calendar file"
-            } else {
-                "Berkas kalender lokal"
-            },
-            p,
-        );
-        self.card(314., 58., p);
-        self.text(
-            rect(INNER_X, 326., 320., 17.),
-            if en {
-                "Imported .ics events"
-            } else {
-                "Acara .ics impor"
-            },
-            13.,
-            false,
-            p.text_primary,
-            false,
-        );
-        let mut loc_sub = if en {
-            if cal.imported_count == 0 {
-                "No imported events".to_string()
-            } else {
-                format!("{} imported", cal.imported_count)
-            }
-        } else if cal.imported_count == 0 {
-            "Belum ada acara impor".to_string()
-        } else {
-            format!("{} acara impor", cal.imported_count)
-        };
-        if let Some(at) = cal.synced_at {
-            loc_sub.push_str("  ·  ");
-            loc_sub.push_str(&format_last_sync(at, now, en));
-        }
-        self.text(
-            rect(INNER_X, 346., 390., 15.),
-            &loc_sub,
-            11.,
-            false,
-            p.text_secondary,
             false,
         );
     }
@@ -1211,7 +1146,7 @@ impl Renderer {
                     &title,
                     13.,
                     true,
-                    p.accent,
+                    p.link_text,
                     false,
                 );
             }
@@ -1341,69 +1276,8 @@ pub(super) fn caption(h: &WindowHost, s: &SettingsState, id: i32) -> String {
     let t: &str = match id {
         ID_TAB_APPEARANCE => &l.tab_appearance,
         ID_TAB_WIDGET => &l.tab_widget,
-        ID_TAB_TODAY => &l.tab_today,
         ID_TAB_BEHAVIOR => &l.tab_behavior,
         ID_TAB_ABOUT => &l.tab_about,
-        ID_CAL_SYNC_NOW => {
-            if s.calendar.syncing {
-                if en {
-                    "Syncing…"
-                } else {
-                    "Menyinkronkan…"
-                }
-            } else if en {
-                "Sync now"
-            } else {
-                "Sinkron"
-            }
-        }
-        ID_CAL_SAVE_URL => {
-            if en {
-                "Save link"
-            } else {
-                "Simpan tautan"
-            }
-        }
-        ID_CAL_REMOVE_URL => {
-            if en {
-                "Remove link"
-            } else {
-                "Hapus tautan"
-            }
-        }
-        ID_CAL_AUTO_REFRESH => {
-            if s.calendar.auto_sync {
-                if en {
-                    "Every 30 min"
-                } else {
-                    "Setiap 30 menit"
-                }
-            } else if en {
-                "Manual only"
-            } else {
-                "Manual saja"
-            }
-        }
-        ID_CAL_IMPORT => {
-            if s.calendar.importing {
-                if en {
-                    "Importing…"
-                } else {
-                    "Mengimpor…"
-                }
-            } else if en {
-                "Import .ics…"
-            } else {
-                "Impor .ics…"
-            }
-        }
-        ID_CAL_CLEAR_IMPORTED => {
-            if en {
-                "Clear"
-            } else {
-                "Hapus"
-            }
-        }
         ID_BTN_RESET => {
             if en {
                 "Reset defaults"
@@ -1432,6 +1306,21 @@ pub(super) fn caption(h: &WindowHost, s: &SettingsState, id: i32) -> String {
         ID_BTN_MONITOR => return current_monitor_label(s),
         ID_OPEN_HOVER => &l.open_mode_hover,
         ID_OPEN_CLICK => &l.open_mode_click,
+        ID_HOVER_DELAY_FAST => {
+            if en {
+                "Fast"
+            } else {
+                "Cepat"
+            }
+        }
+        ID_HOVER_DELAY_NORMAL => "Normal",
+        ID_HOVER_DELAY_SLOW => {
+            if en {
+                "Relaxed"
+            } else {
+                "Santai"
+            }
+        }
         ID_FS_SMART_PEEK => &l.fs_smart_peek,
         ID_FS_TOTAL_HIDE => &l.fs_total_hide,
         ID_CHK_REDUCED => &l.row_reduced_motion,
@@ -1476,200 +1365,12 @@ fn widget_display_name(mode: PanelMode, en: bool) -> &'static str {
                 "Fokus"
             }
         }
-        PanelMode::Today => {
-            if en {
-                "Today"
-            } else {
-                "Hari Ini"
-            }
-        }
-        PanelMode::ControlCenter => {
+        _ => {
             if en {
                 "Control Center"
             } else {
                 "Pusat Kontrol"
             }
-        }
-        _ => {
-            if en {
-                "Notes"
-            } else {
-                "Catatan"
-            }
-        }
-    }
-}
-
-pub(super) fn format_last_sync(synced_at: i64, now: i64, en: bool) -> String {
-    let elapsed = now.saturating_sub(synced_at).max(0);
-    if elapsed < 60 {
-        return if en {
-            "Last synced just now".into()
-        } else {
-            "Terakhir disinkronkan baru saja".into()
-        };
-    }
-    if elapsed < 3600 {
-        let mins = elapsed / 60;
-        return if en {
-            format!("Last synced {mins} min ago")
-        } else {
-            format!("Terakhir disinkronkan {mins} mnt lalu")
-        };
-    }
-    if elapsed < 86_400 {
-        let hrs = elapsed / 3600;
-        return if en {
-            format!("Last synced {hrs} hr ago")
-        } else {
-            format!("Terakhir disinkronkan {hrs} j lalu")
-        };
-    }
-    let stamp = crate::core::today::local_label(synced_at, "%d/%m %H:%M");
-    if en {
-        format!("Last synced {stamp}")
-    } else {
-        format!("Terakhir disinkronkan {stamp}")
-    }
-}
-
-pub(super) fn calendar_status_line(
-    cal: &CalendarSettingsState,
-    now: i64,
-    en: bool,
-    p: &SettingsPalette,
-) -> (String, u32) {
-    if cal.syncing {
-        return (
-            if en {
-                "Syncing calendar…".into()
-            } else {
-                "Menyinkronkan kalender…".into()
-            },
-            p.accent,
-        );
-    }
-    if cal.importing {
-        return (
-            if en {
-                "Importing .ics file…".into()
-            } else {
-                "Mengimpor berkas .ics…".into()
-            },
-            p.accent,
-        );
-    }
-    let ok = p.text_muted;
-    let err = p.danger;
-    match cal.feedback {
-        CalendarFeedback::SavedLink => (
-            if en {
-                "Calendar link saved.".into()
-            } else {
-                "Tautan kalender disimpan.".into()
-            },
-            ok,
-        ),
-        CalendarFeedback::RemovedLink => (
-            if en {
-                "Calendar link removed.".into()
-            } else {
-                "Tautan kalender dihapus.".into()
-            },
-            ok,
-        ),
-        CalendarFeedback::Synced => {
-            if let Some(at) = cal.synced_at.filter(|&at| now.saturating_sub(at) >= 60) {
-                (format_last_sync(at, now, en), ok)
-            } else {
-                (
-                    if en {
-                        "Calendar synced just now.".into()
-                    } else {
-                        "Kalender baru saja disinkronkan.".into()
-                    },
-                    ok,
-                )
-            }
-        }
-        CalendarFeedback::Imported(n) => (
-            if en {
-                format!("Imported {n} event{}.", if n == 1 { "" } else { "s" })
-            } else {
-                format!("{n} acara diimpor.")
-            },
-            ok,
-        ),
-        CalendarFeedback::ClearedImported => (
-            if en {
-                "Imported events cleared.".into()
-            } else {
-                "Acara impor telah dihapus.".into()
-            },
-            ok,
-        ),
-        CalendarFeedback::InvalidUrl => (
-            if en {
-                "Enter a valid HTTPS or webcal link without credentials.".into()
-            } else {
-                "Masukkan tautan HTTPS atau webcal yang valid tanpa kredensial.".into()
-            },
-            err,
-        ),
-        CalendarFeedback::SyncFailed => (
-            if en {
-                "Refresh failed. Check the link and your connection.".into()
-            } else {
-                "Gagal menyegarkan. Periksa tautan dan koneksi Anda.".into()
-            },
-            err,
-        ),
-        CalendarFeedback::ImportFailed => (
-            if en {
-                "Import failed. Check that the .ics file is valid and not too large.".into()
-            } else {
-                "Impor gagal. Periksa apakah berkas .ics valid dan tidak terlalu besar.".into()
-            },
-            err,
-        ),
-        CalendarFeedback::SaveFailed => (
-            if en {
-                "Could not save calendar settings.".into()
-            } else {
-                "Gagal menyimpan pengaturan kalender.".into()
-            },
-            err,
-        ),
-        CalendarFeedback::NeedLinkForAutoSync => (
-            if en {
-                "Save a calendar link before enabling auto-refresh.".into()
-            } else {
-                "Simpan tautan kalender sebelum mengaktifkan segarkan otomatis.".into()
-            },
-            err,
-        ),
-        CalendarFeedback::None => {
-            let mut text = if let Some(at) = cal.synced_at {
-                format_last_sync(at, now, en)
-            } else if cal.configured {
-                if en {
-                    "Link saved · Not synced yet".into()
-                } else {
-                    "Tautan tersimpan · Belum disinkronkan".into()
-                }
-            } else if en {
-                "No calendar connected".into()
-            } else {
-                "Belum ada kalender terhubung".into()
-            };
-            if cal.imported_count > 0 {
-                if en {
-                    text.push_str(&format!(" · {} imported", cal.imported_count));
-                } else {
-                    text.push_str(&format!(" · {} acara impor", cal.imported_count));
-                }
-            }
-            (text, p.text_secondary)
         }
     }
 }
@@ -1787,6 +1488,9 @@ impl Renderer {
                 ID_CARD_NOTCH | ID_CARD_CAPSULE => s.shape == i as i32,
                 ID_LANG_ID | ID_LANG_EN => s.language == i as i32,
                 ID_OPEN_HOVER | ID_OPEN_CLICK => (s.open_mode == IslandOpenMode::Click) == (i == 1),
+                ID_HOVER_DELAY_FAST | ID_HOVER_DELAY_NORMAL | ID_HOVER_DELAY_SLOW => {
+                    hover_delay_preset_index(s.hover_open_delay_ms) == i
+                }
                 ID_FS_SMART_PEEK | ID_FS_TOTAL_HIDE => {
                     (s.fullscreen_style == FullscreenStyle::TotalHide) == (i == 1)
                 }
@@ -1917,7 +1621,8 @@ impl Renderer {
                 self.fill(full, 7., bg);
             }
             let label = t.trim_end_matches(['↗', '→']).trim_end();
-            let fg = lerp_rgb(p.accent, p.accent_hover, hover_t);
+            let link_hover = if p.is_light { p.accent_down } else { 0x70B7FF };
+            let fg = lerp_rgb(p.link_text, link_hover, hover_t);
             self.text(
                 rect(10., 0., w - 20., ht),
                 &format!("{label}  ↗"),
@@ -1927,45 +1632,18 @@ impl Renderer {
                 false,
             );
         } else if id == ID_BTN_REPO {
+            let link_hover = if p.is_light { p.accent_down } else { 0x70B7FF };
             self.type_text(
                 full,
                 &t,
                 12.5,
                 false,
-                lerp_rgb(p.accent, p.accent_hover, hover_t),
+                lerp_rgb(p.link_text, link_hover, hover_t),
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 false,
             );
-        } else if matches!(
-            id,
-            ID_CAL_SAVE_URL | ID_CAL_REMOVE_URL | ID_CAL_CLEAR_IMPORTED
-        ) {
-            // Plain calm text actions (Remove link turns red only on hover).
-            let fg = if disabled {
-                p.text_disabled
-            } else if id == ID_CAL_REMOVE_URL {
-                lerp_rgb(p.text_secondary, p.danger, hover_t)
-            } else if id == ID_CAL_CLEAR_IMPORTED {
-                lerp_rgb(p.text_muted, p.text_strong, hover_t)
-            } else {
-                lerp_rgb(p.text_primary, p.text_strong, hover_t)
-            };
-            self.type_text(
-                full,
-                &t,
-                12.,
-                false,
-                fg,
-                if id == ID_CAL_CLEAR_IMPORTED {
-                    DWRITE_TEXT_ALIGNMENT_TRAILING
-                } else {
-                    DWRITE_TEXT_ALIGNMENT_LEADING
-                },
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                false,
-            );
-        } else if matches!(id, ID_BTN_MONITOR | ID_CAL_AUTO_REFRESH) {
+        } else if id == ID_BTN_MONITOR {
             let bg = if disabled {
                 blend_rgb(p.card, p.btn_neutral_solid(), 0.55)
             } else if down {
@@ -1989,8 +1667,8 @@ impl Renderer {
                 true,
             );
         } else {
-            // Single prominent accent CTA in Today is Sync now; Release install is accent on About.
-            let is_accent = id == ID_CAL_SYNC_NOW || id == ID_BTN_RELEASE;
+            // Single prominent accent CTA is Release install on About.
+            let is_accent = id == ID_BTN_RELEASE;
             let fill_col = if disabled {
                 blend_rgb(p.card, p.btn_neutral_solid(), 0.6)
             } else if is_accent {

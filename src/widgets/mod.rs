@@ -7,9 +7,7 @@
 pub mod control_center;
 pub mod device;
 pub mod music;
-pub mod notes;
 pub mod time;
-pub mod today;
 
 use crate::core::model::{AppEffects, AppEvent, AppState, PanelMode, PanelTab, VisualState};
 use crate::runtime::lifecycle::WidgetLifecycle;
@@ -19,9 +17,7 @@ use crate::runtime::scheduler::{DeadlineScheduler, TaskPriority};
 pub use control_center::ControlCenterWidget;
 pub use device::DeviceWidget;
 pub use music::MusicWidget;
-pub use notes::NotesWidget;
 pub use time::TimeWidget;
-pub use today::TodayWidget;
 
 /// Win32 timer ID backing the unified `DeadlineScheduler`.
 pub const SCHEDULER_TIMER_ID: usize = 8;
@@ -41,9 +37,6 @@ pub enum ShellTaskId {
     Recovery,
     CompositorSettle,
     PomodoroChime,
-    SaveNote,
-    TodayBoundary,
-    CalendarSync,
 }
 
 /// Typed, collision-free scheduler task key for both shell and widget-owned work.
@@ -63,10 +56,7 @@ pub fn shell_task_priority(id: ShellTaskId) -> TaskPriority {
         ShellTaskId::Clock
         | ShellTaskId::StateMachineDeadline
         | ShellTaskId::Recovery
-        | ShellTaskId::PomodoroChime
-        | ShellTaskId::TodayBoundary
-        | ShellTaskId::CalendarSync
-        | ShellTaskId::SaveNote => TaskPriority::Background,
+        | ShellTaskId::PomodoroChime => TaskPriority::Background,
     }
 }
 
@@ -173,8 +163,6 @@ pub struct BuiltInWidgets {
     pub music: MusicWidget,
     pub time: TimeWidget,
     pub device: DeviceWidget,
-    pub today: TodayWidget,
-    pub notes: NotesWidget,
     pub control_center: ControlCenterWidget,
 }
 
@@ -184,8 +172,6 @@ impl BuiltInWidgets {
             music: MusicWidget::new(),
             time: TimeWidget::new(),
             device: DeviceWidget::new(),
-            today: TodayWidget::new(),
-            notes: NotesWidget,
             control_center: ControlCenterWidget,
         }
     }
@@ -198,15 +184,8 @@ impl BuiltInWidgets {
         PRODUCTION_WIDGETS.entries().len()
     }
 
-    pub fn as_refs(&self) -> [&dyn IslandWidget; 6] {
-        [
-            &self.music,
-            &self.time,
-            &self.device,
-            &self.today,
-            &self.notes,
-            &self.control_center,
-        ]
+    pub fn as_refs(&self) -> [&dyn IslandWidget; 4] {
+        [&self.music, &self.time, &self.device, &self.control_center]
     }
 }
 
@@ -225,8 +204,6 @@ impl WidgetRuntime {
         rt.register(Box::new(MusicWidget::new()));
         rt.register(Box::new(TimeWidget::new()));
         rt.register(Box::new(DeviceWidget::new()));
-        rt.register(Box::new(TodayWidget::new()));
-        rt.register(Box::new(NotesWidget));
         rt.register(Box::new(ControlCenterWidget));
         rt
     }
@@ -234,7 +211,7 @@ impl WidgetRuntime {
     /// Empty runtime (useful for isolated tests or custom widget sets).
     pub fn empty() -> Self {
         Self {
-            widgets: Vec::with_capacity(6),
+            widgets: Vec::with_capacity(4),
             scratch_entries: Vec::with_capacity(8),
             scratch_active_locals: Vec::with_capacity(8),
         }
@@ -638,8 +615,8 @@ mod tests {
         let mut rt = WidgetRuntime::production();
         assert_eq!(
             rt.len(),
-            6,
-            "production build includes the five picker widgets and the device HUD source"
+            4,
+            "production build includes the three picker widgets and the device HUD source"
         );
 
         let enabled = Rc::new(Cell::new(true));

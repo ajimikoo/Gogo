@@ -24,8 +24,9 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
 
 use crate::core::model::{
-    AppConfig, FullscreenStyle, IslandOpenMode, Language, OverlayShape, PanelMode, PanelScale,
-    PanelTab, SurfaceSkin, DEFAULT_HOVER_OPEN_DELAY_MS, DEFAULT_WIDGET_ORDER,
+    normalize_hover_open_delay_ms, AppConfig, FullscreenStyle, IslandOpenMode, Language,
+    OverlayShape, PanelMode, PanelScale, PanelTab, SurfaceSkin, DEFAULT_HOVER_OPEN_DELAY_MS,
+    DEFAULT_WIDGET_ORDER,
 };
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -79,7 +80,6 @@ struct ConfigDto<'a> {
     daily_focus_sessions: u32,
     daily_focus_minutes: u32,
     last_seen_changelog_version: &'a str,
-    clipboard_enabled: bool,
     disabled_widgets: Vec<PanelMode>,
 }
 
@@ -132,7 +132,6 @@ impl<'a> ConfigDto<'a> {
             daily_focus_sessions: cfg.daily_focus_sessions,
             daily_focus_minutes: cfg.daily_focus_minutes,
             last_seen_changelog_version: cfg.last_seen_changelog_version.as_str(),
-            clipboard_enabled: cfg.clipboard_enabled,
             disabled_widgets: AppConfig::sanitize_disabled_widgets(
                 &cfg.disabled_widgets,
                 &cfg.picker_modes(),
@@ -367,7 +366,11 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
             _ => {}
         }
     }
-    cfg.hover_open_delay_ms = DEFAULT_HOVER_OPEN_DELAY_MS;
+    cfg.hover_open_delay_ms = obj
+        .get("hover_open_delay_ms")
+        .and_then(|v| v.as_u64())
+        .map(|v| normalize_hover_open_delay_ms(v.min(u32::MAX as u64) as u32))
+        .unwrap_or(DEFAULT_HOVER_OPEN_DELAY_MS);
     if let Some(b) = obj.get("auto_check_updates").and_then(|v| v.as_bool()) {
         cfg.auto_check_updates = b;
     }
@@ -391,9 +394,6 @@ pub fn load_settings_from_path(path: &Path, fallback: &AppConfig) -> LoadedSetti
         .and_then(|v| v.as_str())
     {
         cfg.last_seen_changelog_version = s.to_string();
-    }
-    if let Some(b) = obj.get("clipboard_enabled").and_then(|v| v.as_bool()) {
-        cfg.clipboard_enabled = b;
     }
     if let Some(arr) = obj.get("disabled_widgets").and_then(|v| v.as_array()) {
         let parsed: Vec<PanelMode> = arr
@@ -656,25 +656,20 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_picker_and_preserves_explicit_notes_and_control_center_order() {
+    fn migrates_legacy_picker_and_filters_removed_widgets() {
         use PanelMode::*;
         let dir = temp_test_dir("control_center_order");
         let path = dir.join("settings.json");
         fs::write(
             &path,
-            r#"{"picker_order":["Today","Notes","Music","Focus"]}"#,
+            r#"{"picker_order":["Today","Notes","Music","Focus"],"clipboard_enabled":true,"disabled_widgets":["Notes","Today"]}"#,
         )
         .unwrap();
         let fallback = AppConfig::default();
         let legacy = load_config_from_path(&path, &fallback);
-        assert_eq!(
-            legacy.picker_modes(),
-            [Today, Notes, Music, Focus, ControlCenter]
-        );
-        assert_eq!(
-            legacy.enabled_picker_modes(),
-            [Today, Music, Focus, ControlCenter]
-        );
+        assert_eq!(legacy.picker_modes(), [Music, Focus, ControlCenter]);
+        assert_eq!(legacy.enabled_picker_modes(), [Music, Focus, ControlCenter]);
+        assert!(legacy.disabled_widgets.is_empty());
 
         fs::write(
             &path,
@@ -682,16 +677,13 @@ mod tests {
         )
         .unwrap();
         let mut saved = load_config_from_path(&path, &fallback);
-        assert_eq!(
-            saved.enabled_picker_modes(),
-            [Focus, Music, Today, Notes, ControlCenter]
-        );
-        saved.picker_order = Some(vec![Today, ControlCenter, Notes, Music, Focus]);
+        assert_eq!(saved.enabled_picker_modes(), [Focus, Music, ControlCenter]);
+        saved.picker_order = Some(vec![ControlCenter, Music, Focus]);
         assert!(save_config_to_path(&path, &saved));
         let restored = load_config_from_path(&path, &fallback);
         assert_eq!(
             restored.enabled_picker_modes(),
-            [Today, ControlCenter, Notes, Music, Focus]
+            [ControlCenter, Music, Focus]
         );
         assert!(restored.disabled_widgets.is_empty());
         fs::remove_dir_all(dir).unwrap();
@@ -734,11 +726,13 @@ mod tests {
         let dir = temp_test_dir("legacy_skin_and_delay");
         let path = dir.join("settings.json");
 
-        for (raw_skin, raw_delay, expected_skin) in [
-            ("frosted_glass", 290, SurfaceSkin::AppleOled),
-            ("frost_light", 200, SurfaceSkin::WarmPaper),
-            ("warm_paper", 100, SurfaceSkin::WarmPaper),
-            ("apple_oled", 280, SurfaceSkin::AppleOled),
+        for (raw_skin, raw_delay, expected_skin, expected_delay) in [
+            ("frosted_glass", 290, SurfaceSkin::AppleOled, 200),
+            ("frost_light", 200, SurfaceSkin::WarmPaper, 200),
+            ("warm_paper", 100, SurfaceSkin::WarmPaper, 100),
+            ("apple_oled", 60, SurfaceSkin::AppleOled, 60),
+            ("apple_oled", 0, SurfaceSkin::AppleOled, 60),
+            ("apple_oled", 999, SurfaceSkin::AppleOled, 200),
         ] {
             fs::write(
                 &path,
@@ -749,7 +743,10 @@ mod tests {
             .unwrap();
             let loaded = load_config_from_path(&path, &AppConfig::default());
             assert_eq!(loaded.surface_skin, expected_skin);
-            assert_eq!(loaded.hover_open_delay_ms, DEFAULT_HOVER_OPEN_DELAY_MS);
+            assert_eq!(loaded.hover_open_delay_ms, expected_delay);
+            assert!(save_config_to_path(&path, &loaded));
+            let reloaded = load_config_from_path(&path, &AppConfig::default());
+            assert_eq!(reloaded.hover_open_delay_ms, expected_delay);
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -760,9 +757,8 @@ mod tests {
             surface_skin: SurfaceSkin::WarmPaper,
             widget_order: [PanelTab::Device, PanelTab::Music, PanelTab::Time],
             picker_order: Some(vec![
-                PanelMode::Notes,
+                PanelMode::ControlCenter,
                 PanelMode::Music,
-                PanelMode::Today,
                 PanelMode::Focus,
             ]),
             shape: OverlayShape::Capsule,
@@ -792,8 +788,7 @@ mod tests {
             daily_focus_sessions: 3,
             daily_focus_minutes: 150,
             last_seen_changelog_version: "0.3.6".to_string(),
-            clipboard_enabled: true,
-            disabled_widgets: vec![PanelMode::Notes, PanelMode::Today],
+            disabled_widgets: vec![PanelMode::Focus],
         }
     }
 
@@ -903,12 +898,11 @@ mod tests {
         )
         .unwrap();
         let legacy = load_config_from_path(&legacy_path, &AppConfig::default());
-        assert!(!legacy.clipboard_enabled);
-        assert_eq!(legacy.disabled_widgets, vec![PanelMode::Notes]);
+        assert!(legacy.disabled_widgets.is_empty());
         assert_eq!(legacy.open_mode, IslandOpenMode::Hover);
         assert!(!legacy.auto_hide_maximized);
         assert!(!legacy.auto_hide_fullscreen);
-        assert_eq!(legacy.hover_open_delay_ms, DEFAULT_HOVER_OPEN_DELAY_MS);
+        assert_eq!(legacy.hover_open_delay_ms, 100);
 
         // Case-insensitive open_mode and invalid values preserve fallback.
         let case_path = dir.join("open_mode_case.json");

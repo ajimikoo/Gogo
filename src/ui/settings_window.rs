@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
-use theme::{rgb_to_colorref, SettingsPalette};
+use theme::SettingsPalette;
 
 use crate::core::changelog::{applicable_changelog_releases, ChangelogRelease, EMBEDDED_CHANGELOG};
 use crate::core::model::{
@@ -25,16 +25,12 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, InvalidateRect,
-    RedrawWindow, SelectObject, SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    DEFAULT_CHARSET, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FONT_CLIP_PRECISION,
-    FONT_OUTPUT_PRECISION, FW_NORMAL, HBRUSH, HFONT, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_INVALIDATE,
-    RDW_NOERASE, RDW_UPDATENOW, TRANSPARENT,
+    BeginPaint, EndPaint, InvalidateRect, RedrawWindow, PAINTSTRUCT, RDW_ALLCHILDREN,
+    RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
-    WC_BUTTONW, WC_EDITW,
+    DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, WC_BUTTONW,
 };
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -70,7 +66,6 @@ const ID_TAB_APPEARANCE: i32 = 3100;
 const ID_TAB_WIDGET: i32 = 3101;
 const ID_TAB_BEHAVIOR: i32 = 3102;
 const ID_TAB_ABOUT: i32 = 3103;
-const ID_TAB_TODAY: i32 = 3104;
 const ID_BTN_RELEASE: i32 = 3110;
 
 // Tab 0: Appearance
@@ -95,52 +90,27 @@ const ID_WROW_1_UP: i32 = 3303;
 const ID_WROW_1_DN: i32 = 3304;
 const ID_WROW_2_UP: i32 = 3305;
 const ID_WROW_2_DN: i32 = 3306;
-const ID_WROW_3_UP: i32 = 3307;
-const ID_WROW_3_DN: i32 = 3308;
 const ID_WROW_0_TOG: i32 = 3320;
 const ID_WROW_1_TOG: i32 = 3321;
 const ID_WROW_2_TOG: i32 = 3322;
-const ID_WROW_3_TOG: i32 = 3323;
-const ID_WROW_4_UP: i32 = 3309;
-const ID_WROW_4_DN: i32 = 3325;
-const ID_WROW_4_TOG: i32 = 3324;
-const WROW_UP_IDS: [i32; 5] = [
-    ID_WROW_0_UP,
-    ID_WROW_1_UP,
-    ID_WROW_2_UP,
-    ID_WROW_3_UP,
-    ID_WROW_4_UP,
-];
-const WROW_DN_IDS: [i32; 5] = [
-    ID_WROW_0_DN,
-    ID_WROW_1_DN,
-    ID_WROW_2_DN,
-    ID_WROW_3_DN,
-    ID_WROW_4_DN,
-];
-const WROW_TOG_IDS: [i32; 5] = [
-    ID_WROW_0_TOG,
-    ID_WROW_1_TOG,
-    ID_WROW_2_TOG,
-    ID_WROW_3_TOG,
-    ID_WROW_4_TOG,
-];
+const WROW_UP_IDS: [i32; 3] = [ID_WROW_0_UP, ID_WROW_1_UP, ID_WROW_2_UP];
+const WROW_DN_IDS: [i32; 3] = [ID_WROW_0_DN, ID_WROW_1_DN, ID_WROW_2_DN];
+const WROW_TOG_IDS: [i32; 3] = [ID_WROW_0_TOG, ID_WROW_1_TOG, ID_WROW_2_TOG];
 
 const ID_CHK_LYRICS: i32 = 3310;
 const ID_CHK_LYRICS_ONLINE: i32 = 3311;
 
-// Tab 2: Today
-const ID_CAL_URL_EDIT: i32 = 3350;
-const ID_CAL_SYNC_NOW: i32 = 3351;
-const ID_CAL_SAVE_URL: i32 = 3352;
-const ID_CAL_REMOVE_URL: i32 = 3353;
-const ID_CAL_AUTO_REFRESH: i32 = 3354;
-const ID_CAL_IMPORT: i32 = 3355;
-const ID_CAL_CLEAR_IMPORTED: i32 = 3356;
-
-// Tab 3: Behavior
+// Tab 2: Behavior
 const ID_OPEN_HOVER: i32 = 3412;
 const ID_OPEN_CLICK: i32 = 3413;
+const ID_HOVER_DELAY_FAST: i32 = 3415;
+const ID_HOVER_DELAY_NORMAL: i32 = 3416;
+const ID_HOVER_DELAY_SLOW: i32 = 3417;
+const HOVER_DELAY_IDS: [i32; 3] = [
+    ID_HOVER_DELAY_FAST,
+    ID_HOVER_DELAY_NORMAL,
+    ID_HOVER_DELAY_SLOW,
+];
 const ID_CHK_HIDE_IDLE: i32 = 3409;
 const ID_CHK_HOTKEY: i32 = 3410;
 const ID_CHK_QUIET_FOCUS: i32 = 3411;
@@ -167,6 +137,56 @@ const ID_BTN_RESET: i32 = 3601;
 // Values are the real `AppConfig` SurfaceSkin indices (0=AppleOled, 2=WarmPaper).
 const SKIN_SLOTS: [(i32, i32); 2] = [(ID_SKIN_OLED, 0), (ID_SKIN_PAPER, 2)];
 
+/// Maps any hover open delay in milliseconds onto the 3 exposed segmented presets.
+fn hover_delay_preset_index(delay_ms: u32) -> usize {
+    if delay_ms <= 80 {
+        0
+    } else if delay_ms <= 150 {
+        1
+    } else {
+        2
+    }
+}
+
+const WIDGET_CARD_TOP: f32 = 98.0;
+const WIDGET_ROW_H: f32 = 54.0;
+
+#[derive(Clone, Copy, Debug)]
+struct WidgetSectionLayout {
+    card_height: f32,
+    footnote_y: f32,
+    lyrics_head_y: f32,
+    lyrics_card_top: f32,
+    lyrics_divider_y: f32,
+    lyrics_online_title_y: f32,
+    lyrics_online_sub_y: f32,
+    lyrics_toggle_cy: f32,
+    lyrics_online_toggle_cy: f32,
+    content_height: f32,
+}
+
+fn widget_section_layout(row_count: usize) -> WidgetSectionLayout {
+    let card_height = WIDGET_ROW_H * row_count as f32;
+    let footnote_y = WIDGET_CARD_TOP + card_height + 8.0;
+    let lyrics_head_y = footnote_y + 40.0;
+    let lyrics_card_top = lyrics_head_y + 22.0;
+    let lyrics_divider_y = lyrics_card_top + 46.0;
+    let lyrics_online_title_y = lyrics_divider_y + 10.0;
+    let lyrics_online_sub_y = lyrics_online_title_y + 18.0;
+    WidgetSectionLayout {
+        card_height,
+        footnote_y,
+        lyrics_head_y,
+        lyrics_card_top,
+        lyrics_divider_y,
+        lyrics_online_title_y,
+        lyrics_online_sub_y,
+        lyrics_toggle_cy: lyrics_card_top + 23.0,
+        lyrics_online_toggle_cy: lyrics_divider_y + 25.0,
+        content_height: lyrics_card_top + 98.0 + 20.0,
+    }
+}
+
 /// Maps legacy frosted indices (1=Frost Dark, 3=Frost Light) onto the two active cards.
 fn normalized_skin_index(skin: i32) -> i32 {
     match skin {
@@ -180,51 +200,14 @@ thread_local! {
 
 static CLASS_REGISTRATION: OnceLock<Result<(), String>> = OnceLock::new();
 static ORIG_BTN_PROC: OnceLock<WNDPROC> = OnceLock::new();
-static ORIG_EDIT_PROC: OnceLock<WNDPROC> = OnceLock::new();
 
 /// Active settings sidebar tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTab {
     Appearance = 0,
     Widget = 1,
-    Today = 2,
-    Behavior = 3,
-    About = 4,
-}
-
-/// Non-sensitive feedback state for Today calendar operations.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CalendarFeedback {
-    #[default]
-    None,
-    SavedLink,
-    RemovedLink,
-    Synced,
-    Imported(usize),
-    ClearedImported,
-    InvalidUrl,
-    SyncFailed,
-    ImportFailed,
-    SaveFailed,
-    NeedLinkForAutoSync,
-}
-
-/// Public, secret-free projection of calendar settings shown in `Settings -> Today`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CalendarSettingsState {
-    pub configured: bool,
-    pub auto_sync: bool,
-    pub syncing: bool,
-    pub importing: bool,
-    pub synced_at: Option<i64>,
-    pub imported_count: usize,
-    pub feedback: CalendarFeedback,
-}
-
-impl CalendarSettingsState {
-    pub fn is_busy(&self) -> bool {
-        self.syncing || self.importing
-    }
+    Behavior = 2,
+    About = 3,
 }
 
 /// Restrained semantic tone for the About update status readout.
@@ -251,12 +234,6 @@ pub enum SettingsAction {
     SetQuietFocusMode(bool),
     SetReducedMotion(bool),
     SetHotkeyEnabled(bool),
-    SetCalendarUrl(String),
-    RemoveCalendarUrl,
-    SetCalendarAutoSync(bool),
-    SyncCalendarNow,
-    ImportCalendarIcs,
-    ClearImportedCalendarEvents,
     SetLyricsEnabled(bool),
     SetLyricsOnlineEnabled(bool),
     SetMonitorDevice(String),
@@ -287,7 +264,6 @@ pub struct SettingsLabels {
     pub title_text: String,
     pub tab_appearance: String,
     pub tab_widget: String,
-    pub tab_today: String,
     pub tab_behavior: String,
     pub tab_about: String,
     pub sec_skin: String,
@@ -375,7 +351,6 @@ impl SettingsLabels {
                 title_text: "Gogo Settings".into(),
                 tab_appearance: "Appearance".into(),
                 tab_widget: "Widgets".into(),
-                tab_today: "Today".into(),
                 tab_behavior: "Behavior".into(),
                 tab_about: "About".into(),
                 sec_skin: "Island Surface".into(),
@@ -461,7 +436,6 @@ impl SettingsLabels {
                 title_text: "Pengaturan Gogo".into(),
                 tab_appearance: "Tampilan".into(),
                 tab_widget: "Widget".into(),
-                tab_today: "Hari Ini".into(),
                 tab_behavior: "Perilaku".into(),
                 tab_about: "Tentang".into(),
                 sec_skin: "Permukaan Island".into(),
@@ -586,7 +560,6 @@ pub struct SettingsState {
     pub has_new_changelog: bool,
     pub available_update_version: Option<String>,
     pub available_update_notes: Option<String>,
-    pub calendar: CalendarSettingsState,
     pub labels: SettingsLabels,
 }
 
@@ -597,7 +570,7 @@ impl Default for SettingsState {
             skin: 0,
             widget_order: [PanelTab::Music, PanelTab::Time, PanelTab::Device],
             picker_order: DEFAULT_PICKER_ORDER.to_vec(),
-            disabled_widgets: vec![PanelMode::Notes],
+            disabled_widgets: Vec::new(),
             scale: 2,
             language: 0,
             hide_when_idle: false,
@@ -624,7 +597,6 @@ impl Default for SettingsState {
             has_new_changelog: false,
             available_update_version: None,
             available_update_notes: None,
-            calendar: CalendarSettingsState::default(),
             labels: SettingsLabels::from_language(0),
         }
     }
@@ -833,7 +805,6 @@ fn compute_about_layout(
 const NAV: &[i32] = &[
     ID_TAB_APPEARANCE,
     ID_TAB_WIDGET,
-    ID_TAB_TODAY,
     ID_TAB_BEHAVIOR,
     ID_TAB_ABOUT,
 ];
@@ -844,7 +815,7 @@ const SCALE_IDS: [i32; 5] = [
     ID_SCALE_100,
     ID_SCALE_120,
 ];
-const PAGES: [&[i32]; 5] = [
+const PAGES: [&[i32]; 4] = [
     &[
         ID_SKIN_OLED,
         ID_SKIN_PAPER,
@@ -870,27 +841,15 @@ const PAGES: [&[i32]; 5] = [
         ID_WROW_2_UP,
         ID_WROW_2_DN,
         ID_WROW_2_TOG,
-        ID_WROW_3_UP,
-        ID_WROW_3_DN,
-        ID_WROW_3_TOG,
-        ID_WROW_4_UP,
-        ID_WROW_4_DN,
-        ID_WROW_4_TOG,
         ID_CHK_LYRICS,
         ID_CHK_LYRICS_ONLINE,
     ],
     &[
-        ID_CAL_URL_EDIT,
-        ID_CAL_SYNC_NOW,
-        ID_CAL_SAVE_URL,
-        ID_CAL_REMOVE_URL,
-        ID_CAL_AUTO_REFRESH,
-        ID_CAL_IMPORT,
-        ID_CAL_CLEAR_IMPORTED,
-    ],
-    &[
         ID_OPEN_HOVER,
         ID_OPEN_CLICK,
+        ID_HOVER_DELAY_FAST,
+        ID_HOVER_DELAY_NORMAL,
+        ID_HOVER_DELAY_SLOW,
         ID_CHK_HOTKEY,
         ID_CHK_HIDE_IDLE,
         ID_CHK_AUTO_HIDE_MAX,
@@ -927,7 +886,8 @@ fn segment(id: i32) -> Option<(usize, usize, f32, f32)> {
         (&SCALE_IDS[..], 450., 50.),
         (&[ID_LANG_ID, ID_LANG_EN], 584., 82.),
         (&[ID_OPEN_HOVER, ID_OPEN_CLICK], 120., 73.),
-        (&[ID_FS_SMART_PEEK, ID_FS_TOTAL_HIDE], 392., 89.),
+        (&HOVER_DELAY_IDS[..], 164., 64.),
+        (&[ID_FS_SMART_PEEK, ID_FS_TOTAL_HIDE], 436., 89.),
     ] {
         if let Some(i) = ids.iter().position(|v| *v == id) {
             return Some((i, ids.len(), y, w));
@@ -978,21 +938,16 @@ fn control_rect_dip(id: i32) -> Option<LayoutRect> {
         ID_BTN_RESET => r(12., LOGICAL_HEIGHT - 50., 174., 34.),
         ID_BTN_MONITOR => r(RIGHT - 186., 527., 186., 26.),
         ID_CHK_REDUCED => toggle(628.),
-        ID_CHK_LYRICS => toggle(461.),
-        ID_CHK_LYRICS_ONLINE => toggle(509.),
-        ID_CAL_URL_EDIT => r(INNER_X + 10., 138., 456., 18.),
-        ID_CAL_SYNC_NOW => r(724., 132., 86., 30.),
-        ID_CAL_SAVE_URL => r(INNER_X, 167., 74., 24.),
-        ID_CAL_REMOVE_URL => r(INNER_X + 80., 167., 88., 24.),
-        ID_CAL_AUTO_REFRESH => r(670., 205., 140., 26.),
-        ID_CAL_CLEAR_IMPORTED => r(644., 329., 60., 28.),
-        ID_CAL_IMPORT => r(714., 329., 96., 28.),
-        ID_CHK_HOTKEY => toggle(166.),
-        ID_CHK_HIDE_IDLE => toggle(260.),
-        ID_CHK_AUTO_HIDE_MAX => toggle(304.),
-        ID_CHK_AUTO_HIDE_FS => toggle(348.),
-        ID_CHK_QUIET_FOCUS => toggle(506.),
-        ID_CHK_STARTUP => toggle(550.),
+        ID_CHK_LYRICS => toggle(widget_section_layout(DEFAULT_PICKER_ORDER.len()).lyrics_toggle_cy),
+        ID_CHK_LYRICS_ONLINE => {
+            toggle(widget_section_layout(DEFAULT_PICKER_ORDER.len()).lyrics_online_toggle_cy)
+        }
+        ID_CHK_HOTKEY => toggle(210.),
+        ID_CHK_HIDE_IDLE => toggle(304.),
+        ID_CHK_AUTO_HIDE_MAX => toggle(348.),
+        ID_CHK_AUTO_HIDE_FS => toggle(392.),
+        ID_CHK_QUIET_FOCUS => toggle(550.),
+        ID_CHK_STARTUP => toggle(594.),
         ID_BTN_RELEASE => r(538., 196., 132., 28.),
         ID_BTN_CHECK_UPDATE => r(678., 196., 132., 28.),
         ID_CHK_AUTO_UPDATE => toggle(254.),
@@ -1021,10 +976,6 @@ struct WindowHost {
     keyboard_focus: Cell<bool>,
     hovered_id: Cell<i32>,
     suppress_events: Cell<bool>,
-    edit_brush: Cell<HBRUSH>,
-    edit_font: Cell<HFONT>,
-    edit_focused: Cell<bool>,
-    edit_has_text: Cell<bool>,
     light_theme: Cell<bool>,
     state: RefCell<SettingsState>,
     changelog_releases: Vec<ChangelogRelease>,
@@ -1068,16 +1019,6 @@ impl WindowHost {
 
     fn apply_theme(&self, hwnd: HWND, light: bool) {
         self.light_theme.set(light);
-        let pal = SettingsPalette::for_light(light);
-        let new_brush = unsafe { CreateSolidBrush(COLORREF(rgb_to_colorref(pal.input))) };
-        if !new_brush.0.is_null() {
-            let old = self.edit_brush.replace(new_brush);
-            if !old.0.is_null() {
-                unsafe {
-                    let _ = DeleteObject(old.into());
-                }
-            }
-        }
         let dark = i32::from(!light);
         unsafe {
             let _ = DwmSetWindowAttribute(
@@ -1092,9 +1033,10 @@ impl WindowHost {
     fn max_scroll_for_tab(&self, tab: SettingsTab) -> f32 {
         let h = match tab {
             SettingsTab::Appearance => 692.,
-            SettingsTab::Widget => 556.,
-            SettingsTab::Today => 400.,
-            SettingsTab::Behavior => 596.,
+            SettingsTab::Widget => {
+                widget_section_layout(self.state.borrow().picker_order.len()).content_height
+            }
+            SettingsTab::Behavior => 640.,
             SettingsTab::About => self.about_layout().content_height,
         };
         (h - self.height.get()).max(0.)
@@ -1130,9 +1072,27 @@ impl WindowHost {
                     28.0,
                 ))
             }
+            ID_CHK_LYRICS => {
+                let wl = widget_section_layout(self.state.borrow().picker_order.len());
+                Some(LayoutRect::new(
+                    RIGHT - 40.,
+                    wl.lyrics_toggle_cy - 11.,
+                    40.,
+                    22.,
+                ))
+            }
+            ID_CHK_LYRICS_ONLINE => {
+                let wl = widget_section_layout(self.state.borrow().picker_order.len());
+                Some(LayoutRect::new(
+                    RIGHT - 40.,
+                    wl.lyrics_online_toggle_cy - 11.,
+                    40.,
+                    22.,
+                ))
+            }
             ID_BTN_RESET => Some(LayoutRect::new(12., self.height.get() - 50., 174., 34.)),
             ID_BTN_RELEASE if !self.state.borrow().sidebar_update_enabled => None,
-            ID_WROW_0_UP | ID_WROW_4_DN => None,
+            ID_WROW_0_UP | ID_WROW_2_DN => None,
             _ => control_rect_dip(id),
         }
     }
@@ -1277,6 +1237,9 @@ impl WindowHost {
                 ID_LANG_ID | ID_LANG_EN => state.language == i as i32,
                 ID_OPEN_HOVER | ID_OPEN_CLICK => {
                     (state.open_mode == IslandOpenMode::Click) == (i == 1)
+                }
+                ID_HOVER_DELAY_FAST | ID_HOVER_DELAY_NORMAL | ID_HOVER_DELAY_SLOW => {
+                    hover_delay_preset_index(state.hover_open_delay_ms) == i
                 }
                 ID_FS_SMART_PEEK | ID_FS_TOTAL_HIDE => {
                     (state.fullscreen_style == FullscreenStyle::TotalHide) == (i == 1)
@@ -1430,7 +1393,6 @@ impl WindowHost {
             rc
         });
         self.dpi_scale.set(scale);
-        self.update_edit_font();
 
         if let Some(rc) = suggested {
             unsafe {
@@ -1465,102 +1427,6 @@ impl WindowHost {
         );
         self.position_active_tab_controls(hwnd);
     }
-    fn update_edit_font(&self) {
-        let edit = self.button(ID_CAL_URL_EDIT);
-        if edit.0.is_null() {
-            return;
-        }
-        let px_h = -(12.5 * self.dpi_scale.get()).round() as i32;
-        let new_font = unsafe {
-            CreateFontW(
-                px_h,
-                0,
-                0,
-                0,
-                FW_NORMAL.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                FONT_OUTPUT_PRECISION(0),
-                FONT_CLIP_PRECISION(0),
-                CLEARTYPE_QUALITY,
-                0,
-                w!("Segoe UI"),
-            )
-        };
-        if !new_font.0.is_null() {
-            unsafe {
-                let _ = SendMessageW(
-                    edit,
-                    WM_SETFONT,
-                    Some(WPARAM(new_font.0 as usize)),
-                    Some(LPARAM(1)),
-                );
-            }
-            let prev = self.edit_font.replace(new_font);
-            if !prev.0.is_null() {
-                unsafe {
-                    let _ = DeleteObject(prev.into());
-                }
-            }
-        }
-    }
-
-    fn sync_calendar_enablement(&self, state: &SettingsState) {
-        let cal = &state.calendar;
-        let busy = cal.is_busy();
-        let has_text = self.edit_has_text.get();
-        for (id, enabled) in [
-            (ID_CAL_URL_EDIT, !busy),
-            (ID_CAL_SAVE_URL, has_text && !busy),
-            (ID_CAL_REMOVE_URL, cal.configured && !busy),
-            (ID_CAL_SYNC_NOW, cal.configured && !busy),
-            (ID_CAL_AUTO_REFRESH, cal.configured && !busy),
-            (ID_CAL_IMPORT, !busy),
-            (ID_CAL_CLEAR_IMPORTED, cal.imported_count > 0 && !busy),
-        ] {
-            let ctrl = self.button(id);
-            if !ctrl.0.is_null() {
-                unsafe {
-                    let _ = EnableWindow(ctrl, enabled);
-                    let _ = InvalidateRect(Some(ctrl), None, false);
-                }
-            }
-        }
-    }
-
-    fn submit_calendar_url(&self) {
-        let edit = self.button(ID_CAL_URL_EDIT);
-        if edit.0.is_null() || self.state.borrow().calendar.is_busy() {
-            return;
-        }
-        let mut raw = read_edit_raw(edit);
-        let value = String::from_utf16_lossy(&raw);
-        raw.fill(0);
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            unsafe {
-                let _ = SetWindowTextW(edit, w!(""));
-            }
-            self.edit_has_text.set(false);
-            let state = self.state.borrow().clone();
-            self.sync_calendar_enablement(&state);
-            return;
-        }
-        if crate::platform::today_store::subscription_url(trimmed).is_some() {
-            unsafe {
-                let _ = SetWindowTextW(edit, w!(""));
-            }
-            self.edit_has_text.set(false);
-            let state = self.state.borrow().clone();
-            self.sync_calendar_enablement(&state);
-        } else {
-            self.edit_has_text.set(true);
-        }
-        self.emit(SettingsAction::SetCalendarUrl(trimmed.to_owned()));
-    }
-
     fn apply_state(&self, hwnd: HWND, state: &SettingsState) {
         let monitor_changed = self.state.borrow().monitor_device != state.monitor_device;
         let first_apply = !self.anim_initialized.replace(true);
@@ -1577,13 +1443,11 @@ impl WindowHost {
             .count();
         let music_enabled = !state.disabled_widgets.contains(&PanelMode::Music);
         for id in controls() {
-            if id == ID_CAL_URL_EDIT {
-                continue;
-            }
             let btn = self.button(id);
             let enabled = match id {
                 ID_BTN_CHECK_UPDATE => state.update_button_enabled,
                 ID_BTN_RELEASE => state.sidebar_update_enabled,
+                id if HOVER_DELAY_IDS.contains(&id) => state.open_mode == IslandOpenMode::Hover,
                 ID_FS_SMART_PEEK | ID_FS_TOTAL_HIDE => {
                     state.auto_hide_fullscreen || state.auto_hide_maximized
                 }
@@ -1595,28 +1459,13 @@ impl WindowHost {
                     !(is_on && enabled_widget_count <= 1)
                 }
                 id if WROW_UP_IDS.contains(&id) => id != ID_WROW_0_UP,
-                id if WROW_DN_IDS.contains(&id) => id != ID_WROW_4_DN,
-                ID_CAL_SAVE_URL => self.edit_has_text.get() && !state.calendar.is_busy(),
-                ID_CAL_REMOVE_URL | ID_CAL_SYNC_NOW | ID_CAL_AUTO_REFRESH => {
-                    state.calendar.configured && !state.calendar.is_busy()
-                }
-                ID_CAL_IMPORT => !state.calendar.is_busy(),
-                ID_CAL_CLEAR_IMPORTED => {
-                    state.calendar.imported_count > 0 && !state.calendar.is_busy()
-                }
+                id if WROW_DN_IDS.contains(&id) => id != ID_WROW_2_DN,
                 _ => true,
             };
             set_text(btn, &paint::caption(self, state, id));
             unsafe {
                 let _ = EnableWindow(btn, enabled);
                 let _ = InvalidateRect(Some(btn), None, false);
-            }
-        }
-        let edit = self.button(ID_CAL_URL_EDIT);
-        if !edit.0.is_null() {
-            unsafe {
-                let _ = EnableWindow(edit, !state.calendar.is_busy());
-                let _ = InvalidateRect(Some(edit), None, false);
             }
         }
         self.sync_control_targets(hwnd, state, first_apply);
@@ -1704,57 +1553,6 @@ impl WindowHost {
             }
         }
     }
-
-    fn open_auto_refresh_menu(&self, hwnd: HWND) {
-        let state = self.state.borrow().clone();
-        if !state.calendar.configured || state.calendar.is_busy() {
-            return;
-        }
-        let en = state.language == 1;
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            let manual_flags = if !state.calendar.auto_sync {
-                MF_STRING | MF_CHECKED
-            } else {
-                MF_STRING
-            };
-            let auto_flags = if state.calendar.auto_sync {
-                MF_STRING | MF_CHECKED
-            } else {
-                MF_STRING
-            };
-            let manual_lbl = HSTRING::from(if en { "Manual only" } else { "Manual saja" });
-            let auto_lbl = HSTRING::from(if en {
-                "Every 30 min"
-            } else {
-                "Setiap 30 menit"
-            });
-            let _ = AppendMenuW(menu, manual_flags, 1, &manual_lbl);
-            let _ = AppendMenuW(menu, auto_flags, 2, &auto_lbl);
-
-            let mut rc = RECT::default();
-            let _ = GetWindowRect(self.button(ID_CAL_AUTO_REFRESH), &mut rc);
-            let _ = SetForegroundWindow(hwnd);
-            let cmd = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
-                rc.left,
-                rc.bottom + self.s(4.0),
-                None,
-                hwnd,
-                None,
-            );
-            let _ = DestroyMenu(menu);
-
-            match cmd.0 {
-                1 => self.emit(SettingsAction::SetCalendarAutoSync(false)),
-                2 => self.emit(SettingsAction::SetCalendarAutoSync(true)),
-                _ => {}
-            }
-        }
-    }
 }
 
 impl Drop for WindowHost {
@@ -1768,14 +1566,6 @@ impl Drop for WindowHost {
                     let _ = DestroyIcon(icon);
                 }
             }
-            let brush = self.edit_brush.replace(HBRUSH::default());
-            if !brush.0.is_null() {
-                let _ = DeleteObject(brush.into());
-            }
-            let font = self.edit_font.replace(HFONT::default());
-            if !font.0.is_null() {
-                let _ = DeleteObject(font.into());
-            }
         }
     }
 }
@@ -1787,10 +1577,6 @@ pub struct SettingsHost {
 }
 
 impl SettingsHost {
-    pub(crate) fn hwnd(&self) -> HWND {
-        self.hwnd
-    }
-
     pub fn new(on_action: impl Fn(SettingsAction) + 'static) -> Result<Self, String> {
         ensure_class_registered()?;
         let hinst = module_hinstance();
@@ -1839,7 +1625,6 @@ impl SettingsHost {
         let app_icon_title_sm = load_app_icon(hinst, cx_sm);
 
         let light_theme = theme::detect_windows_light_theme();
-        let initial_pal = SettingsPalette::for_light(light_theme);
         let host = Rc::new(WindowHost {
             on_action: Box::new(on_action),
             dpi_scale: Cell::new(dpi_scale),
@@ -1863,12 +1648,6 @@ impl SettingsHost {
             keyboard_focus: Cell::new(false),
             hovered_id: Cell::new(0),
             suppress_events: Cell::new(false),
-            edit_brush: Cell::new(unsafe {
-                CreateSolidBrush(COLORREF(rgb_to_colorref(initial_pal.input)))
-            }),
-            edit_font: Cell::new(HFONT::default()),
-            edit_focused: Cell::new(false),
-            edit_has_text: Cell::new(false),
             light_theme: Cell::new(light_theme),
             state: RefCell::new(SettingsState::default()),
             changelog_releases: applicable_changelog_releases(
@@ -1927,11 +1706,7 @@ impl SettingsHost {
 
         host.hwnd.set(hwnd);
         for id in controls() {
-            let ctrl = if id == ID_CAL_URL_EDIT {
-                create_url_edit(hwnd, hinst, id)
-            } else {
-                create_owner_btn(hwnd, hinst, id)
-            };
+            let ctrl = create_owner_btn(hwnd, hinst, id);
             if ctrl.0.is_null() {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -1939,7 +1714,6 @@ impl SettingsHost {
                 return Err(format!("Could not create settings control {id}"));
             }
         }
-        host.update_edit_font();
         let default_state = SettingsState::default();
         host.apply_state(hwnd, &default_state);
         host.set_active_tab(hwnd, SettingsTab::Appearance);
@@ -2093,191 +1867,6 @@ fn create_owner_btn(parent: HWND, hinst: HINSTANCE, id: i32) -> HWND {
     hwnd
 }
 
-fn create_url_edit(parent: HWND, hinst: HINSTANCE, id: i32) -> HWND {
-    let style = WS_CHILD | WS_TABSTOP | WINDOW_STYLE((ES_AUTOHSCROLL | ES_PASSWORD) as u32);
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            WC_EDITW,
-            w!(""),
-            style,
-            0,
-            0,
-            1,
-            1,
-            Some(parent),
-            Some(HMENU(id as isize as *mut _)),
-            Some(hinst),
-            None,
-        )
-    }
-    .unwrap_or_default();
-    if !hwnd.0.is_null() {
-        unsafe {
-            let _ = SendMessageW(hwnd, EM_SETLIMITTEXT, Some(WPARAM(4096)), None);
-            let _ = SendMessageW(hwnd, EM_SETPASSWORDCHAR, Some(WPARAM(0x2022)), None);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, id as isize);
-            let prev =
-                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, edit_subclass_proc as *const () as isize);
-            let _ = ORIG_EDIT_PROC.get_or_init(|| {
-                std::mem::transmute::<
-                    isize,
-                    Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>,
-                >(prev)
-            });
-        }
-    }
-    hwnd
-}
-
-fn read_edit_raw(hwnd: HWND) -> Vec<u16> {
-    let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as usize;
-    let mut buf = vec![0u16; len + 1];
-    let copied = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
-    buf.truncate(copied);
-    buf
-}
-
-fn edit_has_non_whitespace(hwnd: HWND) -> bool {
-    let mut buf = read_edit_raw(hwnd);
-    let non_empty = buf
-        .iter()
-        .any(|&ch| char::from_u32(u32::from(ch)).is_none_or(|c| !c.is_whitespace()));
-    buf.fill(0);
-    non_empty
-}
-
-fn url_placeholder(state: &SettingsState) -> &'static str {
-    let en = state.language == 1;
-    if state.calendar.configured {
-        if en {
-            "Saved link · ••••••••••••"
-        } else {
-            "Tautan tersimpan · ••••••••••••"
-        }
-    } else {
-        "https://calendar.google.com/…"
-    }
-}
-
-unsafe extern "system" fn edit_subclass_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    let parent = GetParent(hwnd).unwrap_or_default();
-    let host_ptr = if parent.0.is_null() {
-        std::ptr::null()
-    } else {
-        GetWindowLongPtrW(parent, GWLP_USERDATA) as *const WindowHost
-    };
-    match msg {
-        WM_ERASEBKGND => {
-            if let Some(host) = host_ptr.as_ref() {
-                let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-                let mut rc = RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &rc, host.edit_brush.get());
-                return LRESULT(1);
-            }
-        }
-        WM_SETFOCUS | WM_KILLFOCUS => {
-            if let Some(host) = host_ptr.as_ref() {
-                host.edit_focused.set(msg == WM_SETFOCUS);
-                let field_rc = RECT {
-                    left: host.s(INNER_X - 2.),
-                    top: host.s(130. - host.scroll_y.get()),
-                    right: host.s(INNER_X + 478.),
-                    bottom: host.s(164. - host.scroll_y.get()),
-                };
-                let _ = InvalidateRect(Some(parent), Some(&field_rc), false);
-            }
-        }
-        WM_CHAR
-            if wparam.0 == '\r' as usize
-                || wparam.0 == '\n' as usize
-                || wparam.0 == '\t' as usize =>
-        {
-            return LRESULT(0);
-        }
-        WM_KEYDOWN if wparam.0 == VK_RETURN.0 as usize => {
-            if let Some(host) = host_ptr.as_ref() {
-                host.input_mode(true);
-                host.submit_calendar_url();
-            }
-            return LRESULT(0);
-        }
-        WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
-            if let Some(host) = host_ptr.as_ref() {
-                host.emit(SettingsAction::Close);
-            }
-            return LRESULT(0);
-        }
-        WM_KEYDOWN if wparam.0 == VK_TAB.0 as usize && !parent.0.is_null() => {
-            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-            if let Ok(next) = GetNextDlgTabItem(parent, Some(hwnd), shift) {
-                if !next.0.is_null() {
-                    if let Some(host) = host_ptr.as_ref() {
-                        host.input_mode(true);
-                        host.scroll_control_into_view(parent, next);
-                    }
-                    let _ = SetFocus(Some(next));
-                }
-            }
-            return LRESULT(0);
-        }
-        WM_MOUSEWHEEL if !parent.0.is_null() => {
-            return SendMessageW(parent, WM_MOUSEWHEEL, Some(wparam), Some(lparam));
-        }
-        WM_PAINT => {
-            let res = if let Some(orig) = ORIG_EDIT_PROC.get().copied().flatten() {
-                CallWindowProcW(Some(orig), hwnd, msg, wparam, lparam)
-            } else {
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            };
-            if GetWindowTextLengthW(hwnd) == 0 {
-                if let Some(host) = host_ptr.as_ref() {
-                    let text = url_placeholder(&host.state.borrow());
-                    let mut wide: Vec<u16> = text.encode_utf16().collect();
-                    let hdc = windows::Win32::Graphics::Gdi::GetDC(Some(hwnd));
-                    if !hdc.0.is_null() {
-                        let mut rc = RECT::default();
-                        let _ = GetClientRect(hwnd, &mut rc);
-                        let font = host.edit_font.get();
-                        let old_font = if !font.0.is_null() {
-                            Some(SelectObject(hdc, font.into()))
-                        } else {
-                            None
-                        };
-                        let _ = SetBkMode(hdc, TRANSPARENT);
-                        let pal = host.palette();
-                        let _ = SetTextColor(hdc, COLORREF(rgb_to_colorref(pal.text_secondary)));
-                        let _ = DrawTextW(
-                            hdc,
-                            &mut wide,
-                            &mut rc,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                        );
-                        if let Some(prev) = old_font {
-                            let _ = SelectObject(hdc, prev);
-                        }
-                        let _ = windows::Win32::Graphics::Gdi::ReleaseDC(Some(hwnd), hdc);
-                    }
-                }
-            }
-            return res;
-        }
-        _ => {}
-    }
-
-    if let Some(orig) = ORIG_EDIT_PROC.get().copied().flatten() {
-        CallWindowProcW(Some(orig), hwnd, msg, wparam, lparam)
-    } else {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
-    }
-}
-
 unsafe extern "system" fn btn_subclass_proc(
     hwnd: HWND,
     msg: u32,
@@ -2420,13 +2009,6 @@ unsafe extern "system" fn settings_wnd_proc(
             windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::NULL_BRUSH)
                 .0 as isize,
         ),
-        WM_CTLCOLOREDIT => {
-            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            let pal = host.palette();
-            let _ = SetTextColor(hdc, COLORREF(rgb_to_colorref(pal.text_primary)));
-            let _ = SetBkColor(hdc, COLORREF(rgb_to_colorref(pal.input)));
-            LRESULT(host.edit_brush.get().0 as isize)
-        }
         WM_LBUTTONDOWN if lparam.0 as i16 as i32 >= host.s(LOGICAL_WIDTH - 16.) => {
             if let Some((top, len, ratio)) = host.scrollbar() {
                 let y = (lparam.0 >> 16) as i16 as f32 / host.dpi_scale.get();
@@ -2545,21 +2127,10 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
-            if id == ID_CAL_URL_EDIT && code == EN_CHANGE {
-                let edit = host.button(ID_CAL_URL_EDIT);
-                let has_text = !edit.0.is_null() && edit_has_non_whitespace(edit);
-                if host.edit_has_text.replace(has_text) != has_text {
-                    let state = host.state.borrow().clone();
-                    host.sync_calendar_enablement(&state);
-                }
-                let _ = InvalidateRect(Some(edit), None, false);
-                return LRESULT(0);
-            }
             if code == BN_CLICKED {
                 match id {
                     ID_TAB_APPEARANCE => host.set_active_tab(hwnd, SettingsTab::Appearance),
                     ID_TAB_WIDGET => host.set_active_tab(hwnd, SettingsTab::Widget),
-                    ID_TAB_TODAY => host.set_active_tab(hwnd, SettingsTab::Today),
                     ID_TAB_BEHAVIOR => host.set_active_tab(hwnd, SettingsTab::Behavior),
                     ID_TAB_ABOUT => host.set_active_tab(hwnd, SettingsTab::About),
                     ID_BTN_RELEASE
@@ -2615,92 +2186,20 @@ unsafe extern "system" fn settings_wnd_proc(
                         let next = !host.state.borrow().lyrics_enabled;
                         host.emit(SettingsAction::SetLyricsEnabled(next));
                     }
-                    ID_CAL_SYNC_NOW => host.emit(SettingsAction::SyncCalendarNow),
-                    ID_CAL_SAVE_URL => host.submit_calendar_url(),
-                    ID_CAL_REMOVE_URL => {
-                        let (configured, busy, en) = {
-                            let st = host.state.borrow();
-                            (
-                                st.calendar.configured,
-                                st.calendar.is_busy(),
-                                st.language == 1,
-                            )
-                        };
-                        if configured && !busy {
-                            let (title, detail, cancel, confirm) = if en {
-                                (
-                                    "Remove calendar link?",
-                                    "Your saved subscription link and synced events will be removed.",
-                                    "Cancel",
-                                    "Remove",
-                                )
-                            } else {
-                                (
-                                    "Hapus tautan kalender?",
-                                    "Tautan langganan tersimpan dan acara sinkronisasi akan dihapus.",
-                                    "Batal",
-                                    "Hapus",
-                                )
-                            };
-                            if reset::confirm_action(hwnd, title, detail, cancel, confirm) {
-                                let still_valid = {
-                                    let st = host.state.borrow();
-                                    st.calendar.configured && !st.calendar.is_busy()
-                                };
-                                if still_valid {
-                                    host.emit(SettingsAction::RemoveCalendarUrl);
-                                }
-                            }
-                        }
-                    }
-                    ID_CAL_AUTO_REFRESH => host.open_auto_refresh_menu(hwnd),
-                    ID_CAL_IMPORT => {
-                        if !host.state.borrow().calendar.is_busy() {
-                            host.emit(SettingsAction::ImportCalendarIcs);
-                        }
-                    }
-                    ID_CAL_CLEAR_IMPORTED => {
-                        let (count, busy, en) = {
-                            let st = host.state.borrow();
-                            (
-                                st.calendar.imported_count,
-                                st.calendar.is_busy(),
-                                st.language == 1,
-                            )
-                        };
-                        if count > 0 && !busy {
-                            let (title, detail, cancel, confirm) = if en {
-                                (
-                                    "Clear imported events?",
-                                    "All events imported from local .ics files will be removed.",
-                                    "Cancel",
-                                    "Clear",
-                                )
-                            } else {
-                                (
-                                    "Hapus acara impor?",
-                                    "Semua acara yang diimpor dari berkas .ics lokal akan dihapus.",
-                                    "Batal",
-                                    "Hapus",
-                                )
-                            };
-                            if reset::confirm_action(hwnd, title, detail, cancel, confirm) {
-                                let still_valid = {
-                                    let st = host.state.borrow();
-                                    st.calendar.imported_count > 0 && !st.calendar.is_busy()
-                                };
-                                if still_valid {
-                                    host.emit(SettingsAction::ClearImportedCalendarEvents);
-                                }
-                            }
-                        }
-                    }
                     ID_CHK_LYRICS_ONLINE => {
                         let next = !host.state.borrow().lyrics_online_enabled;
                         host.emit(SettingsAction::SetLyricsOnlineEnabled(next));
                     }
                     ID_OPEN_HOVER => host.emit(SettingsAction::SetOpenMode(IslandOpenMode::Hover)),
                     ID_OPEN_CLICK => host.emit(SettingsAction::SetOpenMode(IslandOpenMode::Click)),
+                    id if HOVER_DELAY_IDS.contains(&id) => {
+                        if host.state.borrow().open_mode == IslandOpenMode::Hover {
+                            let idx = HOVER_DELAY_IDS.iter().position(|v| *v == id).unwrap();
+                            host.emit(SettingsAction::SetHoverOpenDelayMs(
+                                HOVER_DELAY_PRESETS_MS[idx],
+                            ));
+                        }
+                    }
                     ID_CHK_HIDE_IDLE => {
                         let next = !host.state.borrow().hide_when_idle;
                         host.emit(SettingsAction::SetHideWhenIdle(next));
@@ -2798,6 +2297,7 @@ unsafe extern "system" fn settings_wnd_proc(
 
 #[cfg(test)]
 mod tests {
+    use super::theme::rgb_to_colorref;
     use super::*;
 
     #[test]
@@ -2806,7 +2306,6 @@ mod tests {
             let l = SettingsLabels::from_language(lang);
             assert!(!l.tab_appearance.is_empty());
             assert!(!l.tab_widget.is_empty());
-            assert!(!l.tab_today.is_empty());
             assert!(!l.tab_behavior.is_empty());
             assert!(!l.tab_about.is_empty());
             assert_eq!(l.skin_oled, "OLED");
@@ -2915,7 +2414,6 @@ mod tests {
         let tab_groups = [
             SettingsTab::Appearance,
             SettingsTab::Widget,
-            SettingsTab::Today,
             SettingsTab::Behavior,
             SettingsTab::About,
         ]
@@ -3043,7 +2541,6 @@ mod tests {
             for tab in [
                 SettingsTab::Appearance,
                 SettingsTab::Widget,
-                SettingsTab::Today,
                 SettingsTab::Behavior,
                 SettingsTab::About,
             ] {
@@ -3058,17 +2555,6 @@ mod tests {
                 assert!(mark & 0xff < 0x30 && (mark >> 16) & 0xff > 0xd0);
                 let wordmark_expected = if pal.is_light { 0x141110 } else { 0xffffff };
                 assert_eq!(GetPixel(dc, 57, 37), COLORREF(wordmark_expected));
-                if tab == SettingsTab::Today {
-                    // Verify tonal Calendar subscription card and inset URL field background.
-                    assert_eq!(
-                        GetPixel(dc, CONTENT_X as i32 + 10, 108),
-                        COLORREF(rgb_to_colorref(pal.card))
-                    );
-                    assert_eq!(
-                        GetPixel(dc, INNER_X as i32 + 20, 146),
-                        COLORREF(rgb_to_colorref(pal.input))
-                    );
-                }
                 if tab == SettingsTab::About {
                     // Scaled equivalent of sidebar (57, 37) -> solid stem of first 'g' in 136px logo.
                     assert_eq!(
@@ -3282,303 +2768,39 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_order_places_today_between_widgets_and_behavior() {
+    fn sidebar_order_has_four_tabs() {
         assert_eq!(
             NAV,
             &[
                 ID_TAB_APPEARANCE,
                 ID_TAB_WIDGET,
-                ID_TAB_TODAY,
                 ID_TAB_BEHAVIOR,
                 ID_TAB_ABOUT,
             ]
         );
         assert_eq!(SettingsTab::Appearance as usize, 0);
         assert_eq!(SettingsTab::Widget as usize, 1);
-        assert_eq!(SettingsTab::Today as usize, 2);
-        assert_eq!(SettingsTab::Behavior as usize, 3);
-        assert_eq!(SettingsTab::About as usize, 4);
+        assert_eq!(SettingsTab::Behavior as usize, 2);
+        assert_eq!(SettingsTab::About as usize, 3);
         let en = SettingsLabels::from_language(1);
         assert_eq!(
             [
                 en.tab_appearance.as_str(),
                 en.tab_widget.as_str(),
-                en.tab_today.as_str(),
                 en.tab_behavior.as_str(),
                 en.tab_about.as_str(),
             ],
-            ["Appearance", "Widgets", "Today", "Behavior", "About"]
+            ["Appearance", "Widgets", "Behavior", "About"]
         );
         let id = SettingsLabels::from_language(0);
         assert_eq!(
             [
                 id.tab_appearance.as_str(),
                 id.tab_widget.as_str(),
-                id.tab_today.as_str(),
                 id.tab_behavior.as_str(),
                 id.tab_about.as_str(),
             ],
-            ["Tampilan", "Widget", "Hari Ini", "Perilaku", "Tentang"]
-        );
-        assert!(!PAGES[SettingsTab::Widget as usize].contains(&ID_CAL_URL_EDIT));
-        assert!(!PAGES[SettingsTab::Widget as usize].contains(&ID_CAL_SYNC_NOW));
-    }
-
-    #[test]
-    fn today_tab_masked_input_actions_enablement_and_show_tab_switch() {
-        use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
-
-        let actions = Rc::new(RefCell::new(Vec::new()));
-        let out = actions.clone();
-        let mut settings = SettingsHost::new(move |a| out.borrow_mut().push(a)).unwrap();
-        let h = Rc::clone(&settings.host);
-        let shown =
-            |id| unsafe { GetWindowLongPtrW(h.button(id), GWL_STYLE) as u32 & WS_VISIBLE.0 != 0 };
-        let enabled = |id| unsafe { IsWindowEnabled(h.button(id)).as_bool() };
-        let press = |id| unsafe {
-            let _ = SendMessageW(
-                h.button(id),
-                WM_KEYDOWN,
-                Some(WPARAM(VK_RETURN.0 as usize)),
-                None,
-            );
-        };
-
-        // Switch to Today even when already on another tab (Appearance -> Today).
-        assert_eq!(h.active_tab.get(), SettingsTab::Appearance);
-        settings.show_tab(SettingsTab::Today);
-        assert_eq!(h.active_tab.get(), SettingsTab::Today);
-        for id in PAGES[SettingsTab::Today as usize] {
-            assert!(shown(*id), "expected Today control {id} visible");
-        }
-        assert!(!shown(ID_CHK_LYRICS));
-
-        // Masked URL edit keeps ES_PASSWORD permanently and uses dark background brush.
-        let edit = h.button(ID_CAL_URL_EDIT);
-        let edit_style = unsafe { GetWindowLongPtrW(edit, GWL_STYLE) as u32 };
-        assert_ne!(edit_style & ES_PASSWORD as u32, 0);
-        let brush_res = unsafe {
-            SendMessageW(
-                settings.hwnd,
-                WM_CTLCOLOREDIT,
-                Some(WPARAM(0)),
-                Some(LPARAM(edit.0 as isize)),
-            )
-        };
-        assert_eq!(brush_res.0, h.edit_brush.get().0 as isize);
-
-        // Unconfigured idle state disables Save, Remove, Sync now, Auto-refresh, and Clear.
-        assert!(!enabled(ID_CAL_SAVE_URL));
-        assert!(!enabled(ID_CAL_REMOVE_URL));
-        assert!(!enabled(ID_CAL_SYNC_NOW));
-        assert!(!enabled(ID_CAL_AUTO_REFRESH));
-        assert!(enabled(ID_CAL_IMPORT));
-        assert!(!enabled(ID_CAL_CLEAR_IMPORTED));
-
-        // Whitespace-only input never enables Save or emits SetCalendarUrl.
-        unsafe {
-            let _ = SetWindowTextW(edit, w!("   "));
-            let _ = SendMessageW(
-                settings.hwnd,
-                WM_COMMAND,
-                Some(WPARAM(
-                    ((EN_CHANGE as usize) << 16) | ID_CAL_URL_EDIT as usize,
-                )),
-                Some(LPARAM(edit.0 as isize)),
-            );
-        }
-        assert!(!enabled(ID_CAL_SAVE_URL));
-        h.submit_calendar_url();
-        assert!(actions.borrow().is_empty());
-        assert_eq!(unsafe { GetWindowTextLengthW(edit) }, 0);
-
-        // Invalid draft keeps the edit box intact so the user can fix it.
-        let invalid = "http://example.test/insecure.ics";
-        set_text(edit, invalid);
-        unsafe {
-            let _ = SendMessageW(
-                settings.hwnd,
-                WM_COMMAND,
-                Some(WPARAM(
-                    ((EN_CHANGE as usize) << 16) | ID_CAL_URL_EDIT as usize,
-                )),
-                Some(LPARAM(edit.0 as isize)),
-            );
-        }
-        assert!(enabled(ID_CAL_SAVE_URL));
-        press(ID_CAL_SAVE_URL);
-        assert_eq!(
-            actions.borrow_mut().pop(),
-            Some(SettingsAction::SetCalendarUrl(invalid.into()))
-        );
-        assert!(unsafe { GetWindowTextLengthW(edit) } > 0);
-        assert!(enabled(ID_CAL_SAVE_URL));
-
-        // Valid draft enables Save, emits trimmed URL, and immediately clears the masked buffer.
-        let sample = "https://example.test/fixture-token.ics";
-        set_text(edit, sample);
-        unsafe {
-            let _ = SendMessageW(
-                settings.hwnd,
-                WM_COMMAND,
-                Some(WPARAM(
-                    ((EN_CHANGE as usize) << 16) | ID_CAL_URL_EDIT as usize,
-                )),
-                Some(LPARAM(edit.0 as isize)),
-            );
-        }
-        assert!(enabled(ID_CAL_SAVE_URL));
-        press(ID_CAL_SAVE_URL);
-        assert_eq!(
-            actions.borrow_mut().pop(),
-            Some(SettingsAction::SetCalendarUrl(sample.into()))
-        );
-        assert_eq!(unsafe { GetWindowTextLengthW(edit) }, 0);
-        assert!(!enabled(ID_CAL_SAVE_URL));
-
-        // Configured state with imported events enables Sync, Remove, Auto-refresh, and Clear.
-        settings.apply(&SettingsState {
-            language: 1,
-            calendar: CalendarSettingsState {
-                configured: true,
-                auto_sync: true,
-                imported_count: 3,
-                synced_at: Some(1_700_000_000),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        assert!(enabled(ID_CAL_REMOVE_URL));
-        assert!(enabled(ID_CAL_SYNC_NOW));
-        assert!(enabled(ID_CAL_AUTO_REFRESH));
-        assert!(enabled(ID_CAL_IMPORT));
-        assert!(enabled(ID_CAL_CLEAR_IMPORTED));
-        assert_eq!(
-            paint::caption(&h, &h.state.borrow(), ID_CAL_AUTO_REFRESH),
-            "Every 30 min"
-        );
-        press(ID_CAL_SYNC_NOW);
-        press(ID_CAL_IMPORT);
-        assert_eq!(
-            *actions.borrow(),
-            [
-                SettingsAction::SyncCalendarNow,
-                SettingsAction::ImportCalendarIcs,
-            ]
-        );
-
-        // Busy state disables interactive calendar controls and updates button text.
-        settings.apply(&SettingsState {
-            language: 1,
-            calendar: CalendarSettingsState {
-                configured: true,
-                syncing: true,
-                imported_count: 3,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        assert!(!enabled(ID_CAL_URL_EDIT));
-        assert!(!enabled(ID_CAL_SYNC_NOW));
-        assert!(!enabled(ID_CAL_REMOVE_URL));
-        assert!(!enabled(ID_CAL_AUTO_REFRESH));
-        assert!(!enabled(ID_CAL_IMPORT));
-        assert!(!enabled(ID_CAL_CLEAR_IMPORTED));
-        assert_eq!(
-            paint::caption(&h, &h.state.borrow(), ID_CAL_SYNC_NOW),
-            "Syncing…"
-        );
-
-        // Switching away and calling show_tab again brings Today back cleanly.
-        settings.show_tab(SettingsTab::Behavior);
-        assert_eq!(h.active_tab.get(), SettingsTab::Behavior);
-        settings.show_tab(SettingsTab::Today);
-        assert_eq!(h.active_tab.get(), SettingsTab::Today);
-        assert!(shown(ID_CAL_URL_EDIT));
-    }
-
-    #[test]
-    fn calendar_status_and_last_sync_cover_both_languages() {
-        let now = 1_700_000_000;
-        assert_eq!(
-            paint::format_last_sync(now - 20, now, true),
-            "Last synced just now"
-        );
-        assert_eq!(
-            paint::format_last_sync(now - 20, now, false),
-            "Terakhir disinkronkan baru saja"
-        );
-        assert_eq!(
-            paint::format_last_sync(now - 12 * 60, now, true),
-            "Last synced 12 min ago"
-        );
-        assert_eq!(
-            paint::format_last_sync(now - 2 * 3600, now, false),
-            "Terakhir disinkronkan 2 j lalu"
-        );
-
-        let busy = CalendarSettingsState {
-            syncing: true,
-            ..Default::default()
-        };
-        let dark = SettingsPalette::for_light(false);
-        assert_eq!(
-            paint::calendar_status_line(&busy, now, true, dark).0,
-            "Syncing calendar…"
-        );
-        assert_eq!(
-            paint::calendar_status_line(&busy, now, false, dark).0,
-            "Menyinkronkan kalender…"
-        );
-
-        let err = CalendarSettingsState {
-            feedback: CalendarFeedback::InvalidUrl,
-            ..Default::default()
-        };
-        assert_eq!(
-            paint::calendar_status_line(&err, now, true, dark).1,
-            dark.danger
-        );
-        assert!(paint::calendar_status_line(&err, now, false, dark)
-            .0
-            .contains("HTTPS"));
-
-        let imported = CalendarSettingsState {
-            configured: true,
-            synced_at: Some(now - 300),
-            imported_count: 2,
-            ..Default::default()
-        };
-        assert_eq!(
-            paint::calendar_status_line(&imported, now, true, dark).0,
-            "Last synced 5 min ago · 2 imported"
-        );
-        assert_eq!(
-            paint::calendar_status_line(&imported, now, false, dark).0,
-            "Terakhir disinkronkan 5 mnt lalu · 2 acara impor"
-        );
-
-        let synced_recent = CalendarSettingsState {
-            feedback: CalendarFeedback::Synced,
-            synced_at: Some(now - 10),
-            ..Default::default()
-        };
-        assert_eq!(
-            paint::calendar_status_line(&synced_recent, now, true, dark).0,
-            "Calendar synced just now."
-        );
-        let synced_stale = CalendarSettingsState {
-            feedback: CalendarFeedback::Synced,
-            synced_at: Some(now - 120),
-            ..Default::default()
-        };
-        assert_eq!(
-            paint::calendar_status_line(&synced_stale, now, true, dark).0,
-            "Last synced 2 min ago"
-        );
-        assert_eq!(
-            paint::calendar_status_line(&synced_stale, now, false, dark).0,
-            "Terakhir disinkronkan 2 mnt lalu"
+            ["Tampilan", "Widget", "Perilaku", "Tentang"]
         );
     }
 
@@ -3603,12 +2825,11 @@ mod tests {
         };
 
         settings.show_tab(SettingsTab::Widget);
-        // Row 0 hides Up, Row 3 hides Down.
+        // Row 0 hides Up, Row 2 hides Down.
         assert!(!shown(ID_WROW_0_UP));
         assert!(shown(ID_WROW_0_DN));
-        assert!(shown(ID_WROW_3_UP));
-        assert!(shown(ID_WROW_3_DN));
-        assert!(!shown(ID_WROW_4_DN));
+        assert!(shown(ID_WROW_2_UP));
+        assert!(!shown(ID_WROW_2_DN));
         assert!(enabled(ID_CHK_LYRICS));
         assert!(enabled(ID_CHK_LYRICS_ONLINE));
 
@@ -3634,18 +2855,90 @@ mod tests {
 
         // When only Focus remains enabled, Focus toggle is disabled so last widget cannot turn off.
         settings.apply(&SettingsState {
-            disabled_widgets: vec![
-                PanelMode::Music,
-                PanelMode::Today,
-                PanelMode::Notes,
-                PanelMode::ControlCenter,
-            ],
+            disabled_widgets: vec![PanelMode::Music, PanelMode::ControlCenter],
             ..Default::default()
         });
         assert!(!enabled(ID_WROW_1_TOG));
         assert!(enabled(ID_WROW_0_TOG));
         assert!(enabled(ID_WROW_2_TOG));
-        assert!(enabled(ID_WROW_3_TOG));
+    }
+
+    #[test]
+    fn behavior_hover_delay_controls_enable_disable_and_emit_presets() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+
+        assert_eq!(hover_delay_preset_index(0), 0);
+        assert_eq!(hover_delay_preset_index(60), 0);
+        assert_eq!(hover_delay_preset_index(80), 0);
+        assert_eq!(hover_delay_preset_index(81), 1);
+        assert_eq!(hover_delay_preset_index(100), 1);
+        assert_eq!(hover_delay_preset_index(150), 1);
+        assert_eq!(hover_delay_preset_index(151), 2);
+        assert_eq!(hover_delay_preset_index(200), 2);
+        assert_eq!(hover_delay_preset_index(290), 2);
+
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let out = actions.clone();
+        let mut settings = SettingsHost::new(move |a| out.borrow_mut().push(a)).unwrap();
+        let h = Rc::clone(&settings.host);
+        let enabled = |id| unsafe { IsWindowEnabled(h.button(id)).as_bool() };
+        let press = |id| unsafe {
+            let _ = SendMessageW(
+                h.button(id),
+                WM_KEYDOWN,
+                Some(WPARAM(VK_RETURN.0 as usize)),
+                None,
+            );
+        };
+
+        settings.show_tab(SettingsTab::Behavior);
+        for id in HOVER_DELAY_IDS {
+            assert!(
+                enabled(id),
+                "hover delay id={id} should be enabled in Hover mode"
+            );
+            press(id);
+        }
+        assert_eq!(
+            *actions.borrow(),
+            [
+                SettingsAction::SetHoverOpenDelayMs(60),
+                SettingsAction::SetHoverOpenDelayMs(100),
+                SettingsAction::SetHoverOpenDelayMs(200),
+            ]
+        );
+
+        // Switching to Click disables all three hover delay segments and blocks emission.
+        actions.borrow_mut().clear();
+        settings.apply(&SettingsState {
+            open_mode: IslandOpenMode::Click,
+            hover_open_delay_ms: 100,
+            ..Default::default()
+        });
+        for id in HOVER_DELAY_IDS {
+            assert!(
+                !enabled(id),
+                "hover delay id={id} should be disabled in Click mode"
+            );
+            press(id);
+        }
+        assert!(actions.borrow().is_empty());
+
+        // Selection reflects hover_open_delay_ms thresholds accurately.
+        for (ms, expected_idx) in [(60, 0), (80, 0), (81, 1), (100, 1), (150, 1), (200, 2)] {
+            let st = SettingsState {
+                open_mode: IslandOpenMode::Hover,
+                hover_open_delay_ms: ms,
+                ..Default::default()
+            };
+            for (i, id) in HOVER_DELAY_IDS.into_iter().enumerate() {
+                assert_eq!(
+                    WindowHost::control_selected(SettingsTab::Behavior, &st, id),
+                    Some(i == expected_idx),
+                    "delay={ms} id={id}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3684,18 +2977,5 @@ mod tests {
             let _ = DeleteObject(bitmap.into());
             let _ = DeleteDC(dc);
         }
-    }
-
-    #[test]
-    fn empty_calendar_url_never_clears_existing_saved_subscription() {
-        let mut store = crate::platform::today_store::CalendarStore::default();
-        assert!(store.set_subscription("https://example.test/safe-fixture.ics"));
-        assert!(store.has_subscription());
-        // App handler guards against empty strings; verify store stays untouched when skipped.
-        let candidate = "   ";
-        if !candidate.trim().is_empty() {
-            let _ = store.set_subscription(candidate);
-        }
-        assert!(store.has_subscription());
     }
 }

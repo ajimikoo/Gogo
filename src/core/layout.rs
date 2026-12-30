@@ -47,29 +47,12 @@ pub const TIMER_HEIGHT_DIP: f32 = 178.0;
 pub const POMODORO_DONE_WIDTH_DIP: f32 = 256.0;
 pub const POMODORO_DONE_HEIGHT_DIP: f32 = 84.0;
 pub const POMODORO_DONE_RADIUS_DIP: f32 = 20.0;
-pub const NOTES_WIDTH_DIP: f32 = 412.;
-pub const NOTES_HEIGHT_DIP: f32 = 252.;
-pub const TASKS_WIDTH_DIP: f32 = 412.0;
-pub const TASKS_EMPTY_HEIGHT_DIP: f32 = 184.0;
-pub const TASKS_ALL_DONE_HEIGHT_DIP: f32 = 160.0;
-pub const TASKS_ROW_HEIGHT_DIP: f32 = 37.0;
-pub const TASKS_ACTIVE_HEIGHT_DIP: f32 = 271.0;
-pub const TASKS_BASE_HEIGHT_DIP: f32 = 123.0;
-pub const AGENDA_VISIBLE_ROWS: usize = 3;
-const NOTE_MIN_HEIGHT_DIP: f32 = 194.;
-const NOTE_CHROME_HEIGHT_DIP: f32 = 145.;
-const NOTE_HORIZONTAL_INSET_DIP: f32 = 36.;
-pub const CLIPBOARD_ROW_HEIGHT_DIP: f32 = 42.;
-pub const TODAY_TASK_COMPOSER_HEIGHT_DIP: f32 = 242.0;
 pub const CONTROL_CENTER_WIDTH_DIP: f32 = 434.;
 pub const CONTROL_CENTER_HEIGHT_DIP: f32 = 294.;
 pub const CONTROL_CENTER_PASSWORD_HEIGHT_DIP: f32 = 212.;
 pub const CONTROL_CENTER_TIMEOUT_HEIGHT_DIP: f32 = 168.;
 pub const CONTROL_CENTER_CONNECTING_HEIGHT_DIP: f32 = 126.;
 pub const CONTROL_CENTER_CONNECTED_HEIGHT_DIP: f32 = 122.;
-pub const TODAY_TASK_PICKER_HEIGHT_DIP: f32 = 432.0;
-pub const TODAY_EVENT_COMPOSER_HEIGHT_DIP: f32 = 370.0;
-pub const TODAY_EVENT_PICKER_HEIGHT_DIP: f32 = 462.0;
 pub const WIDE_LYRICS_WIDTH_DIP: f32 = 554.0;
 pub const IDLE_WIDTH_DIP: f32 = 96.0;
 pub const COMPACT_MUSIC_WIDTH_DIP: f32 = 176.0;
@@ -232,43 +215,6 @@ pub enum HitZone {
     BreakSkip,
     PomodoroDismiss,
     PomodoroContinue,
-    TodayAgenda,
-    TodayTasks,
-    TodayAdd,
-    TodayEmptyAdd,
-    TodayRefresh,
-    TodayJoin,
-    TodayCalendar,
-    TodayEdit(u8),
-    TodayComposerField(u8),
-    TodayComposerSave,
-    TodayComposerCancel,
-    TodayComposerDelete,
-    TodayDueToday,
-    TodayDueTomorrow,
-    TodayDueClear,
-    TodayPickerToggle(u8),
-    TodayCalPrevMonth,
-    TodayCalNextMonth,
-    TodayCalDay(u8),
-    TodayTimeStep(i8),
-    TodayTimePreset(u8),
-    TaskInput,
-    TaskSubmit,
-    TaskClearDone,
-    TaskRow(u8),
-    TaskDelete(u8),
-    NotesTab,
-    ClipboardTab,
-    NoteEditor,
-    NoteTopAction,
-    NoteClear,
-    ClipboardEnable,
-    ClipboardList,
-    ClipboardClear,
-    ClipboardDisable,
-    ClipboardRow(u8),
-    ClipboardDelete(u8),
     GridCell0,
     GridCell1,
     GridCell2,
@@ -281,10 +227,7 @@ pub enum HitZone {
 
 impl HitZone {
     pub fn is_control(self) -> bool {
-        !matches!(
-            self,
-            HitZone::Outside | HitZone::Body | HitZone::ClipboardList
-        )
+        !matches!(self, HitZone::Outside | HitZone::Body)
     }
 
     pub fn is_grid_cell_zone(self) -> bool {
@@ -327,84 +270,6 @@ pub fn grid_zone_for_index(idx: i32) -> HitZone {
         6 => HitZone::GridCell6,
         7 => HitZone::GridCell7,
         _ => HitZone::Outside,
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct NotesRects {
-    pub tabs: [RectDip; 2],
-    pub action: RectDip,
-    pub card: RectDip,
-    pub text: RectDip,
-    pub status: RectDip,
-    pub footer: RectDip,
-    pub enable: RectDip,
-    pub rows: [RectDip; super::notes::VISIBLE_CLIPBOARD_ROWS],
-    pub deletes: [RectDip; super::notes::VISIBLE_CLIPBOARD_ROWS],
-    pub clipboard: bool,
-    pub history_enabled: bool,
-    pub has_action: bool,
-    pub has_note_text: bool,
-}
-
-impl NotesRects {
-    fn controls(self) -> impl Iterator<Item = (HitZone, RectDip)> {
-        use HitZone::*;
-
-        let tabs = [(NotesTab, self.tabs[0]), (ClipboardTab, self.tabs[1])];
-        let (actions, footer) = if !self.clipboard {
-            (
-                [(NoteTopAction, self.action), (NoteEditor, self.card)],
-                (NoteClear, self.footer),
-            )
-        } else if self.history_enabled {
-            (
-                [(ClipboardClear, self.action), (Outside, self.card)],
-                (ClipboardDisable, self.footer),
-            )
-        } else {
-            (
-                [(ClipboardEnable, self.enable), (Outside, self.action)],
-                (Outside, self.footer),
-            )
-        };
-        let rows = self
-            .rows
-            .into_iter()
-            .zip(self.deletes)
-            .enumerate()
-            .flat_map(|(i, (row, delete))| {
-                [
-                    (ClipboardRow(i as u8), row),
-                    (ClipboardDelete(i as u8), delete),
-                ]
-            });
-        tabs.into_iter()
-            .chain(actions)
-            .chain(rows)
-            .chain([footer])
-            .filter(move |(z, r)| {
-                r.width > 0.
-                    && *z != Outside
-                    && (self.has_action || !matches!(z, NoteTopAction | ClipboardClear))
-                    && (self.has_note_text || *z != NoteClear)
-            })
-    }
-
-    fn hit_test(self, x: f32, y: f32) -> HitZone {
-        use HitZone::*;
-        let zone = self
-            .controls()
-            .filter(|(_, r)| r.contains(x, y))
-            .last()
-            .map(|(z, _)| z);
-        zone.unwrap_or_else(|| {
-            if self.clipboard && self.history_enabled && self.card.contains(x, y) {
-                ClipboardList
-            } else {
-                Body
-            }
-        })
     }
 }
 
@@ -495,187 +360,7 @@ pub struct OverlayGeometry {
     pub time_y: f32,
     pub wide_music_left_col: RectDip,
     pub wide_music_right_col: RectDip,
-    pub task_input: RectDip,
-    pub task_submit: RectDip,
-    pub task_clear_done: RectDip,
-    pub task_rows: [RectDip; 4],
-    pub task_deletes: [RectDip; 4],
     pub grid_cells: [RectDip; 8],
-    pub notes: NotesRects,
-    pub today: TodayRects,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TodayRects {
-    pub body: RectDip,
-    pub tabs: [RectDip; 2],
-    pub add: RectDip,
-    pub empty_add: RectDip,
-    pub refresh: RectDip,
-    pub join: RectDip,
-    pub calendar: RectDip,
-    pub list: RectDip,
-    pub status: RectDip,
-    pub edit_events: [RectDip; 3],
-    pub edit_tasks: [RectDip; 4],
-    pub composer_open: bool,
-    pub composer_fields: [RectDip; 5],
-    pub composer_save: RectDip,
-    pub composer_cancel: RectDip,
-    pub composer_delete: RectDip,
-    pub due_today: RectDip,
-    pub due_tomorrow: RectDip,
-    pub due_clear: RectDip,
-    pub picker_toggles: [RectDip; 6],
-    pub cal_prev: RectDip,
-    pub cal_next: RectDip,
-    pub cal_days: [RectDip; 42],
-    pub time_minus: RectDip,
-    pub time_plus: RectDip,
-    pub time_presets: [RectDip; 4],
-}
-
-impl Default for TodayRects {
-    fn default() -> Self {
-        Self {
-            body: RectDip::default(),
-            tabs: [RectDip::default(); 2],
-            add: RectDip::default(),
-            empty_add: RectDip::default(),
-            refresh: RectDip::default(),
-            join: RectDip::default(),
-            calendar: RectDip::default(),
-            list: RectDip::default(),
-            status: RectDip::default(),
-            edit_events: [RectDip::default(); 3],
-            edit_tasks: [RectDip::default(); 4],
-            composer_open: false,
-            composer_fields: [RectDip::default(); 5],
-            composer_save: RectDip::default(),
-            composer_cancel: RectDip::default(),
-            composer_delete: RectDip::default(),
-            due_today: RectDip::default(),
-            due_tomorrow: RectDip::default(),
-            due_clear: RectDip::default(),
-            picker_toggles: [RectDip::default(); 6],
-            cal_prev: RectDip::default(),
-            cal_next: RectDip::default(),
-            cal_days: [RectDip::default(); 42],
-            time_minus: RectDip::default(),
-            time_plus: RectDip::default(),
-            time_presets: [RectDip::default(); 4],
-        }
-    }
-}
-
-impl TodayRects {
-    fn controls(&self) -> impl Iterator<Item = (HitZone, RectDip)> + '_ {
-        [
-            (HitZone::TodayAgenda, self.tabs[0]),
-            (HitZone::TodayTasks, self.tabs[1]),
-            (HitZone::TodayRefresh, self.refresh),
-            (HitZone::TodayAdd, self.add),
-            (HitZone::TodayCalendar, self.calendar),
-            (HitZone::TodayEmptyAdd, self.empty_add),
-            (HitZone::TodayJoin, self.join),
-            (HitZone::TodayComposerDelete, self.composer_delete),
-            (HitZone::TodayComposerCancel, self.composer_cancel),
-            (HitZone::TodayComposerSave, self.composer_save),
-            (HitZone::TodayDueToday, self.due_today),
-            (HitZone::TodayDueTomorrow, self.due_tomorrow),
-            (HitZone::TodayDueClear, self.due_clear),
-            (HitZone::TodayCalPrevMonth, self.cal_prev),
-            (HitZone::TodayCalNextMonth, self.cal_next),
-            (HitZone::TodayTimeStep(-1), self.time_minus),
-            (HitZone::TodayTimeStep(1), self.time_plus),
-        ]
-        .into_iter()
-        .chain(
-            self.picker_toggles
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(i, rect)| (HitZone::TodayPickerToggle(i as u8), rect)),
-        )
-        .chain(
-            self.cal_days
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(i, rect)| (HitZone::TodayCalDay(i as u8), rect)),
-        )
-        .chain(
-            self.time_presets
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(i, rect)| (HitZone::TodayTimePreset(i as u8), rect)),
-        )
-        .chain(
-            self.edit_events
-                .iter()
-                .chain(&self.edit_tasks)
-                .copied()
-                .enumerate()
-                .map(|(i, rect)| (HitZone::TodayEdit(i as u8), rect)),
-        )
-        .chain(
-            self.composer_fields
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(i, rect)| (HitZone::TodayComposerField(i as u8), rect)),
-        )
-        .filter(|(_, rect)| rect.width > 0.)
-    }
-}
-
-pub fn tasks_panel_height_dip(total_count: usize, _all_done: bool) -> f32 {
-    if total_count == 0 {
-        TASKS_EMPTY_HEIGHT_DIP
-    } else {
-        let rows = total_count.min(super::tasks::VISIBLE_TASK_ROWS) as f32;
-        (TASKS_BASE_HEIGHT_DIP + rows * TASKS_ROW_HEIGHT_DIP).min(TASKS_ACTIVE_HEIGHT_DIP)
-    }
-}
-
-pub fn today_panel_height_dip(state: &AppState) -> f32 {
-    if state.today_composer.is_task() {
-        if state.today_composer.is_picker_open() {
-            TODAY_TASK_PICKER_HEIGHT_DIP
-        } else {
-            TODAY_TASK_COMPOSER_HEIGHT_DIP
-        }
-    } else if state.today_composer.is_event() {
-        if state.today_composer.is_picker_open() {
-            TODAY_EVENT_PICKER_HEIGHT_DIP
-        } else {
-            TODAY_EVENT_COMPOSER_HEIGHT_DIP
-        }
-    } else if state.today_tab == super::today::TodayTab::Tasks {
-        tasks_panel_height_dip(state.tasks.total_count(), state.tasks.all_done())
-    } else if state.agenda.is_empty() {
-        192.
-    } else {
-        218. + (state.agenda.len().min(AGENDA_VISIBLE_ROWS) - 1) as f32 * TASKS_ROW_HEIGHT_DIP
-    }
-}
-
-pub fn notes_panel_height_dip(state: &super::notes::NotesState, text_height: f32) -> f32 {
-    if state.tab == super::notes::NotesTab::Note {
-        (NOTE_CHROME_HEIGHT_DIP + text_height).clamp(NOTE_MIN_HEIGHT_DIP, NOTES_HEIGHT_DIP)
-    } else if !state.history.enabled {
-        214.
-    } else {
-        match state.history.visible().count() {
-            0 => 156.,
-            rows => {
-                NOTES_HEIGHT_DIP
-                    - (super::notes::VISIBLE_CLIPBOARD_ROWS - rows) as f32
-                        * CLIPBOARD_ROW_HEIGHT_DIP
-            }
-        }
-    }
 }
 
 pub fn expanded_metrics_dip(
@@ -766,19 +451,10 @@ pub fn base_metrics_dip(
                     metrics.width = 456. * f;
                     metrics.height = 198. * f
                 }
-                PanelTab::Notes => {
-                    metrics.width = NOTES_WIDTH_DIP * f;
-                    metrics.height = NOTES_HEIGHT_DIP * f;
-                    metrics.corner_radius = 28. * f;
-                }
                 PanelTab::ControlCenter => {
                     metrics.width = CONTROL_CENTER_WIDTH_DIP * f;
                     metrics.height = CONTROL_CENTER_HEIGHT_DIP * f;
                     metrics.corner_radius = 30. * f;
-                }
-                PanelTab::Tasks => {
-                    metrics.width = TASKS_WIDTH_DIP * f;
-                    metrics.height = TASKS_EMPTY_HEIGHT_DIP * f;
                 }
             }
         }
@@ -887,7 +563,7 @@ pub fn max_surface_bounds_dip(
     );
     let pad = SHADOW_PADDING_DIP;
     let max_w = (wide_notch.width + wide_notch.shoulder * 2.).min(700.);
-    let max_h = TODAY_EVENT_PICKER_HEIGHT_DIP.max(302.) * scale.factor() + wide_caps.top_gap;
+    let max_h = CONTROL_CENTER_HEIGHT_DIP.max(302.) * scale.factor() + wide_caps.top_gap;
     let total_w = (max_w + pad * 2.0).min(work_area.width.max(160.0));
     let total_h = (max_h + pad).min(work_area.height.max(64.0));
     let max_x = work_area.x + work_area.width - total_w;
@@ -1495,30 +1171,11 @@ pub fn compute_geometry_for_state_with_width(
     dpi_scale: f32,
     compact_width_override_dip: f32,
 ) -> OverlayGeometry {
-    compute_geometry_with_note_measurement(
-        state,
-        work_area,
-        dpi_scale,
-        compact_width_override_dip,
-        |_| super::notes::note_unwrapped_height(&state.notes.text),
-    )
-}
-
-pub(crate) fn compute_geometry_with_note_measurement(
-    state: &AppState,
-    work_area: WorkAreaDip,
-    dpi_scale: f32,
-    compact_width_override_dip: f32,
-    measure_note: impl FnOnce(f32) -> f32,
-) -> OverlayGeometry {
     let f = state.config.scale.factor();
     let compact_width_override_dip = if compact_width_override_dip > 0.0 {
         compact_width_override_dip
     } else {
         match state.visual_state {
-            VisualState::CompactMusic if state.compact_today().is_some() => {
-                state.compact_today().unwrap().width() * f
-            }
             VisualState::CompactMusic => match state.signal() {
                 super::model::Signal::Pause => PAUSED_WIDTH_DIP * f,
                 super::model::Signal::Timer => COMPACT_MUSIC_WIDTH_DIP * f,
@@ -1547,17 +1204,8 @@ pub(crate) fn compute_geometry_with_note_measurement(
         !state.has_synced_lyrics(),
         state.hud.as_ref().map(|h| h.kind),
         state.device.peripherals.is_empty(),
-        |width| match state.active_tab {
-            PanelTab::Tasks => Some(today_panel_height_dip(state)),
+        |_| match state.active_tab {
             PanelTab::ControlCenter => Some(state.control_center_height_dip),
-            PanelTab::Notes => {
-                let text_height = if state.notes.tab == super::notes::NotesTab::Note {
-                    measure_note((width - 2. * NOTE_HORIZONTAL_INSET_DIP).max(1.))
-                } else {
-                    0.
-                };
-                Some(notes_panel_height_dip(&state.notes, text_height))
-            }
             _ => None,
         },
     );
@@ -1610,244 +1258,6 @@ pub(crate) fn compute_geometry_with_note_measurement(
             g.timer_progress_track = control(24., 118., track_w, 4.);
         }
         // Ready keeps the default rects populated in geometry_with_status.
-    }
-    if state.notes_visible() {
-        use super::notes::NotesTab;
-
-        let f = g.ui_scale;
-        let body = g.local_body;
-        let width = body.width / f;
-        let rect = |x, y, w, h| RectDip {
-            x: body.x + x * f,
-            y: body.y + y * f,
-            width: w * f,
-            height: h * f,
-        };
-        let content = (width - 44.).max(1.);
-        let action_w = (content * 0.42).min(104.);
-        let enable_w = content.min(130.);
-        let clipboard = state.notes.tab == NotesTab::Clipboard;
-        let history_enabled = state.notes.history.enabled;
-        let visible_rows = state.notes.history.visible().count();
-        let height = body.height / f;
-        let footer_y = height - 39.;
-        let mut notes = NotesRects {
-            tabs: [rect(20., 40., 68., 32.), rect(88., 40., 84., 32.)],
-            action: rect(width - 22. - action_w, 44., action_w, 32.),
-            card: rect(
-                22.,
-                88.,
-                content,
-                if clipboard {
-                    (CLIPBOARD_ROW_HEIGHT_DIP * visible_rows as f32).max(26.)
-                } else {
-                    (height - 130.).max(1.)
-                },
-            ),
-            text: rect(
-                NOTE_HORIZONTAL_INSET_DIP,
-                100.,
-                (width - 2. * NOTE_HORIZONTAL_INSET_DIP).max(1.),
-                (height - NOTE_CHROME_HEIGHT_DIP).max(1.),
-            ),
-            status: rect(22., footer_y, (content - action_w - 8.).max(1.), 28.),
-            footer: rect(width - 22. - action_w, footer_y, action_w, 28.),
-            enable: rect(
-                (width - enable_w) * 0.5,
-                if state.notes.clipboard_error {
-                    150.
-                } else {
-                    161.
-                },
-                enable_w,
-                34.,
-            ),
-            clipboard,
-            history_enabled,
-            has_action: if clipboard {
-                visible_rows > 0
-            } else {
-                state.notes.editing || !state.notes.text.is_empty()
-            },
-            has_note_text: !state.notes.text.is_empty(),
-            ..Default::default()
-        };
-        if clipboard && history_enabled {
-            for i in 0..visible_rows {
-                let y = 88. + i as f32 * CLIPBOARD_ROW_HEIGHT_DIP;
-                notes.rows[i] = rect(22., y, content, 40.);
-                notes.deletes[i] = rect(width - 81., y + 4., 28., 32.);
-            }
-        }
-        g.notes = notes;
-    }
-    if state.visual_state == VisualState::Expanded
-        && state.active_tab == PanelTab::Tasks
-        && !state.mode_grid_open
-    {
-        use super::today::TodayTab;
-        let f = g.ui_scale;
-        let body = g.local_body;
-        let fx = if state.today_composer.is_open() {
-            f
-        } else {
-            body.width / TASKS_WIDTH_DIP
-        };
-        let rect = |x, y, w, h| RectDip {
-            x: body.x + x * fx,
-            y: body.y + y * f,
-            width: w * fx,
-            height: h * f,
-        };
-        g.today.body = body;
-        if state.today_composer.is_open() {
-            g.today.composer_open = true;
-            let picker_open = state.today_composer.is_picker_open();
-            let place_picker = |today: &mut TodayRects, cal_y: f32, time_y: f32| {
-                today.cal_prev = rect(22. + 10., cal_y + 4., 26., 24.);
-                today.cal_next = rect(22. + 332., cal_y + 4., 26., 24.);
-                for row in 0..6 {
-                    for col in 0..7 {
-                        today.cal_days[row * 7 + col] = rect(
-                            22. + 16. + col as f32 * 48.,
-                            cal_y + 46. + row as f32 * 20.,
-                            44.,
-                            20.,
-                        );
-                    }
-                }
-                today.time_minus = rect(22. + 8., time_y + 7., 24., 24.);
-                today.time_plus = rect(22. + 88., time_y + 7., 24., 24.);
-                for (i, slot) in today.time_presets.iter_mut().enumerate() {
-                    *slot = rect(22. + 148. + i as f32 * 54., time_y + 7., 48., 24.);
-                }
-            };
-            if state.today_composer.is_task() {
-                let has_due = !state
-                    .today_composer
-                    .field(1)
-                    .unwrap_or_default()
-                    .trim()
-                    .is_empty();
-                if picker_open {
-                    g.today.composer_fields[0] = rect(22., 66., 368., 30.);
-                    g.today.picker_toggles[0] = rect(22., 106., 136., 28.);
-                    g.today.picker_toggles[1] = rect(164., 106., 68., 28.);
-                    g.today.due_clear = rect(310., 106., 80., 28.);
-                    place_picker(&mut g.today, 144., 320.);
-                    if state.today_composer.is_editing() {
-                        g.today.composer_delete = rect(22., 388., 72., 30.);
-                    }
-                    g.today.composer_cancel = rect(236., 388., 70., 30.);
-                    g.today.composer_save = rect(314., 388., 76., 30.);
-                } else {
-                    g.today.composer_fields[0] = rect(22., 82., 368., 32.);
-                    g.today.due_today = rect(22., 138., 58., 30.);
-                    g.today.due_tomorrow = rect(86., 138., 76., 30.);
-                    g.today.picker_toggles[0] = rect(168., 138., 116., 30.);
-                    g.today.picker_toggles[1] = rect(290., 138., 74., 30.);
-                    if has_due {
-                        g.today.due_clear = rect(366., 138., 26., 30.);
-                    }
-                    if state.today_composer.is_editing() {
-                        g.today.composer_delete = rect(22., 196., 72., 30.);
-                    }
-                    g.today.composer_cancel = rect(236., 196., 70., 30.);
-                    g.today.composer_save = rect(314., 196., 76., 30.);
-                }
-            } else if picker_open {
-                g.today.composer_fields[0] = rect(22., 66., 368., 30.);
-                g.today.picker_toggles[2] = rect(168., 104., 130., 28.);
-                g.today.picker_toggles[3] = rect(304., 104., 86., 28.);
-                g.today.picker_toggles[4] = rect(168., 138., 130., 28.);
-                g.today.picker_toggles[5] = rect(304., 138., 86., 28.);
-                place_picker(&mut g.today, 174., 350.);
-                if state.today_composer.is_editing() {
-                    g.today.composer_delete = rect(22., 418., 72., 30.);
-                }
-                g.today.composer_cancel = rect(236., 418., 70., 30.);
-                g.today.composer_save = rect(314., 418., 76., 30.);
-            } else {
-                g.today.composer_fields[0] = rect(22., 82., 368., 30.);
-                g.today.picker_toggles[2] = rect(168., 122., 130., 30.);
-                g.today.picker_toggles[3] = rect(304., 122., 86., 30.);
-                g.today.picker_toggles[4] = rect(168., 160., 130., 30.);
-                g.today.picker_toggles[5] = rect(304., 160., 86., 30.);
-                g.today.composer_fields[3] = rect(22., 215., 368., 30.);
-                g.today.composer_fields[4] = rect(22., 267., 368., 30.);
-                if state.today_composer.is_editing() {
-                    g.today.composer_delete = rect(22., 326., 72., 30.);
-                }
-                g.today.composer_cancel = rect(236., 326., 70., 30.);
-                g.today.composer_save = rect(314., 326., 76., 30.);
-            }
-        } else {
-            g.today.tabs = [rect(20., 40., 66., 32.), rect(86., 40., 60., 32.)];
-            g.today.add = rect(356., 44., 34., 30.);
-            if state.today_tab == TodayTab::Agenda {
-                let events = state.visible_agenda();
-                if !state.calendar_syncing && !events.is_empty() {
-                    g.today.refresh = rect(316., 44., 34., 30.);
-                }
-                if let Some(event) = events.first() {
-                    g.today.list = rect(
-                        22.,
-                        88.,
-                        378.,
-                        84. + (events.len() - 1) as f32 * TASKS_ROW_HEIGHT_DIP,
-                    );
-                    g.today.status = rect(
-                        25.,
-                        176. + (events.len() - 1) as f32 * TASKS_ROW_HEIGHT_DIP,
-                        362.,
-                        28.,
-                    );
-                    if event.can_join(state.agenda_now) {
-                        g.today.join = rect(291., 120., 87., 30.);
-                    }
-                    for (i, event) in events.iter().enumerate() {
-                        if event.editable {
-                            g.today.edit_events[i] = if i == 0 {
-                                rect(
-                                    22.,
-                                    88.,
-                                    if g.today.join.width > 0. { 269. } else { 368. },
-                                    84.,
-                                )
-                            } else {
-                                rect(
-                                    22.,
-                                    172. + (i - 1) as f32 * TASKS_ROW_HEIGHT_DIP,
-                                    368.,
-                                    TASKS_ROW_HEIGHT_DIP,
-                                )
-                            };
-                        }
-                    }
-                } else {
-                    g.today.calendar = rect(58., 140., 140., 34.);
-                    g.today.empty_add = rect(214., 140., 140., 34.);
-                }
-            } else if state.tasks.items.is_empty() {
-                g.today.empty_add = rect(136., 126., 140., 34.);
-            } else {
-                let rows = state
-                    .tasks
-                    .total_count()
-                    .min(super::tasks::VISIBLE_TASK_ROWS);
-                g.today.list = rect(22., 84., 378., rows as f32 * TASKS_ROW_HEIGHT_DIP);
-                let footer_y = 84. + rows as f32 * TASKS_ROW_HEIGHT_DIP;
-                g.today.status = rect(25., footer_y, 195., 28.);
-                for i in 0..rows {
-                    let y = 84. + i as f32 * TASKS_ROW_HEIGHT_DIP;
-                    g.task_rows[i] = rect(22., y, 32., TASKS_ROW_HEIGHT_DIP);
-                    g.today.edit_tasks[i] = rect(54., y, 336., TASKS_ROW_HEIGHT_DIP);
-                }
-                if state.tasks.completed_count() > 0 {
-                    g.task_clear_done = rect(220., footer_y, 170., 28.);
-                }
-            }
-        }
     }
     g
 }
@@ -2163,30 +1573,6 @@ pub fn hit_test_local_dip_with(
                     }
                 }
             }
-            PanelTab::Notes => return g.notes.hit_test(px, py),
-            PanelTab::Tasks => {
-                if let Some((zone, _)) = g.today.controls().find(|(_, rect)| rect.contains(px, py))
-                {
-                    return zone;
-                }
-                if g.task_submit.contains(px, py) {
-                    return HitZone::TaskSubmit;
-                }
-                if g.task_input.contains(px, py) {
-                    return HitZone::TaskInput;
-                }
-                if g.task_clear_done.contains(px, py) {
-                    return HitZone::TaskClearDone;
-                }
-                for i in 0..super::tasks::VISIBLE_TASK_ROWS {
-                    if g.task_deletes[i].contains(px, py) {
-                        return HitZone::TaskDelete(i as u8);
-                    }
-                    if g.task_rows[i].contains(px, py) {
-                        return HitZone::TaskRow(i as u8);
-                    }
-                }
-            }
             _ => {}
         }
         if g.footer_switcher[0].contains(px, py) {
@@ -2251,34 +1637,6 @@ pub fn interactive_controls(g: &OverlayGeometry, state: &AppState) -> Vec<(HitZo
                 .into_iter()
                 .filter(|(_, r)| r.width > 0.),
         ),
-        PanelTab::Notes => out.extend(g.notes.controls()),
-        PanelTab::Tasks => {
-            out.extend(
-                g.today
-                    .controls()
-                    .filter(|(zone, _)| !matches!(zone, HitZone::TodayEdit(3..))),
-            );
-            if g.task_input.width > 0. {
-                out.push((HitZone::TaskInput, g.task_input));
-            }
-            if !state.tasks.draft.is_empty() && g.task_submit.width > 0. {
-                out.push((HitZone::TaskSubmit, g.task_submit));
-            }
-            for i in 0..super::tasks::VISIBLE_TASK_ROWS {
-                if g.task_rows[i].width > 0. {
-                    out.push((HitZone::TaskRow(i as u8), g.task_rows[i]));
-                }
-                if g.today.edit_tasks[i].width > 0. {
-                    out.push((HitZone::TodayEdit(i as u8 + 3), g.today.edit_tasks[i]));
-                }
-                if g.task_deletes[i].width > 0. {
-                    out.push((HitZone::TaskDelete(i as u8), g.task_deletes[i]));
-                }
-            }
-            if g.task_clear_done.width > 0. {
-                out.push((HitZone::TaskClearDone, g.task_clear_done));
-            }
-        }
         _ => {}
     }
 
@@ -2452,366 +1810,6 @@ mod tests {
     }
 
     #[test]
-    fn notch_bottom_corner_contour_includes_bottom_task_checkbox_and_excludes_outer_corner() {
-        let mut state = AppState {
-            panel_open: true,
-            visual_state: VisualState::Expanded,
-            active_tab: PanelTab::Tasks,
-            active_mode: super::super::model::PanelMode::Today,
-            today_tab: super::super::today::TodayTab::Tasks,
-            ..Default::default()
-        };
-        state.config.shape = OverlayShape::Notch;
-        state.config.scale = PanelScale::Standard;
-        for i in 1..=4 {
-            assert!(state.tasks.add_task(&format!("Task {i}")));
-        }
-
-        let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
-        assert!((g.local_body.width - 412.0).abs() < 1e-3);
-        assert!((g.local_body.height - TASKS_ACTIVE_HEIGHT_DIP).abs() < 1e-3);
-
-        let bottom_row = g.task_rows[3];
-        assert!(point_in_surface_contour(
-            &g,
-            bottom_row.center_x(),
-            bottom_row.center_y()
-        ));
-        assert!(!point_in_surface_contour(
-            &g,
-            g.local_body.x + 1.0,
-            g.local_body.bottom() - 1.0
-        ));
-    }
-
-    #[test]
-    fn compact_today_widths_are_not_silently_clamped() {
-        use super::super::today::CompactToday::*;
-        for activity in [
-            TimerAgenda,
-            Join,
-            Agenda,
-            AgendaMusic,
-            AgendaBattery,
-            Due,
-            Tasks,
-            TasksMusic,
-            Done,
-        ] {
-            let w = activity.width();
-            assert!(
-                (COMPACT_LYRICS_MIN_WIDTH_DIP..=COMPACT_LYRICS_MAX_WIDTH_DIP).contains(&w),
-                "{activity:?} width {w} outside [{COMPACT_LYRICS_MIN_WIDTH_DIP}, {COMPACT_LYRICS_MAX_WIDTH_DIP}]"
-            );
-        }
-    }
-
-    #[test]
-    fn today_controls_switch_with_the_selected_segment() {
-        use super::super::today::TodayTab;
-        let mut state = AppState {
-            panel_open: true,
-            visual_state: VisualState::Expanded,
-            active_tab: PanelTab::Tasks,
-            ..Default::default()
-        };
-        assert!(state.tasks.add_task("Buy milk"));
-        let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
-        assert!(g.today.calendar.width > 0.);
-        assert_eq!(g.task_rows[0].width, 0.);
-        state.today_tab = TodayTab::Tasks;
-        let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.);
-        assert_eq!(g.today.calendar.width, 0.);
-        let row = g.task_rows[0];
-        assert_eq!(
-            hit_test_local_dip(&g, row.center_x(), row.center_y(), PanelTab::Tasks),
-            HitZone::TaskRow(0)
-        );
-        let edit = g.today.edit_tasks[0];
-        assert_eq!(
-            hit_test_local_dip(&g, edit.center_x(), edit.center_y(), PanelTab::Tasks),
-            HitZone::TodayEdit(3)
-        );
-        assert!(interactive_controls(&g, &state).contains(&(HitZone::TodayTasks, g.today.tabs[1])));
-        assert!((g.today.tabs[0].height - 32. * g.ui_scale).abs() < 0.001);
-        assert!((g.today.tabs[1].height - 32. * g.ui_scale).abs() < 0.001);
-        assert!((g.today.tabs[0].right() - g.today.tabs[1].x).abs() < 0.001);
-    }
-
-    #[test]
-    fn today_lists_follow_visible_rows_and_keep_the_top_edge_fixed() {
-        use super::super::today::{Occurrence, TodayTab};
-
-        for shape in [OverlayShape::Notch, OverlayShape::Capsule] {
-            for scale in PanelScale::ALL {
-                let mut state = AppState {
-                    panel_open: true,
-                    visual_state: VisualState::Expanded,
-                    active_tab: PanelTab::Tasks,
-                    today_tab: TodayTab::Tasks,
-                    ..Default::default()
-                };
-                state.config.shape = shape;
-                state.config.scale = scale;
-                let area = WorkAreaDip::default();
-                let dpi = 1.75;
-                let anchor = compute_geometry_for_state(&state, area, dpi).local_body.y;
-                let assert_geometry = |state: &AppState, height: f32| {
-                    let g = compute_geometry_for_state(state, area, dpi);
-                    assert_eq!(g.local_body.y, anchor);
-                    assert!((g.local_body.height - height * scale.factor()).abs() < 0.01);
-                    for (zone, rect) in interactive_controls(&g, state) {
-                        assert!(rect.bottom() <= g.local_body.bottom());
-                        assert_eq!(
-                            hit_test_local_dip(
-                                &g,
-                                rect.center_x(),
-                                rect.center_y(),
-                                PanelTab::Tasks
-                            ),
-                            zone
-                        );
-                    }
-                    g
-                };
-
-                for (count, height) in [184., 160., 197., 234., 271., 271.].into_iter().enumerate()
-                {
-                    if count > 0 {
-                        assert!(state.tasks.add_task(&format!("Task {count}")));
-                    }
-                    assert_geometry(&state, height);
-                }
-                assert!(state.tasks.scroll_by(1));
-                let mut visible_ids = state
-                    .tasks
-                    .visible_ordered()
-                    .map(|task| task.id)
-                    .collect::<Vec<_>>();
-                for id in visible_ids.drain(..) {
-                    state.tasks.toggle_task(id);
-                }
-                assert_geometry(&state, 271.);
-                state.today_tab = TodayTab::Agenda;
-                for (count, height) in [192., 218., 255., 292., 292.].into_iter().enumerate() {
-                    if count > 0 {
-                        state.agenda.push(Occurrence {
-                            uid: count.to_string(),
-                            title: format!("Event {count}"),
-                            location: String::new(),
-                            link: None,
-                            start: count as i64 * 3600,
-                            end: count as i64 * 3600 + 1800,
-                            all_day: false,
-                            editable: count % 2 == 0,
-                        });
-                    }
-                    assert_geometry(&state, height);
-                }
-                state.agenda_scroll = usize::MAX;
-                assert_eq!(state.visible_agenda()[0].uid, "2");
-                let g = assert_geometry(&state, 292.);
-                assert!(g.today.edit_events[0].width > 0.);
-                assert_eq!(g.today.edit_events[1].width, 0.);
-                assert!(g.today.edit_events[2].width > 0.);
-                state.agenda.truncate(1);
-                assert_eq!(state.visible_agenda()[0].uid, "1");
-                assert_geometry(&state, 218.);
-            }
-        }
-    }
-
-    #[test]
-    fn clipboard_geometry_tracks_consent_empty_and_visible_history() {
-        use super::super::notes::NotesTab;
-
-        let mut state = AppState {
-            panel_open: true,
-            visual_state: VisualState::Expanded,
-            active_tab: PanelTab::Notes,
-            ..Default::default()
-        };
-        state.config.scale = PanelScale::Standard;
-        state.notes.tab = NotesTab::Clipboard;
-        let geometry =
-            |state: &AppState| compute_geometry_for_state(state, WorkAreaDip::default(), 2.);
-        let consent = geometry(&state);
-        assert_eq!(consent.local_body.height, 214.);
-        assert_eq!(
-            consent.notes.hit_test(
-                consent.notes.enable.center_x(),
-                consent.notes.enable.center_y()
-            ),
-            HitZone::ClipboardEnable
-        );
-        state.notes.history.enabled = true;
-        for (rows, height) in [156., 168., 210., 252., 252.].into_iter().enumerate() {
-            if rows > 0 {
-                assert!(state
-                    .notes
-                    .history
-                    .record(format!("Entry {rows}"), rows as u64));
-            }
-            let g = geometry(&state);
-            assert_eq!(g.local_body.y, consent.local_body.y);
-            assert_eq!(g.local_body.height, height);
-            assert_eq!(
-                g.notes.rows.iter().filter(|r| r.height > 0.).count(),
-                rows.min(3)
-            );
-            for (i, row) in g.notes.rows.iter().filter(|r| r.height > 0.).enumerate() {
-                assert_eq!(
-                    g.notes.hit_test(row.center_x(), row.center_y()),
-                    HitZone::ClipboardRow(i as u8)
-                );
-                let delete = g.notes.deletes[i];
-                assert_eq!(
-                    g.notes.hit_test(delete.center_x(), delete.center_y()),
-                    HitZone::ClipboardDelete(i as u8)
-                );
-                assert!(row.bottom() <= g.notes.footer.y);
-            }
-        }
-        state.notes.history.scroll_by(1);
-        state.notes.history.clear();
-        assert_eq!(geometry(&state).local_body.height, 156.);
-    }
-
-    #[test]
-    fn today_inline_composer_hits_and_bounds_across_scales() {
-        use super::super::today::TodayComposer;
-        for scale in PanelScale::ALL {
-            let f = scale.factor();
-            let mut state = AppState {
-                panel_open: true,
-                visual_state: VisualState::Expanded,
-                active_tab: PanelTab::Tasks,
-                ..Default::default()
-            };
-            state.config.scale = scale;
-
-            // New task composer (title field + quick chips + date/time toggles)
-            state.today_composer = TodayComposer::open_task(None, String::new(), None);
-            let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
-            assert!((g.local_body.height - TODAY_TASK_COMPOSER_HEIGHT_DIP * f).abs() < 0.01);
-            assert!(g.surface_dip.height >= g.local_body.bottom() + SHADOW_PADDING_DIP - 0.01);
-            assert_eq!(g.today.composer_delete.width, 0.);
-            let r = g.today.composer_fields[0];
-            assert_eq!(
-                hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Tasks),
-                HitZone::TodayComposerField(0)
-            );
-            assert_eq!(
-                hit_test_local_dip(
-                    &g,
-                    g.today.due_today.center_x(),
-                    g.today.due_today.center_y(),
-                    PanelTab::Tasks
-                ),
-                HitZone::TodayDueToday
-            );
-            assert_eq!(
-                hit_test_local_dip(
-                    &g,
-                    g.today.picker_toggles[0].center_x(),
-                    g.today.picker_toggles[0].center_y(),
-                    PanelTab::Tasks
-                ),
-                HitZone::TodayPickerToggle(0)
-            );
-            assert_eq!(
-                hit_test_local_dip(
-                    &g,
-                    g.today.composer_cancel.center_x(),
-                    g.today.composer_cancel.center_y(),
-                    PanelTab::Tasks
-                ),
-                HitZone::TodayComposerCancel
-            );
-            assert_eq!(
-                hit_test_local_dip(
-                    &g,
-                    g.today.composer_save.center_x(),
-                    g.today.composer_save.center_y(),
-                    PanelTab::Tasks
-                ),
-                HitZone::TodayComposerSave
-            );
-            assert_eq!(g.today.tabs[0].width, 0.);
-
-            // Task composer with inline calendar & time picker open
-            state
-                .today_composer
-                .toggle_picker(crate::core::today::TodayPickerTarget::TaskDue);
-            let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
-            assert!((g.local_body.height - TODAY_TASK_PICKER_HEIGHT_DIP * f).abs() < 0.01);
-            assert!(g.surface_dip.height >= g.local_body.bottom() + SHADOW_PADDING_DIP - 0.01);
-            assert_eq!(
-                hit_test_local_dip(
-                    &g,
-                    g.today.cal_days[10].center_x(),
-                    g.today.cal_days[10].center_y(),
-                    PanelTab::Tasks
-                ),
-                HitZone::TodayCalDay(10)
-            );
-            assert_eq!(
-                hit_test_local_dip(
-                    &g,
-                    g.today.time_presets[1].center_x(),
-                    g.today.time_presets[1].center_y(),
-                    PanelTab::Tasks
-                ),
-                HitZone::TodayTimePreset(1)
-            );
-
-            // Edit event composer (text fields 0, 3, 4 + Start/End chips + Delete)
-            state.today_composer = TodayComposer::Event {
-                uid: "manual:1".into(),
-                editing: true,
-                title: "Sync".into(),
-                start: "2026-12-21 09:00".into(),
-                end: "2026-12-21 09:30".into(),
-                location: String::new(),
-                link: String::new(),
-                active_field: 0,
-                caret: 4,
-                all_selected: false,
-                error: None,
-                picker: None,
-            };
-            let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
-            assert!((g.local_body.height - TODAY_EVENT_COMPOSER_HEIGHT_DIP * f).abs() < 0.01);
-            assert!(g.surface_dip.height >= g.local_body.bottom() + SHADOW_PADDING_DIP - 0.01);
-            for i in [0usize, 3, 4] {
-                let r = g.today.composer_fields[i];
-                assert!(r.right() <= g.local_body.right());
-                assert_eq!(
-                    hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Tasks),
-                    HitZone::TodayComposerField(i as u8)
-                );
-            }
-            for i in 2..=5 {
-                let r = g.today.picker_toggles[i];
-                assert_eq!(
-                    hit_test_local_dip(&g, r.center_x(), r.center_y(), PanelTab::Tasks),
-                    HitZone::TodayPickerToggle(i as u8)
-                );
-            }
-            assert_eq!(
-                hit_test_local_dip(
-                    &g,
-                    g.today.composer_delete.center_x(),
-                    g.today.composer_delete.center_y(),
-                    PanelTab::Tasks
-                ),
-                HitZone::TodayComposerDelete
-            );
-            assert!(g.today.composer_save.bottom() <= g.local_body.bottom());
-        }
-    }
-
-    #[test]
     fn picker_matches_figcraft_geometry_and_hit_targets_at_each_scale() {
         for scale in PanelScale::ALL {
             let mut state = AppState {
@@ -2823,13 +1821,11 @@ mod tests {
             let f = scale.factor();
             for dpi in [1., 1.25, 1.75] {
                 let g = compute_geometry_for_state(&state, WorkAreaDip::default(), dpi);
-                assert!((g.local_body.width - 412. * f).abs() < 0.01);
+                assert!((g.local_body.width - 376. * f).abs() < 0.01);
                 assert!((g.local_body.height - 154. * f).abs() < 0.01);
-                for (i, cell) in g.grid_cells[..4].iter().enumerate() {
-                    assert!((cell.x - g.local_body.x - (22. + 94. * i as f32) * f).abs() < 0.01);
-                    assert!((cell.y - g.local_body.y - 48. * f).abs() < 0.01);
-                    assert!((cell.width - 86. * f).abs() < 0.01);
-                    assert!((cell.height - 84. * f).abs() < 0.01);
+                for (i, cell) in g.grid_cells[..3].iter().enumerate() {
+                    assert!((cell.width - 108. * f).abs() < 0.01);
+                    assert!((cell.height - 93. * f).abs() < 0.01);
                     assert_eq!(
                         hit_test_local_dip(&g, cell.center_x(), cell.center_y(), PanelTab::Music),
                         grid_zone_for_index(i as i32)

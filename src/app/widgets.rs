@@ -85,33 +85,6 @@ pub fn snapshot_with_target(
         },
         shape: c.shape as i32,
         active_tab: s.active_tab as i32,
-        tasks: s.tasks.clone(),
-        compact_today: s.compact_today(),
-        today: target.today,
-        today_tab: s.today_tab,
-        today_composer: s.today_composer.clone(),
-        agenda: if s.visual_state == VisualState::Expanded && s.active_tab == PanelTab::Tasks {
-            s.visible_agenda().to_vec()
-        } else {
-            s.agenda
-                .iter()
-                .take(crate::core::layout::AGENDA_VISIBLE_ROWS)
-                .cloned()
-                .collect()
-        },
-        agenda_scroll: s.agenda_scroll.min(s.agenda_max_scroll()),
-        agenda_max_scroll: s.agenda_max_scroll(),
-        agenda_now: s.agenda_now,
-        calendar_syncing: s.calendar_syncing,
-        calendar_status: s.calendar_status,
-        calendar_synced_at: s.calendar_synced_at,
-        notes: s.notes_visible().then(|| crate::ui::view_model::NotesView {
-            state: s.notes.clone(),
-            rects: target.notes,
-            body: target_body,
-            now_ms: now,
-            keyboard_focus: HitZone::Outside,
-        }),
         canvas_w: target.surface_dip.width,
         canvas_h: target.surface_dip.height,
         body_x: body.x,
@@ -492,18 +465,9 @@ pub fn project_update_ui(
     }
 }
 
-#[cfg(test)]
 pub fn settings_with_update(
     c: &AppConfig,
     update: &crate::platform::updater::UpdateStatus,
-) -> SettingsState {
-    settings_with_state(c, update, CalendarSettingsState::default())
-}
-
-pub fn settings_with_state(
-    c: &AppConfig,
-    update: &crate::platform::updater::UpdateStatus,
-    calendar: CalendarSettingsState,
 ) -> SettingsState {
     let monitors = refresh_monitors()
         .into_iter()
@@ -544,7 +508,7 @@ pub fn settings_with_state(
         lyrics_online_enabled: c.lyrics_online_enabled,
         monitor_device: c.monitor_device.clone(),
         monitors,
-        hover_open_delay_ms: DEFAULT_HOVER_OPEN_DELAY_MS,
+        hover_open_delay_ms: normalize_hover_open_delay_ms(c.hover_open_delay_ms),
         open_mode: c.open_mode,
         auto_hide_fullscreen: c.auto_hide_fullscreen,
         auto_hide_maximized: c.auto_hide_maximized,
@@ -560,7 +524,6 @@ pub fn settings_with_state(
         has_new_changelog,
         available_update_version,
         available_update_notes,
-        calendar,
         labels,
     }
 }
@@ -596,7 +559,7 @@ pub fn setting_event(a: SettingsAction, c: &AppConfig) -> Option<AppEvent> {
         A::SetAutoCheckUpdates(v) => SetAutoCheckUpdates(v),
         A::SetLyricsEnabled(v) if v != c.lyrics_enabled => ToggleLyricsClicked,
         A::SetMonitorDevice(dev) => SetMonitorDevice(dev),
-        A::SetHoverOpenDelayMs(_) => SetHoverOpenDelayMs(DEFAULT_HOVER_OPEN_DELAY_MS),
+        A::SetHoverOpenDelayMs(ms) => SetHoverOpenDelayMs(normalize_hover_open_delay_ms(ms)),
         A::SetOpenMode(mode) => SetOpenMode(mode),
         A::SetAutoHideFullscreen(v) => SetAutoHideFullscreen(v),
         A::SetAutoHideMaximized(v) => SetAutoHideMaximized(v),
@@ -854,16 +817,6 @@ mod tests {
         assert!(setting_event(SettingsAction::OpenRepo, &cfg).is_none());
         assert!(setting_event(SettingsAction::OpenChangelog, &cfg).is_none());
         assert!(setting_event(SettingsAction::MarkChangelogSeen, &cfg).is_none());
-        assert!(setting_event(
-            SettingsAction::SetCalendarUrl("https://example.test/a.ics".into()),
-            &cfg
-        )
-        .is_none());
-        assert!(setting_event(SettingsAction::RemoveCalendarUrl, &cfg).is_none());
-        assert!(setting_event(SettingsAction::SetCalendarAutoSync(true), &cfg).is_none());
-        assert!(setting_event(SettingsAction::SyncCalendarNow, &cfg).is_none());
-        assert!(setting_event(SettingsAction::ImportCalendarIcs, &cfg).is_none());
-        assert!(setting_event(SettingsAction::ClearImportedCalendarEvents, &cfg).is_none());
         assert!(setting_event(SettingsAction::Close, &cfg).is_none());
         assert_eq!(
             setting_event(SettingsAction::SetOpenMode(IslandOpenMode::Click), &cfg),

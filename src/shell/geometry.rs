@@ -5,15 +5,14 @@
 
 pub use crate::core::layout::{
     compute_geometry, compute_geometry_ext, hit_test_local_dip, hit_test_local_dip_with,
-    interactive_controls, point_in_rounded_rect, point_in_surface_contour, tasks_panel_height_dip,
-    HitZone, OverlayGeometry, PanelLayoutVariant, RectDip, RectPx, StateMetricsDip, WorkAreaDip,
+    interactive_controls, point_in_rounded_rect, point_in_surface_contour, HitZone,
+    OverlayGeometry, PanelLayoutVariant, RectDip, RectPx, StateMetricsDip, WorkAreaDip,
     CAPSULE_TOP_GAP_DIP, COMPACT_HEIGHT_DIP, COMPACT_LYRICS_MAX_WIDTH_DIP,
     COMPACT_LYRICS_MIN_WIDTH_DIP, COMPACT_MUSIC_WIDTH_DIP, COMPACT_TITLE_MAX_WIDTH_DIP,
     COVER_COMPACT_DIP, COVER_EXPANDED_DIP, EXPANDED_RADIUS_DIP, EXPANDED_WIDTH_DIP,
     GENERAL_PANEL_HEIGHT_DIP, HUD_HEIGHT_DIP, HUD_WIDTH_DIP, IDLE_WIDTH_DIP, MIN_BUTTON_TARGET_DIP,
     MUSIC_LYRICS_HEIGHT_DIP, MUSIC_PANEL_HEIGHT_DIP, NOTCH_EXPANDED_SHOULDER_DIP,
-    NOTCH_SHOULDER_DIP, SHADOW_PADDING_DIP, TASKS_ACTIVE_HEIGHT_DIP, TASKS_ALL_DONE_HEIGHT_DIP,
-    TASKS_BASE_HEIGHT_DIP, TASKS_EMPTY_HEIGHT_DIP, TASKS_ROW_HEIGHT_DIP, TASKS_WIDTH_DIP,
+    NOTCH_SHOULDER_DIP, SHADOW_PADDING_DIP,
 };
 
 use crate::core::model::{AppState, VisualState};
@@ -37,13 +36,8 @@ pub fn compute_geometry_for_state_with_width(
     } else {
         compact_width
     };
-    let mut geometry = crate::core::layout::compute_geometry_with_note_measurement(
-        state,
-        area,
-        dpi,
-        width,
-        |text_width| crate::ui::note_layout::measured_height(&state.notes.text, text_width),
-    );
+    let mut geometry =
+        crate::core::layout::compute_geometry_for_state_with_width(state, area, dpi, width);
     if state.visual_state == VisualState::Expanded
         && state.active_tab == crate::core::model::PanelTab::Time
         && area.width <= 400.
@@ -54,66 +48,7 @@ pub fn compute_geometry_for_state_with_width(
     if state.visual_state == VisualState::Hud {
         decision_action_geometry(&mut geometry, state, area.width);
     }
-    adjust_typographic_tab_hits(&mut geometry, state);
     geometry
-}
-
-/// Body-relative `(x, width)` spans for a two-item typographic tab bar
-/// (14 DIP, measured at active weight 600 so switching tabs never reflows).
-pub(crate) fn typographic_tab_spans(labels: [&str; 2]) -> [(f32, f32); 2] {
-    let w = |text: &str| {
-        measure_weighted(text, 14., 600)
-            .unwrap_or_else(|_| text.chars().count() as f32 * 8.2)
-            .ceil()
-            .max(24.)
-    };
-    let w0 = w(labels[0]);
-    let w1 = w(labels[1]);
-    [(24., w0), (24. + w0 + 12., w1)]
-}
-
-fn adjust_typographic_tab_hits(geometry: &mut OverlayGeometry, state: &AppState) {
-    use crate::core::model::{Language, PanelTab};
-    let f = geometry.ui_scale;
-    let body = geometry.local_body;
-    let split = |spans: [(f32, f32); 2]| -> [RectDip; 2] {
-        let [(x0, w0), (x1, w1)] = spans;
-        let mid = x0 + w0 + 6.;
-        let left = (x0 - 4.).max(0.);
-        [
-            RectDip {
-                x: body.x + left * f,
-                y: body.y + 40. * f,
-                width: (mid - left) * f,
-                height: 32. * f,
-            },
-            RectDip {
-                x: body.x + mid * f,
-                y: body.y + 40. * f,
-                width: (x1 + w1 + 8. - mid) * f,
-                height: 32. * f,
-            },
-        ]
-    };
-    if state.notes_visible() {
-        let labels = crate::core::i18n::notes_strings(state.config.language);
-        geometry.notes.tabs = split(typographic_tab_spans([
-            labels.note_tab,
-            labels.clipboard_tab,
-        ]));
-    }
-    if state.visual_state == VisualState::Expanded
-        && state.active_tab == PanelTab::Tasks
-        && !state.mode_grid_open
-        && !state.today_composer.is_open()
-    {
-        let tasks_label = if state.config.language == Language::Id {
-            "Tugas"
-        } else {
-            "Tasks"
-        };
-        geometry.today.tabs = split(typographic_tab_spans(["Agenda", tasks_label]));
-    }
 }
 /// Auto-hug compact width measurement for ALL compact states at 36 DIP height
 /// (body width excluding notch shoulders, scaled by `state.config.scale.factor()`).
@@ -147,13 +82,6 @@ pub fn estimate_compact_width_dip(state: &AppState) -> f32 {
 
     if state.visual_state != VisualState::CompactMusic {
         return 0.;
-    }
-
-    // Let compact Today activities keep their dedicated measured widths when active.
-    if let Some(today) = state.compact_today() {
-        if !state.timer.running {
-            return today.width() * f;
-        }
     }
 
     let media_playing = state.media.as_ref().is_some_and(|m| m.playing);

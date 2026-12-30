@@ -29,10 +29,6 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
                 } else if u.active_tab == 1 {
                     build_expanded_time(&mut b, u);
                     build_footer_switcher(&mut b, u);
-                } else if u.active_tab == 3 {
-                    super::today::build(&mut b, u);
-                } else if u.active_tab == crate::core::model::PanelTab::Notes as i32 {
-                    super::notes::build(&mut b, u);
                 } else {
                     build_expanded_music(&mut b, u);
                     build_footer_switcher(&mut b, u);
@@ -63,11 +59,6 @@ pub(super) fn build_full_scene(u: &UiState) -> Vec<SceneItem> {
                     | ElementId::DoneAction(_)
                     | ElementId::DoneLabel(_)
                     | ElementId::HudAvatarContent
-                    | ElementId::TaskRowCheck(_)
-                    | ElementId::TodayIcon(_)
-                    | ElementId::TodayLabel(_)
-                    | ElementId::TodayPlate(_)
-                    | ElementId::TodayTabSelected
                     | ElementId::ModeGridTile(_)
                     | ElementId::ModeGridIcon(_)
                     | ElementId::ModeGridLabel(_)
@@ -159,238 +150,7 @@ pub(super) fn mood(u: &UiState) -> Mood {
     }
 }
 
-fn build_compact_today(
-    b: &mut SceneBuilder,
-    u: &UiState,
-    activity: crate::core::today::CompactToday,
-) {
-    use crate::core::today::{local_label, CompactToday::*};
-    let f = u.layout.ui_scale;
-    let p = WidgetPalette::for_skin(u.skin.is_light());
-    let tr = |en, id| if u.indonesian { id } else { en };
-    let next = u
-        .agenda
-        .iter()
-        .filter(|event| event.start - u.agenda_now <= 86400)
-        .min_by_key(|event| {
-            (
-                !event.can_join(u.agenda_now),
-                event.all_day,
-                event.start,
-                event.end,
-            )
-        })
-        .or_else(|| u.agenda.first());
-    let progress = (u.tasks.progress_ratio() * 100.).round() as u8;
-    let task_count = format!("{}/{}", u.tasks.completed_count(), u.tasks.total_count());
-    let remaining = |secs: i64| {
-        if secs <= 0 {
-            tr("Now", "Kini").into()
-        } else if secs <= 3600 {
-            format!("{}{}", (secs + 59) / 60, tr("m", " mnt"))
-        } else if secs <= 86400 {
-            format!("{}{}", (secs + 3599) / 3600, tr("h", " j"))
-        } else {
-            format!("{}{}", (secs + 86399) / 86400, tr("d", " hr"))
-        }
-    };
-    let light = u.skin.is_light();
-    let danger = if light {
-        (192, 47, 43, 255)
-    } else {
-        (232, 91, 87, 255)
-    };
-    let mut trailing_color = p.secondary;
-    let (icon, color, text, trailing) = match activity {
-        TimerAgenda => (
-            GlyphKind::Ring(u.timer_progress),
-            if light {
-                if u.break_mode {
-                    (18, 119, 75, 255)
-                } else {
-                    (170, 80, 0, 255)
-                }
-            } else if u.break_mode {
-                POMO_GREEN
-            } else {
-                POMO_AMBER
-            },
-            u.timer_text.clone(),
-            next.map(|e| local_label(e.start, "%H:%M"))
-                .unwrap_or_default(),
-        ),
-        Join | Agenda | AgendaMusic | AgendaBattery => {
-            let Some(event) = next else { return };
-            let started = event.start <= u.agenda_now;
-            let when = if event.all_day {
-                tr("All day", "Seharian").into()
-            } else if started {
-                remaining(event.end - u.agenda_now)
-            } else {
-                remaining(event.start - u.agenda_now)
-            };
-            let content = if activity == Join || started {
-                event.title.clone()
-            } else {
-                local_label(event.start, "%H:%M")
-            };
-            let paired = matches!(activity, AgendaMusic | AgendaBattery);
-            (
-                if activity == Join {
-                    GlyphKind::MeetingCamera
-                } else {
-                    GlyphKind::Calendar
-                },
-                if started { p.green } else { p.primary },
-                if paired {
-                    format!("{content} · {when}")
-                } else {
-                    content
-                },
-                if paired { String::new() } else { when },
-            )
-        }
-        Due => {
-            let Some(task) = u
-                .tasks
-                .items
-                .iter()
-                .filter(|t| !t.done && t.due.is_some())
-                .min_by_key(|t| t.due)
-            else {
-                return;
-            };
-            let due = task.due.unwrap_or_default();
-            let due_text = if due < u.agenda_now {
-                trailing_color = danger;
-                tr("Overdue", "Terlambat").into()
-            } else {
-                remaining(due.saturating_sub(u.agenda_now))
-            };
-            (
-                GlyphKind::Flag,
-                if due < u.agenda_now {
-                    danger
-                } else {
-                    p.primary
-                },
-                task.title.clone(),
-                due_text,
-            )
-        }
-        Tasks | TasksMusic | Done => {
-            let icon = if activity == Done {
-                GlyphKind::CheckCircle
-            } else {
-                GlyphKind::TaskRing {
-                    pct: progress,
-                    track_alpha: p.compact_track_alpha,
-                }
-            };
-            let label = if activity == Done {
-                tr("Done", "Selesai").into()
-            } else if activity == TasksMusic {
-                format!("{task_count} {}", tr("tasks", "tugas"))
-            } else {
-                tr("Tasks", "Tugas").into()
-            };
-            (
-                icon,
-                if activity == Done { p.green } else { p.primary },
-                label,
-                if activity == TasksMusic {
-                    String::new()
-                } else {
-                    task_count
-                },
-            )
-        }
-    };
-    let icon_s = 17. * f;
-    b.glyph(
-        ElementId::TodayIcon(1),
-        UiRect {
-            x: 26. * f - icon_s * 0.5,
-            y: (u.body_h - icon_s) * 0.5,
-            w: icon_s,
-            h: icon_s,
-        },
-        icon,
-        color,
-        RevealGroup::Shared,
-    );
-    let (leading, trailing_w) = match activity {
-        AgendaMusic | TasksMusic => (36. * f, 36. * f),
-        AgendaBattery => (52. * f, 52. * f),
-        TimerAgenda | Tasks | Done => (52. * f, 52. * f),
-        Agenda | Join => (36. * f, 68. * f),
-        Due => (36. * f, 78. * f),
-    };
-    let (text_size, text_weight) = if activity == TimerAgenda {
-        (16.0 * f, 600)
-    } else {
-        (13.0 * f, 550)
-    };
-    b.text(
-        ElementId::TodayLabel(20),
-        UiRect {
-            x: leading,
-            y: 0.,
-            w: (u.body_w - leading - trailing_w).max(1.),
-            h: u.body_h,
-        },
-        text,
-        text_size,
-        text_weight,
-        p.primary,
-        TextAlign::Center,
-        false,
-        RevealGroup::Shared,
-    );
-    if activity == AgendaBattery {
-        let pct_col = if light {
-            (18, 105, 61, 255)
-        } else {
-            (68, 217, 143, 255)
-        };
-        b.text(
-            ElementId::TodayLabel(21),
-            UiRect {
-                x: u.body_w - 52. * f,
-                y: 0.,
-                w: 36. * f,
-                h: u.body_h,
-            },
-            format!("{}%", u.battery_pct),
-            12. * f,
-            700,
-            pct_col,
-            TextAlign::Right,
-            false,
-            RevealGroup::Shared,
-        );
-    } else if !trailing.is_empty() {
-        b.text(
-            ElementId::TodayLabel(21),
-            UiRect {
-                x: u.body_w - trailing_w,
-                y: 0.,
-                w: (trailing_w - 16. * f).max(1.),
-                h: u.body_h,
-            },
-            trailing,
-            12. * f,
-            550,
-            trailing_color,
-            TextAlign::Right,
-            false,
-            RevealGroup::Shared,
-        );
-    }
-    if matches!(activity, AgendaMusic | TasksMusic) {
-        waveform(b, u, u.body_w - 26. * f, u.body_h * 0.5, f, 1.0, true);
-    }
-}
+const COMPACT_NUMERAL_OPTICAL_Y_DIP: f32 = -1.0;
 
 fn emit_compact_clock(b: &mut SceneBuilder, cx: f32, body_h: f32, f: f32, clock_text: &str) {
     let (hh, mm) = clock_text.split_once(':').unwrap_or(("00", "00"));
@@ -403,7 +163,7 @@ fn emit_compact_clock(b: &mut SceneBuilder, cx: f32, body_h: f32, f: f32, clock_
             id,
             UiRect {
                 x: cx + dx * f,
-                y: 0.,
+                y: COMPACT_NUMERAL_OPTICAL_Y_DIP * f,
                 w: w * f,
                 h: body_h,
             },
@@ -428,12 +188,6 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         u.has_media || u.playing,
         u.playing,
     );
-    if let Some(activity) = u.compact_today {
-        if !u.timer_running {
-            build_compact_today(b, u, activity);
-            return;
-        }
-    }
 
     // Incoming/active call keeps caller icon + clock
     if u.caller.is_some() {
@@ -475,13 +229,13 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
         let div_x = u.body_w - pad - 12. * f - 8. * f - 1. * f;
         let ring_sz = 18. * f;
         let ring_x = div_x - 8. * f - ring_sz;
-        let time_x = pad + cover_sz + 8. * f;
-        let time_w = (ring_x - 6. * f - time_x).max(28. * f);
+        let time_x = pad + cover_sz + 7. * f;
+        let time_w = (ring_x - 7. * f - time_x).max(28. * f);
         b.text(
             ElementId::TimeMainDisplay,
             UiRect {
                 x: time_x,
-                y: 0.,
+                y: COMPACT_NUMERAL_OPTICAL_Y_DIP * f,
                 w: time_w,
                 h: u.body_h,
             },
@@ -489,7 +243,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
             14. * f,
             600,
             WHITE,
-            TextAlign::Left,
+            TextAlign::Center,
             false,
             RevealGroup::Shared,
         );
@@ -618,7 +372,7 @@ fn build_compact_music(b: &mut SceneBuilder, u: &UiState) {
                 ElementId::TimeMainDisplay,
                 UiRect {
                     x: time_x,
-                    y: 0.,
+                    y: COMPACT_NUMERAL_OPTICAL_Y_DIP * f,
                     w: time_w,
                     h: u.body_h,
                 },
@@ -1454,8 +1208,6 @@ fn widget_icon(kind: i32) -> GlyphKind {
     match kind {
         0 => GlyphKind::PickerMusic,
         1 => GlyphKind::PickerFocus,
-        2 => GlyphKind::Calendar,
-        n if n == crate::core::model::PanelMode::Notes as i32 => GlyphKind::PickerNotes,
         n if n == crate::core::model::PanelMode::ControlCenter as i32 => {
             GlyphKind::PickerControlCenter
         }
@@ -1466,9 +1218,6 @@ fn widget_icon(kind: i32) -> GlyphKind {
 #[derive(Clone, Copy)]
 struct WidgetPalette {
     primary: super::d2d::Rgba,
-    secondary: super::d2d::Rgba,
-    green: super::d2d::Rgba,
-    compact_track_alpha: u8,
     picker_inactive: super::d2d::Rgba,
     picker_hover: super::d2d::Rgba,
     picker_active: super::d2d::Rgba,
@@ -1481,9 +1230,6 @@ impl WidgetPalette {
         if light {
             Self {
                 primary: (25, 25, 31, 255),       // #19191F
-                secondary: (94, 94, 102, 255),    // #5E5E66
-                green: (18, 119, 75, 255),        // #12774B
-                compact_track_alpha: 28,          // #19191F1C
                 picker_inactive: (25, 25, 31, 8), // #19191F08
                 picker_hover: (25, 25, 31, 14),
                 picker_active: (255, 255, 255, 255),
@@ -1492,10 +1238,7 @@ impl WidgetPalette {
             }
         } else {
             Self {
-                primary: (255, 255, 255, 255),   // #FFFFFF
-                secondary: (154, 154, 162, 255), // #9A9AA2
-                green: (48, 209, 88, 255),       // #30D158
-                compact_track_alpha: 32,         // #FFFFFF20
+                primary: (255, 255, 255, 255), // #FFFFFF
                 picker_inactive: (18, 18, 20, 255),
                 picker_hover: (28, 28, 31, 255),
                 picker_active: (41, 41, 45, 255),
@@ -4965,57 +4708,37 @@ mod tests {
             };
             state.config.language = language;
             state.config.scale = PanelScale::Standard;
-            for (mode, tab, id, expected_height) in [
-                (
-                    PanelMode::Music,
-                    PanelTab::Music,
-                    ElementId::NoMediaHint,
-                    178.,
-                ),
-                (
-                    PanelMode::Today,
-                    PanelTab::Tasks,
-                    ElementId::TodayLabel(6),
-                    192.,
-                ),
-                (
-                    PanelMode::Notes,
-                    PanelTab::Notes,
-                    ElementId::NotesPlaceholder,
-                    156.,
-                ),
-            ] {
-                state.active_mode = mode;
-                state.active_tab = tab;
-                state.notes.tab = crate::core::notes::NotesTab::Clipboard;
-                state.notes.history.enabled = true;
-                let g = compute_geometry_for_state(&state, Default::default(), 1.75);
-                let u = snapshot_with_target(&state, &g, &g, 0);
-                assert_eq!(u.body_h, expected_height);
-                let scene = build_full_scene(&u);
-                let label = scene.iter().find(|item| item.id == id).unwrap();
-                let Ink::Text {
-                    text,
-                    size,
-                    weight,
-                    wrap,
-                    ..
-                } = &label.ink
-                else {
-                    panic!("Expected text for {id:?}");
-                };
-                let max_line_w = if *wrap {
-                    label.rect.w * 2.0
-                } else {
-                    label.rect.w
-                };
-                assert!(measure_weighted(text, *size, i32::from(*weight)).unwrap() <= max_line_w);
-                assert!(label.rect.y + label.rect.h <= g.local_body.height);
-                assert!(!scene.iter().any(|item| matches!(
-                    item.id,
-                    ElementId::PlaybackBtnIcon(_) | ElementId::SeekTrack
-                )));
-            }
+            state.active_mode = PanelMode::Music;
+            state.active_tab = PanelTab::Music;
+            let g = compute_geometry_for_state(&state, Default::default(), 1.75);
+            let u = snapshot_with_target(&state, &g, &g, 0);
+            assert_eq!(u.body_h, 178.);
+            let scene = build_full_scene(&u);
+            let label = scene
+                .iter()
+                .find(|item| item.id == ElementId::NoMediaHint)
+                .unwrap();
+            let Ink::Text {
+                text,
+                size,
+                weight,
+                wrap,
+                ..
+            } = &label.ink
+            else {
+                panic!("Expected text for {:?}", ElementId::NoMediaHint);
+            };
+            let max_line_w = if *wrap {
+                label.rect.w * 2.0
+            } else {
+                label.rect.w
+            };
+            assert!(measure_weighted(text, *size, i32::from(*weight)).unwrap() <= max_line_w);
+            assert!(label.rect.y + label.rect.h <= g.local_body.height);
+            assert!(!scene.iter().any(|item| matches!(
+                item.id,
+                ElementId::PlaybackBtnIcon(_) | ElementId::SeekTrack
+            )));
         }
     }
 
@@ -5043,419 +4766,89 @@ mod tests {
     }
 
     #[test]
-    fn today_compact_tasks_can_share_the_island_with_music() {
-        use crate::core::today::CompactToday;
-        let mut u = base_ui(visual_state::COMPACT_MUSIC);
-        u.indonesian = false;
-        u.body_w = CompactToday::TasksMusic.width();
-        u.body_h = 36.;
-        u.tasks.add_task("Task A");
-        u.tasks.add_task("Task B");
-        u.tasks.toggle_task(1);
-        u.has_media = true;
-        u.playing = true;
-        u.compact_today = Some(CompactToday::TasksMusic);
-        let scene = build_full_scene(&u);
-        assert!(scene
-            .iter()
-            .any(|item| matches!(&item.ink, Ink::Text { text, .. } if text == "1/2 tasks")));
-        assert!(scene.iter().any(|item| matches!(
-            &item.ink,
-            Ink::Glyph(GlyphKind::TaskRing { pct: 50, .. }, _)
-        )));
-        u.compact_today = Some(CompactToday::Done);
-        u.tasks.toggle_task(2);
-        let scene = build_full_scene(&u);
-        assert!(scene
-            .iter()
-            .any(|item| matches!(&item.ink, Ink::Glyph(GlyphKind::CheckCircle, _))));
-    }
+    fn compact_digits_are_optically_centered() {
+        for f in [1.0_f32, 1.25_f32] {
+            let expected_y = COMPACT_NUMERAL_OPTICAL_Y_DIP * f;
 
-    #[test]
-    fn today_compact_matches_music_lyrics_timer_and_battery_geometry() {
-        use crate::core::model::SurfaceSkin;
-        use crate::core::today::{CompactToday, Occurrence};
-        use crate::shell::geometry::measure_weighted;
-        let near = |a: f32, b: f32, msg: &str| {
-            assert!((a - b).abs() < 0.01, "{msg}: left={a}, right={b}");
-        };
-        let event = Occurrence {
-            uid: "evt-1".into(),
-            title: "Standup".into(),
-            location: String::new(),
-            link: Some("https://meet.google.com/abc-defg-hij".into()),
-            start: 1_700_000_000,
-            end: 1_700_001_800,
-            all_day: false,
-            editable: false,
-        };
-
-        // Reference Compact Music + Lyrics scene at 1x scale (v2: 3-bar EQ, 12px/500).
-        let mut music_ui = base_ui(visual_state::COMPACT_MUSIC);
-        music_ui.body_w = CompactToday::AgendaMusic.width();
-        music_ui.body_h = 36.;
-        music_ui.has_media = true;
-        music_ui.playing = true;
-        music_ui.lyrics_enabled = true;
-        music_ui.lyrics_status = lyric_status::SYNCED;
-        music_ui.lyrics_line = "Sample lyric".into();
-        let music_scene = build_full_scene(&music_ui);
-        let music_bars: Vec<_> = (0..3u8)
-            .map(|i| {
-                music_scene
-                    .iter()
-                    .find(|it| it.id == ElementId::VisualizerBar(i))
-                    .unwrap()
-                    .rect
-            })
-            .collect();
-        let music_lyric = music_scene
-            .iter()
-            .find(|it| it.id == ElementId::CompactLyric)
-            .unwrap();
-        let (lyric_size, lyric_weight) = match &music_lyric.ink {
-            Ink::Text { size, weight, .. } => (*size, *weight),
-            _ => panic!("expected lyric text"),
-        };
-        assert_eq!(lyric_size, 12.0);
-        assert_eq!(lyric_weight, 500);
-
-        // Reference Compact Timer scene (Focus wins over battery in Gogo v2).
-        let mut timer_ui = base_ui(visual_state::COMPACT_MUSIC);
-        timer_ui.body_w = CompactToday::TimerAgenda.width();
-        timer_ui.body_h = 36.;
-        timer_ui.timer_running = true;
-        timer_ui.timer_text = "24:08".into();
-        let timer_scene = build_full_scene(&timer_ui);
-        assert!(timer_scene.iter().any(|it| it.id == ElementId::MiniRing));
-        let timer_disp = timer_scene
-            .iter()
-            .find(|it| it.id == ElementId::TimeMainDisplay)
-            .unwrap();
-        assert!(matches!(timer_disp.ink, Ink::Text { weight: 600, .. }));
-
-        // Check every CompactToday activity against the Today compact slot geometry.
-        for activity in [
-            CompactToday::TimerAgenda,
-            CompactToday::Join,
-            CompactToday::Agenda,
-            CompactToday::AgendaMusic,
-            CompactToday::AgendaBattery,
-            CompactToday::Due,
-            CompactToday::Tasks,
-            CompactToday::TasksMusic,
-            CompactToday::Done,
-        ] {
-            let mut u = base_ui(visual_state::COMPACT_MUSIC);
-            u.body_w = activity.width();
-            u.body_h = 36.;
-            u.agenda_now = event.start - 600;
-            u.agenda = vec![event.clone()];
-            u.tasks.save_task(None, "Lab DB", Some(event.start - 100));
-            u.has_media = true;
-            u.playing = matches!(
-                activity,
-                CompactToday::AgendaMusic | CompactToday::TasksMusic
-            );
-            u.timer_running = activity == CompactToday::TimerAgenda;
-            u.timer_text = "24:08".into();
-            u.battery_pct = 82;
-            u.show_battery = activity == CompactToday::AgendaBattery;
-            u.compact_today = Some(activity);
-            if activity == CompactToday::Done {
-                u.tasks.toggle_task(1);
-            }
-            let scene = build_full_scene(&u);
-            if activity == CompactToday::TimerAgenda {
-                // Gogo v2 Compact Focus preempts Today compact when a timer is running.
-                assert!(scene.iter().any(|it| it.id == ElementId::MiniRing));
-                assert!(scene.iter().any(|it| it.id == ElementId::TimeMainDisplay));
-                assert!(scene.iter().any(|it| it.id == ElementId::CompactTag));
-                continue;
-            }
-            let icon = scene
+            // Dual Live: centered horizontally with symmetric 7 DIP gaps and optical Y offset.
+            let mut dual = base_ui(visual_state::COMPACT_MUSIC);
+            dual.visible = true;
+            dual.layout.ui_scale = f;
+            dual.body_w = 176. * f;
+            dual.body_h = 36. * f;
+            dual.playing = true;
+            dual.has_media = true;
+            dual.timer_running = true;
+            dual.timer_text = "01:06".into();
+            let dual_scene = build_full_scene(&dual);
+            let cover = dual_scene
                 .iter()
-                .find(|it| it.id == ElementId::TodayIcon(1))
-                .unwrap()
-                .rect;
-            near(icon.w, 17.0, "left icon size matches Today compact slot");
-            near(
-                icon.x + icon.w * 0.5,
-                26.0,
-                "left icon centered at 26.0 DIP",
-            );
-
-            let label = scene
+                .find(|i| i.id == ElementId::Cover)
+                .expect("dual live cover");
+            let time = dual_scene
                 .iter()
-                .find(|it| it.id == ElementId::TodayLabel(20))
-                .unwrap();
-            let (sz, wt) = match &label.ink {
-                Ink::Text { size, weight, .. } => (*size, *weight),
-                _ => panic!("expected primary compact label"),
-            };
-            near(sz, 13.0, "CompactToday font size matches Today spec");
-            assert_eq!(wt, 550, "CompactToday weight matches Today spec");
-
-            if matches!(
-                activity,
-                CompactToday::AgendaMusic | CompactToday::TasksMusic
-            ) {
-                let offset = u.body_w - music_ui.body_w;
-                for (i, ref_bar) in music_bars.iter().enumerate() {
-                    let bar = scene
-                        .iter()
-                        .find(|it| it.id == ElementId::VisualizerBar(i as u8))
-                        .unwrap()
-                        .rect;
-                    near(bar.w, ref_bar.w, "waveform bar width matches Music");
-                    near(bar.h, ref_bar.h, "waveform bar height matches Music");
-                    near(bar.y, ref_bar.y, "waveform bar y matches Music");
-                    // Today centers its 3-bar EQ at body_w - 26; v2 Music uses pad 14 (body_w - 20).
-                    near(
-                        bar.x - offset,
-                        ref_bar.x - 6.0,
-                        "waveform bar x anchored at body_w - 26",
-                    );
+                .find(|i| i.id == ElementId::TimeMainDisplay)
+                .expect("dual live timer");
+            let ring = dual_scene
+                .iter()
+                .find(|i| i.id == ElementId::MiniRing)
+                .expect("dual live ring");
+            assert!(matches!(
+                time.ink,
+                Ink::Text {
+                    align: TextAlign::Center,
+                    ..
                 }
-                near(label.rect.x, 36.0, "music-paired text left inset");
-                near(
-                    u.body_w - (label.rect.x + label.rect.w),
-                    36.0,
-                    "music-paired text right inset",
-                );
-            }
+            ));
+            let left_gap = time.rect.x - (cover.rect.x + cover.rect.w);
+            let right_gap = ring.rect.x - (time.rect.x + time.rect.w);
+            assert!((left_gap - 7.0 * f).abs() < 0.01);
+            assert!((right_gap - 7.0 * f).abs() < 0.01);
+            assert!((left_gap - right_gap).abs() < 0.01);
+            assert!((time.rect.y - expected_y).abs() < 0.001);
 
-            if activity == CompactToday::AgendaBattery {
-                let bat = scene
-                    .iter()
-                    .find(|it| it.id == ElementId::TodayLabel(21))
-                    .unwrap();
-                near(
-                    bat.rect.x,
-                    u.body_w - 52.0,
-                    "AgendaBattery readout anchored at right inset",
-                );
-                near(bat.rect.w, 36.0, "AgendaBattery readout width");
-                assert!(!scene.iter().any(|it| it.id == ElementId::TodayIcon(2)));
+            // Compact Focus: optical Y offset on TimeMainDisplay.
+            let mut focus = base_ui(visual_state::COMPACT_MUSIC);
+            focus.visible = true;
+            focus.layout.ui_scale = f;
+            focus.body_w = 148. * f;
+            focus.body_h = 36. * f;
+            focus.timer_running = true;
+            focus.playing = false;
+            focus.has_media = false;
+            focus.show_battery = false;
+            focus.timer_text = "24:59".into();
+            let focus_scene = build_full_scene(&focus);
+            let focus_time = focus_scene
+                .iter()
+                .find(|i| i.id == ElementId::TimeMainDisplay)
+                .expect("compact focus timer");
+            assert!((focus_time.rect.y - expected_y).abs() < 0.001);
 
-                // Verify light skin matches too.
-                u.skin = SurfaceSkin::WarmPaper;
-                let light_scene = build_full_scene(&u);
-                let light_bat = light_scene
+            // Compact Idle: optical Y offset on ClockDigits and CompactColon.
+            let mut idle = base_ui(visual_state::IDLE);
+            idle.visible = true;
+            idle.layout.ui_scale = f;
+            idle.body_w = 112. * f;
+            idle.body_h = 36. * f;
+            idle.timer_running = false;
+            idle.playing = false;
+            idle.has_media = false;
+            idle.show_battery = false;
+            idle.clock_text = "12:34".into();
+            let idle_scene = build_full_scene(&idle);
+            for id in [
+                ElementId::ClockDigits(true),
+                ElementId::CompactColon,
+                ElementId::ClockDigits(false),
+            ] {
+                let item = idle_scene
                     .iter()
-                    .find(|it| it.id == ElementId::TodayLabel(21))
-                    .unwrap();
-                assert!(matches!(
-                    light_bat.ink,
-                    Ink::Text {
-                        size: 12.0,
-                        weight: 700,
-                        color: (18, 105, 61, 255),
-                        ..
-                    }
-                ));
+                    .find(|i| i.id == id)
+                    .expect("compact idle clock element");
+                assert!((item.rect.y - expected_y).abs() < 0.001);
             }
         }
-
-        // Verify trailing and paired labels fit comfortably in both languages.
-        for (text, size, weight, max_w) in [
-            ("Terlambat", 12.0, 550, 62.0),
-            ("Overdue", 12.0, 550, 62.0),
-            ("Seharian", 12.0, 550, 52.0),
-            ("All day", 12.0, 550, 52.0),
-            ("18 mnt", 12.0, 550, 52.0),
-            ("12/20", 12.0, 550, 36.0),
-            ("100%", 12.0, 700, 36.0),
-            ("12/20 tugas", 13.0, 550, 102.0),
-            ("09:30 · 18 mnt", 13.0, 550, 136.0),
-            ("14:00 · Seharian", 13.0, 550, 112.0),
-            ("24:08", 16.0, 600, 86.0),
-        ] {
-            let w = measure_weighted(text, size, weight).unwrap();
-            assert!(
-                w <= max_w,
-                "label {text:?} ({w:.2} DIP) overflows slot {max_w:.2} DIP"
-            );
-        }
-    }
-
-    #[test]
-    fn expanded_today_matches_notes_segment_and_hig_tokens() {
-        use crate::app::widgets::snapshot_with_target;
-        use crate::core::{
-            layout::{compute_geometry_for_state, WorkAreaDip},
-            model::{
-                AppConfig, AppState, PanelMode, PanelScale, PanelTab, SurfaceSkin, VisualState,
-            },
-            today::TodayTab,
-        };
-        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} != {b}");
-
-        let notes_state = AppState {
-            config: AppConfig {
-                scale: PanelScale::Standard,
-                ..Default::default()
-            },
-            active_mode: PanelMode::Notes,
-            active_tab: PanelTab::Notes,
-            visual_state: VisualState::Expanded,
-            panel_open: true,
-            ..Default::default()
-        };
-        let ng = compute_geometry_for_state(&notes_state, WorkAreaDip::default(), 1.0);
-        let n_scene = build_full_scene(&snapshot_with_target(&notes_state, &ng, &ng, 0));
-        let n_tab0 = n_scene
-            .iter()
-            .find(|i| i.id == ElementId::NotesTabLabel(0))
-            .unwrap()
-            .rect;
-        let n_ind = n_scene
-            .iter()
-            .find(|i| i.id == ElementId::NotesTabSelected)
-            .unwrap()
-            .rect;
-
-        let mut today_state = AppState {
-            config: AppConfig {
-                scale: PanelScale::Standard,
-                ..Default::default()
-            },
-            active_mode: PanelMode::Today,
-            active_tab: PanelTab::Tasks,
-            visual_state: VisualState::Expanded,
-            panel_open: true,
-            ..Default::default()
-        };
-        let tg = compute_geometry_for_state(&today_state, WorkAreaDip::default(), 1.0);
-        let t_scene = build_full_scene(&snapshot_with_target(&today_state, &tg, &tg, 0));
-        let t_tab0 = t_scene
-            .iter()
-            .find(|i| i.id == ElementId::TodayLabel(0))
-            .unwrap()
-            .rect;
-        let t_ind = t_scene
-            .iter()
-            .find(|i| i.id == ElementId::TodayTabSelected)
-            .unwrap()
-            .rect;
-        assert!(!t_scene.iter().any(|i| i.id == ElementId::TodayPlate(0)));
-        assert!(!t_scene.iter().any(|i| i.id == ElementId::TodayPlate(1)));
-        near(t_tab0.x, n_tab0.x);
-        near(t_tab0.y, n_tab0.y);
-        near(t_tab0.h, n_tab0.h);
-        near(t_ind.y, n_ind.y);
-        near(t_ind.w, 18.0);
-        near(t_ind.h, 2.5);
-        near(n_ind.w, 18.0);
-        near(n_ind.h, 2.5);
-        near(t_ind.x, t_tab0.x + (t_tab0.w - 18.0) * 0.5);
-        assert!(matches!(
-            t_scene
-                .iter()
-                .find(|i| i.id == ElementId::TodayTabSelected)
-                .unwrap()
-                .ink,
-            Ink::Pill {
-                fill: (255, 255, 255, 255),
-                radius,
-                border: None,
-                ..
-            } if (radius - 1.25).abs() < 0.01
-        ));
-        assert!(matches!(
-            t_scene
-                .iter()
-                .find(|i| i.id == ElementId::TodayLabel(1))
-                .unwrap()
-                .ink,
-            Ink::Text {
-                size: 14.0,
-                weight: 400,
-                color: (110, 110, 115, 255),
-                ..
-            }
-        ));
-
-        // Empty Agenda primary CTA is high-contrast white/black on OLED.
-        let cta = t_scene
-            .iter()
-            .find(|i| i.id == ElementId::TodayPlate(2))
-            .unwrap();
-        assert!(matches!(
-            cta.ink,
-            Ink::Pill {
-                fill: (255, 255, 255, 255),
-                ..
-            }
-        ));
-        let empty_title = t_scene
-            .iter()
-            .find(|i| i.id == ElementId::TodayLabel(5))
-            .unwrap();
-        assert!(matches!(
-            empty_title.ink,
-            Ink::Text {
-                size: 16.0,
-                weight: 600,
-                ..
-            }
-        ));
-
-        // Warm Paper empty CTA uses dark fill + white label, and unchecked task ring is circular.
-        today_state.config.surface_skin = SurfaceSkin::WarmPaper;
-        today_state.today_tab = TodayTab::Tasks;
-        today_state.tasks.add_task("Buy milk");
-        let tg = compute_geometry_for_state(&today_state, WorkAreaDip::default(), 1.0);
-        let t_scene = build_full_scene(&snapshot_with_target(&today_state, &tg, &tg, 0));
-        let check = t_scene
-            .iter()
-            .find(|i| i.id == ElementId::TaskRowCheck(0))
-            .unwrap();
-        assert!(matches!(
-            check.ink,
-            Ink::Pill { radius, .. } if (radius - 8.0).abs() < 0.01
-        ));
-        today_state.tasks.items.clear();
-        let tg = compute_geometry_for_state(&today_state, WorkAreaDip::default(), 1.0);
-        let t_scene = build_full_scene(&snapshot_with_target(&today_state, &tg, &tg, 0));
-        let cta = t_scene
-            .iter()
-            .find(|i| i.id == ElementId::TodayPlate(2))
-            .unwrap();
-        assert!(matches!(
-            cta.ink,
-            Ink::Pill {
-                fill: (25, 25, 31, 255),
-                ..
-            }
-        ));
-        // Warm Paper active/inactive typographic tab colors.
-        assert!(matches!(
-            t_scene
-                .iter()
-                .find(|i| i.id == ElementId::TodayLabel(1))
-                .unwrap()
-                .ink,
-            Ink::Text {
-                size: 14.0,
-                weight: 600,
-                color: (24, 24, 31, 255),
-                ..
-            }
-        ));
-        assert!(matches!(
-            t_scene
-                .iter()
-                .find(|i| i.id == ElementId::TodayLabel(0))
-                .unwrap()
-                .ink,
-            Ink::Text {
-                size: 14.0,
-                weight: 400,
-                color: (142, 142, 147, 255),
-                ..
-            }
-        ));
     }
 
     #[test]
@@ -5510,351 +4903,10 @@ mod tests {
     }
 
     #[test]
-    fn today_tasks_orders_due_rows_and_keeps_completed_tasks_visible() {
-        use crate::core::today::TodayTab;
-        let mut u = base_ui(visual_state::EXPANDED);
-        u.active_tab = 3;
-        u.today_tab = TodayTab::Tasks;
-        u.body_w = 412.;
-        u.body_h = 292.;
-        let empty = build_full_scene(&u);
-        assert!(empty.iter().any(|i| i.id == ElementId::TodayLabel(5)));
-        u.tasks.save_task(None, "Dated", Some(2000));
-        u.tasks.save_task(None, "Undated", None);
-        u.tasks.save_task(None, "Earlier", Some(1000));
-        u.tasks.save_task(None, "Complete", None);
-        u.tasks.toggle_task(4);
-        let scene = build_full_scene(&u);
-        let ink = |id| &scene.iter().find(|item| item.id == id).unwrap().ink;
-        assert!(
-            matches!(ink(ElementId::TodayLabel(10)), Ink::Text { text, .. } if text == "Earlier")
-        );
-        assert!(
-            matches!(ink(ElementId::TodayLabel(12)), Ink::Text { text, .. } if text == "Undated")
-        );
-        assert!(matches!(
-            ink(ElementId::TaskRowCheck(3)),
-            Ink::Glyph(GlyphKind::CheckCircle, _)
-        ));
-    }
-
-    #[test]
-    fn today_inline_composer_renders_task_and_event_in_both_skins_and_languages() {
-        use crate::core::model::SurfaceSkin;
-        use crate::core::today::TodayComposer;
-        for (skin, indonesian) in [
-            (SurfaceSkin::AppleOled, false),
-            (SurfaceSkin::WarmPaper, true),
-        ] {
-            let mut u = base_ui(visual_state::EXPANDED);
-            u.active_tab = 3;
-            u.skin = skin;
-            u.indonesian = indonesian;
-            u.body_w = 412.;
-            u.body_h = 242.;
-            u.today_composer = TodayComposer::Task {
-                id: Some(1),
-                title: "Ship inline composer".into(),
-                due: "2026-12-21 15:00".into(),
-                active_field: 0,
-                caret: 20,
-                all_selected: false,
-                error: Some(crate::core::today::TodayComposerError::InvalidInput),
-                picker: None,
-            };
-            let scene = build_full_scene(&u);
-            assert!(scene
-                .iter()
-                .any(|i| i.id == ElementId::TodayComposerValue(0)));
-            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(52))); // date chip
-            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(53))); // time chip
-            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(46))); // inline error
-            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(47))); // delete
-            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(48))); // cancel
-            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(49))); // save
-
-            u.body_h = 370.;
-            u.today_composer = TodayComposer::Event {
-                uid: "manual:1".into(),
-                editing: false,
-                title: "Design review".into(),
-                start: "2026-12-21 10:00".into(),
-                end: "2026-12-21 10:30".into(),
-                location: "Room A".into(),
-                link: String::new(),
-                active_field: 0,
-                caret: 13,
-                all_selected: false,
-                error: None,
-                picker: None,
-            };
-            let scene = build_full_scene(&u);
-            for i in [0u8, 3, 4] {
-                assert!(scene
-                    .iter()
-                    .any(|item| item.id == ElementId::TodayComposerValue(i)));
-            }
-            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(51))); // start date chip
-            assert!(scene.iter().any(|i| i.id == ElementId::TodayLabel(54))); // end date chip
-            assert!(!scene.iter().any(|i| i.id == ElementId::TodayLabel(46))); // no error
-            assert!(!scene.iter().any(|i| i.id == ElementId::TodayLabel(47))); // no delete for new
-
-            // Picker z-order: selected-day circle (TodayPlate 30) and chip plates (20..=23)
-            // must ALWAYS precede their text labels so pooled compositor sprites never cover text.
-            u.body_h = 432.;
-            u.today_composer = TodayComposer::Task {
-                id: None,
-                title: "Z-order test".into(),
-                due: "2026-12-10 14:45".into(),
-                active_field: 0,
-                caret: 12,
-                all_selected: false,
-                error: None,
-                picker: Some(crate::core::today::TodayPickerState {
-                    target: crate::core::today::TodayPickerTarget::TaskDue,
-                    view_year: 2026,
-                    view_month: 12,
-                }),
-            };
-            let scene = build_full_scene(&u);
-            let pos = |id| scene.iter().position(|item| item.id == id);
-            let sel_circle = pos(ElementId::TodayPlate(30)).expect("selected day plate");
-            let first_day_lbl = pos(ElementId::TodayLabel(80)).expect("first calendar day label");
-            assert!(sel_circle < first_day_lbl);
-            assert!(
-                pos(ElementId::TodayPlate(22)).unwrap() < pos(ElementId::TodayLabel(52)).unwrap()
-            );
-            assert!(
-                pos(ElementId::TodayPlate(23)).unwrap() < pos(ElementId::TodayLabel(53)).unwrap()
-            );
-        }
-    }
-
-    #[test]
-    fn today_composer_chips_are_borderless_and_error_rows_have_clearance() {
-        use crate::core::layout::{
-            compute_geometry_for_state, WorkAreaDip, TODAY_EVENT_COMPOSER_HEIGHT_DIP,
-            TODAY_EVENT_PICKER_HEIGHT_DIP, TODAY_TASK_COMPOSER_HEIGHT_DIP,
-            TODAY_TASK_PICKER_HEIGHT_DIP,
-        };
-        use crate::core::model::{AppState, PanelTab, SurfaceSkin, VisualState};
-        use crate::core::today::{
-            TodayComposer, TodayComposerError, TodayPickerState, TodayPickerTarget,
-        };
-
-        let assert_borderless_chips = |scene: &[SceneItem], label: &str, plates: &[u8]| {
-            for &plate in plates {
-                let item = scene
-                    .iter()
-                    .find(|i| i.id == ElementId::TodayPlate(plate))
-                    .unwrap_or_else(|| panic!("{label}: missing TodayPlate({plate})"));
-                match item.ink {
-                    Ink::Pill { border, .. } => {
-                        assert_eq!(
-                            border, None,
-                            "{label}: TodayPlate({plate}) must not have a border stroke"
-                        );
-                    }
-                    _ => panic!("{label}: TodayPlate({plate}) must be a pill"),
-                }
-            }
-        };
-
-        let cases = [
-            (
-                "task_closed",
-                TODAY_TASK_COMPOSER_HEIGHT_DIP,
-                ElementId::TodayPlate(22),
-                TodayComposer::Task {
-                    id: Some(1),
-                    title: "Ship fix".into(),
-                    due: "2026-12-21 15:00".into(),
-                    active_field: 0,
-                    caret: 8,
-                    all_selected: false,
-                    error: Some(TodayComposerError::InvalidInput),
-                    picker: None,
-                },
-            ),
-            (
-                "task_picker_open",
-                TODAY_TASK_PICKER_HEIGHT_DIP,
-                ElementId::TodayPlate(27),
-                TodayComposer::Task {
-                    id: Some(1),
-                    title: "Ship fix".into(),
-                    due: "2026-12-21 15:00".into(),
-                    active_field: 0,
-                    caret: 8,
-                    all_selected: false,
-                    error: Some(TodayComposerError::InvalidInput),
-                    picker: Some(TodayPickerState {
-                        target: TodayPickerTarget::TaskDue,
-                        view_year: 2026,
-                        view_month: 12,
-                    }),
-                },
-            ),
-            (
-                "event_closed",
-                TODAY_EVENT_COMPOSER_HEIGHT_DIP,
-                ElementId::TodayPlate(14),
-                TodayComposer::Event {
-                    uid: "manual:1".into(),
-                    editing: true,
-                    title: "Review".into(),
-                    start: "2026-12-21 10:00".into(),
-                    end: "2026-12-21 10:30".into(),
-                    location: String::new(),
-                    link: String::new(),
-                    active_field: 0,
-                    caret: 6,
-                    all_selected: false,
-                    error: Some(TodayComposerError::InvalidInput),
-                    picker: None,
-                },
-            ),
-            (
-                "event_picker_open_start",
-                TODAY_EVENT_PICKER_HEIGHT_DIP,
-                ElementId::TodayPlate(27),
-                TodayComposer::Event {
-                    uid: "manual:1".into(),
-                    editing: true,
-                    title: "Review".into(),
-                    start: "2026-12-21 10:00".into(),
-                    end: "2026-12-21 10:30".into(),
-                    location: String::new(),
-                    link: String::new(),
-                    active_field: 0,
-                    caret: 6,
-                    all_selected: false,
-                    error: Some(TodayComposerError::InvalidInput),
-                    picker: Some(TodayPickerState {
-                        target: TodayPickerTarget::EventStart,
-                        view_year: 2026,
-                        view_month: 12,
-                    }),
-                },
-            ),
-            (
-                "event_picker_open_end",
-                TODAY_EVENT_PICKER_HEIGHT_DIP,
-                ElementId::TodayPlate(27),
-                TodayComposer::Event {
-                    uid: "manual:1".into(),
-                    editing: true,
-                    title: "Review".into(),
-                    start: "2026-12-21 10:00".into(),
-                    end: "2026-12-21 10:30".into(),
-                    location: String::new(),
-                    link: String::new(),
-                    active_field: 0,
-                    caret: 6,
-                    all_selected: false,
-                    error: Some(TodayComposerError::InvalidInput),
-                    picker: Some(TodayPickerState {
-                        target: TodayPickerTarget::EventEnd,
-                        view_year: 2026,
-                        view_month: 12,
-                    }),
-                },
-            ),
-        ];
-
-        for skin in [SurfaceSkin::AppleOled, SurfaceSkin::WarmPaper] {
-            for (name, panel_h, above_id, composer) in &cases {
-                let mut u = base_ui(visual_state::EXPANDED);
-                u.active_tab = 3;
-                u.skin = skin;
-                u.layout.ui_scale = 1.0;
-                u.body_w = 412.;
-                u.body_h = *panel_h;
-                u.today_composer = composer.clone();
-                let scene = build_full_scene(&u);
-                let plates: &[u8] = if *name == "task_picker_open" {
-                    &[22, 23]
-                } else {
-                    &[21, 22, 23]
-                };
-                assert_borderless_chips(&scene, name, plates);
-                if *name == "task_closed" {
-                    let date_chip = scene
-                        .iter()
-                        .find(|i| i.id == ElementId::TodayPlate(22))
-                        .unwrap();
-                    if let Ink::Pill { fill, .. } = date_chip.ink {
-                        let expected_alpha = if skin.is_light() { 26 } else { 38 };
-                        assert_eq!(
-                            fill.3, expected_alpha,
-                            "{name} ({skin:?}): unexpected active chip alpha"
-                        );
-                    }
-                }
-
-                let above = scene
-                    .iter()
-                    .find(|i| i.id == *above_id)
-                    .unwrap_or_else(|| panic!("{name}: missing above control"));
-                let error = scene
-                    .iter()
-                    .find(|i| i.id == ElementId::TodayLabel(46))
-                    .unwrap_or_else(|| panic!("{name}: missing error label"));
-                let save = scene
-                    .iter()
-                    .find(|i| i.id == ElementId::TodayPlate(16))
-                    .unwrap_or_else(|| panic!("{name}: missing save button"));
-
-                let above_bottom = above.rect.y + above.rect.h;
-                let error_y = error.rect.y;
-                let action_y = save.rect.y;
-                assert!(
-                    error_y >= above_bottom + 8.0,
-                    "{name}: error_y ({error_y}) must be >= above_bottom + 8 ({})",
-                    above_bottom + 8.0
-                );
-                assert!(
-                    action_y >= error_y + 20.0,
-                    "{name}: action_y ({action_y}) must be >= error_y + 20 ({})",
-                    error_y + 20.0
-                );
-                assert!(
-                    *panel_h >= action_y + 30.0 + 14.0,
-                    "{name}: panel_h ({panel_h}) must be >= action_y + 44 ({})",
-                    action_y + 44.0
-                );
-
-                // Cross-check layout hit rects match rendered action row y & panel height.
-                let state = AppState {
-                    panel_open: true,
-                    visual_state: VisualState::Expanded,
-                    active_tab: PanelTab::Tasks,
-                    today_composer: composer.clone(),
-                    ..Default::default()
-                };
-                let g = compute_geometry_for_state(&state, WorkAreaDip::default(), 1.0);
-                let f = g.ui_scale;
-                assert!((g.local_body.height - *panel_h * f).abs() < 0.01);
-                let hit_action_y = (g.today.composer_save.y - g.local_body.y) / f;
-                assert!(
-                    (hit_action_y - action_y).abs() < 0.01,
-                    "{name}: layout composer_save.y ({hit_action_y}) != rendered action_y ({action_y})"
-                );
-                assert!(
-                    (g.today.composer_cancel.y - g.today.composer_save.y).abs() < 0.01,
-                    "{name}: cancel y != save y"
-                );
-                assert!(
-                    (g.today.composer_delete.y - g.today.composer_save.y).abs() < 0.01,
-                    "{name}: delete y != save y"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn picker_centers_icons_and_names_even_during_playback() {
-        use crate::core::model::SurfaceSkin;
+        use crate::core::model::{PanelMode, SurfaceSkin};
+        let cc_kind = PanelMode::ControlCenter as i32;
+        let cc_idx = cc_kind as u8;
 
         let make_picker = |skin: SurfaceSkin| {
             let mut u = base_ui(visual_state::EXPANDED);
@@ -5864,8 +4916,7 @@ mod tests {
             u.grid_items = [
                 (0, "Music", false),
                 (1, "Focus", false),
-                (2, "Today", true),
-                (8, "Notes", false),
+                (cc_kind, "Control", true),
             ]
             .into_iter()
             .enumerate()
@@ -5876,10 +4927,10 @@ mod tests {
                 selected,
                 focused: false,
                 rect: UiRect {
-                    x: 22.0 + i as f32 * 94.0,
+                    x: 20.0 + i as f32 * 116.0,
                     y: 48.0,
-                    w: 86.0,
-                    h: 84.0,
+                    w: 108.0,
+                    h: 86.0,
                 },
             })
             .collect();
@@ -5893,14 +4944,14 @@ mod tests {
         assert!(scene.iter().any(|i| matches!(
             i,
             SceneItem {
-                id: ElementId::ModeGridIcon(2),
-                ink: Ink::Glyph(GlyphKind::Calendar, (250, 250, 250, 255)),
+                id: ElementId::ModeGridIcon(id),
+                ink: Ink::Glyph(GlyphKind::PickerControlCenter, (250, 250, 250, 255)),
                 ..
-            }
+            } if *id == cc_idx
         )));
         let active_tile = scene
             .iter()
-            .find(|i| i.id == ElementId::ModeGridTile(2))
+            .find(|i| i.id == ElementId::ModeGridTile(cc_idx))
             .unwrap();
         assert!(matches!(
             active_tile.ink,
@@ -5911,13 +4962,13 @@ mod tests {
                 ..
             } if (border_width - 0.9).abs() < 0.01
         ));
-        for i in [0, 1, 2, 8] {
+        for i in [0, 1, cc_idx] {
             let rect = |id| scene.iter().find(|item| item.id == id).unwrap().rect;
             let tile = rect(ElementId::ModeGridTile(i));
             let icon = rect(ElementId::ModeGridIcon(i));
             let label = rect(ElementId::ModeGridLabel(i));
             assert_eq!((icon.w, icon.h), (22., 22.));
-            assert_eq!(icon.x, tile.x + 32.);
+            assert_eq!(icon.x, tile.x + (tile.w - icon.w) * 0.5);
             assert_eq!(icon.y, tile.y + 17.);
             assert_eq!(label.y, tile.y + 51.);
         }
@@ -5926,7 +4977,7 @@ mod tests {
         let paper_done = build_full_scene(&u);
         let paper_active = paper_done
             .iter()
-            .find(|i| i.id == ElementId::ModeGridTile(2))
+            .find(|i| i.id == ElementId::ModeGridTile(cc_idx))
             .unwrap();
         assert!(matches!(
             paper_active.ink,

@@ -4,9 +4,6 @@ use HitZone::*;
 
 impl App {
     fn activate(&mut self, z: HitZone) {
-        if self.activate_today(z) || self.activate_notes(z) {
-            return;
-        }
         let Some(event) = zone_activation_event(z, self.sm.state()) else {
             return;
         };
@@ -153,7 +150,7 @@ impl App {
             return;
         }
         let s = self.sm.state();
-        let mut zone = hit_test_local_dip_with(
+        let zone = hit_test_local_dip_with(
             &g,
             local_x,
             local_y,
@@ -167,14 +164,6 @@ impl App {
             s.media.is_some(),
         );
         let prev_zone = s.hovered_zone;
-        if let ClipboardDelete(i) = zone {
-            if (id == WM_LBUTTONDOWN
-                && !matches!(prev_zone, ClipboardRow(j) | ClipboardDelete(j) if j == i))
-                || (id == WM_LBUTTONUP && self.pressed == ClipboardRow(i))
-            {
-                zone = ClipboardRow(i);
-            }
-        }
         let click_compact_target = s.config.open_mode == IslandOpenMode::Click
             && !s.panel_open
             && inside
@@ -183,62 +172,30 @@ impl App {
                 s.visual_state,
                 VisualState::Idle | VisualState::CompactMusic | VisualState::SmartPeek
             );
-        let task_interactive = matches!(
-            zone,
-            TaskSubmit | TaskClearDone | TaskRow(_) | HitZone::TaskDelete(_) | TaskInput
-        );
-        self.hand = zone.is_control() || task_interactive || click_compact_target;
+        self.hand = zone.is_control() || click_compact_target;
         let hovered_changed = id == WM_MOUSEMOVE && zone != prev_zone;
         if hovered_changed {
             self.dispatch(PointerZoneChanged(zone));
         }
         let s = self.sm.state();
         match id {
-            WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open || s.today_composer.is_open() => return,
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.panel_open => return,
             WM_MOUSEWHEEL => {
                 let delta = (w.0 >> 16) as i16 as i32;
-                if self.note_wheel(zone, delta, &g) {
-                    return;
-                }
-                let s = self.sm.state();
-                if s.visual_state == VisualState::Expanded
-                    && !s.mode_grid_open
-                    && s.active_tab == PanelTab::Tasks
-                    && (match s.today_tab {
-                        crate::core::today::TodayTab::Tasks => {
-                            s.tasks.total_count() > crate::core::tasks::VISIBLE_TASK_ROWS
-                        }
-                        crate::core::today::TodayTab::Agenda => s.agenda_max_scroll() > 0,
-                    })
-                    && clickable
-                    && g.today.list.contains(local_x, local_y)
+                if zone == DeviceBrightness {
+                    self.dispatch(DeviceAction(crate::core::model::DeviceAction::Brightness(
+                        (s.device.brightness_pct + 2 * delta.signum()).clamp(0, 100),
+                    )));
+                } else if matches!(zone, DeviceMute | DeviceVolumeBar | MusicVolumeTrack) {
+                    self.dispatch(DeviceVolumeDelta(
+                        2 * delta.signum() * (delta.abs() / 120).max(1),
+                    ));
+                } else if !matches!(zone, Outside | SeekBar)
+                    && delta.abs() >= 12
+                    && t - self.last_wheel >= 240
                 {
-                    if self.task_wheel_accum.signum() != delta.signum() {
-                        self.task_wheel_accum = 0;
-                    }
-                    self.task_wheel_accum += delta;
-                    let steps = self.task_wheel_accum / 120;
-                    self.task_wheel_accum %= 120;
-                    if steps != 0 {
-                        self.scroll_today(-steps);
-                    }
-                } else {
-                    self.task_wheel_accum = 0;
-                    if zone == DeviceBrightness {
-                        self.dispatch(DeviceAction(crate::core::model::DeviceAction::Brightness(
-                            (s.device.brightness_pct + 2 * delta.signum()).clamp(0, 100),
-                        )));
-                    } else if matches!(zone, DeviceMute | DeviceVolumeBar | MusicVolumeTrack) {
-                        self.dispatch(DeviceVolumeDelta(
-                            2 * delta.signum() * (delta.abs() / 120).max(1),
-                        ));
-                    } else if !matches!(zone, Outside | SeekBar)
-                        && delta.abs() >= 12
-                        && t - self.last_wheel >= 240
-                    {
-                        self.last_wheel = t;
-                        self.picker_wheel(-delta.signum());
-                    }
+                    self.last_wheel = t;
+                    self.picker_wheel(-delta.signum());
                 }
                 return;
             }
@@ -255,51 +212,9 @@ impl App {
                 return;
             }
             WM_LBUTTONDOWN => {
-                if let TodayComposerField(idx) = zone {
-                    self.today_composer_field_click(idx);
-                    return;
-                }
-                if zone == NoteEditor {
-                    self.focus = Outside;
-                    let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                    self.note_click(&g, local_x, local_y, extend);
-                    if self.sm.state().notes.editing {
-                        self.pressed = NoteEditor;
-                        unsafe {
-                            SetCapture(self.hwnd);
-                        }
-                    }
-                    return;
-                }
-                if self.sm.state().notes.editing && zone != NoteTopAction {
-                    self.stop_note_editor();
-                    self.redraw_notes();
-                }
-                let was_task_focused = self.sm.state().tasks.input_focused;
-                if zone == TaskInput {
-                    self.dispatch(AppEvent::TaskInputFocus(true));
-                    unsafe {
-                        let _ = SetForegroundWindow(self.hwnd);
-                        let _ = SetFocus(Some(self.hwnd));
-                    }
-                } else if was_task_focused && zone != TaskSubmit {
-                    self.pending_high_surrogate = None;
-                    self.dispatch(AppEvent::TaskInputFocus(false));
-                }
-                let effective_zone = match zone {
-                    HitZone::TaskDelete(i) if !matches!(prev_zone, TaskRow(j) | HitZone::TaskDelete(j) if j == i) =>
-                    {
-                        self.blind_task_tap = true;
-                        TaskRow(i)
-                    }
-                    other => {
-                        self.blind_task_tap = false;
-                        other
-                    }
-                };
-                if effective_zone.is_control() {
-                    if effective_zone.is_grid_cell_zone() {
-                        let from = effective_zone.grid_cell_index() as usize;
+                if zone.is_control() {
+                    if zone.is_grid_cell_zone() {
+                        let from = zone.grid_cell_index() as usize;
                         self.picker_drag = Some(PickerDrag {
                             from,
                             to: from,
@@ -311,8 +226,8 @@ impl App {
                             dragging: false,
                         });
                     }
-                    self.pressed = effective_zone;
-                    self.is_scrubbing = matches!(effective_zone, SeekBar | MusicVolumeTrack);
+                    self.pressed = zone;
+                    self.is_scrubbing = matches!(zone, SeekBar | MusicVolumeTrack);
                     self.compact_press = false;
                     self.focus = Outside;
                     unsafe {
@@ -393,11 +308,6 @@ impl App {
             }
         }
         let pressed = self.pressed;
-        let blind_task_tap = if id == WM_LBUTTONUP {
-            std::mem::take(&mut self.blind_task_tap)
-        } else {
-            self.blind_task_tap
-        };
         if id == WM_LBUTTONUP {
             self.pressed = Outside;
             self.is_scrubbing = false;
@@ -408,9 +318,6 @@ impl App {
             }
         }
         match pressed {
-            NoteEditor if id == WM_MOUSEMOVE && self.sm.state().notes.editing => {
-                self.note_click(&g, local_x, local_y, true);
-            }
             SeekBar | DeviceBrightness | DeviceVolumeBar | MusicVolumeTrack => {
                 if let Some(ev) = slider_event(&g, pressed, local_x) {
                     if id == WM_LBUTTONUP || pressed != SeekBar {
@@ -421,13 +328,6 @@ impl App {
                         self.draw();
                     }
                 }
-            }
-            TaskRow(i)
-                if id == WM_LBUTTONUP
-                    && blind_task_tap
-                    && matches!(zone, HitZone::TaskDelete(j) if j == i) =>
-            {
-                self.activate(TaskRow(i))
             }
             z if id == WM_LBUTTONUP && z == zone => self.activate(z),
             _ => {}
@@ -459,35 +359,7 @@ impl App {
             return;
         }
         let g = self.geometry();
-        if self.note_key(key, &g) {
-            return;
-        }
-        if self.today_composer_key(key) {
-            return;
-        }
         let s = self.sm.state();
-        if s.tasks.input_focused && s.active_tab == PanelTab::Tasks {
-            match key {
-                VK_ESCAPE => {
-                    self.pending_high_surrogate = None;
-                    self.dispatch(EscapePressed);
-                }
-                VK_V if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => {
-                    if let Some(text) = read_clipboard_unicode_text(self.hwnd) {
-                        let existing_empty_or_space =
-                            s.tasks.draft.is_empty() || s.tasks.draft.ends_with(' ');
-                        let cleaned = normalize_pasted_task_text(&text, existing_empty_or_space);
-                        if !cleaned.is_empty() {
-                            let mut next = self.sm.state().tasks.draft.clone();
-                            next.push_str(&cleaned);
-                            self.dispatch(AppEvent::TaskDraftSet(next));
-                        }
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
         match key {
             VK_ESCAPE => self.dispatch(EscapePressed),
             VK_HOME | VK_END if self.focus == SeekBar => {
@@ -547,42 +419,10 @@ impl App {
                     _ => self.dispatch(CycleModeStep(dir)),
                 }
             }
-            VK_PRIOR | VK_NEXT if g.today.list.width > 0. => {
-                let rows = match s.today_tab {
-                    crate::core::today::TodayTab::Tasks => crate::core::tasks::VISIBLE_TASK_ROWS,
-                    crate::core::today::TodayTab::Agenda => {
-                        crate::core::layout::AGENDA_VISIBLE_ROWS
-                    }
-                } as i32;
-                self.scroll_today(if key == VK_PRIOR { -rows } else { rows });
-            }
-            VK_PRIOR | VK_NEXT if s.notes_visible() => {
-                self.page_notes(key == VK_PRIOR, &g);
-            }
             VK_1 => self.dispatch(SelectTab(PanelTab::Music)),
             VK_2 => self.dispatch(SelectTab(PanelTab::Time)),
-            VK_3 => self.dispatch(SelectTab(PanelTab::Tasks)),
-            VK_4 => self.dispatch(SelectTab(PanelTab::Notes)),
             VK_M => self.dispatch(CycleModeStep(1)),
             _ => {}
-        }
-    }
-
-    pub(super) fn invalidate_row_targets(&mut self, is_row: impl Fn(HitZone) -> bool) {
-        if is_row(self.sm.state().hovered_zone) {
-            self.sm.state_mut().hovered_zone = Outside;
-        }
-        if is_row(self.focus) {
-            self.focus = Outside;
-        }
-        if is_row(self.pressed) {
-            self.pressed = Outside;
-            self.is_scrubbing = false;
-            unsafe {
-                if GetCapture() == self.hwnd {
-                    let _ = ReleaseCapture();
-                }
-            }
         }
     }
 
@@ -643,15 +483,6 @@ impl App {
                 }
                 TaskKey::Shell(ShellTaskId::CompositorSettle) => {
                     self.overlay.compositor_settle_region();
-                }
-                TaskKey::Shell(ShellTaskId::TodayBoundary) => self.refresh_today(),
-                TaskKey::Shell(ShellTaskId::CalendarSync) => {
-                    self.start_calendar_sync();
-                    self.refresh_today();
-                }
-                TaskKey::Shell(ShellTaskId::SaveNote) => {
-                    self.flush_note();
-                    self.redraw_notes();
                 }
                 TaskKey::Shell(ShellTaskId::PomodoroChime) => {
                     let s = self.sm.state();
@@ -728,17 +559,13 @@ impl App {
                 self.pressed = Outside;
                 self.is_scrubbing = false;
                 self.compact_press = false;
-                self.blind_task_tap = false;
                 if self.picker_drag.take().is_some() || active {
                     self.draw();
                 }
             }
             WM_SETCURSOR => unsafe {
-                let cursor = if GetCapture() == self.hwnd && self.pressed == NoteEditor
-                    || self.sm.state().notes_visible() && self.sm.state().hovered_zone == NoteEditor
-                    || matches!(self.sm.state().hovered_zone, TodayComposerField(_))
-                    || self.control_center.panel.hovered
-                        == Some(crate::ui::control_center::Action::Password)
+                let cursor = if self.control_center.panel.hovered
+                    == Some(crate::ui::control_center::Action::Password)
                 {
                     IDC_IBEAM
                 } else if self.hand {
@@ -751,88 +578,15 @@ impl App {
             },
             WM_TIMER => self.timer(w.0),
             WM_KEYDOWN => self.key(VIRTUAL_KEY(w.0 as u16)),
-            WM_CLIPBOARDUPDATE => self.clipboard_updated(),
-            WM_UNICHAR
-                if w.0 == 0xffff
-                    && (self.sm.state().notes.editing
-                        || self.sm.state().today_composer.is_open()) =>
-            {
-                return Some(1)
-            }
-            WM_UNICHAR => {
-                if !self.note_char(id, w.0) && !self.today_composer_char(id, w.0) {
-                    return None;
-                }
-            }
             WM_CHAR => {
                 if self.center_char(w.0) {
                     return Some(0);
                 }
-                if self.note_char(id, w.0) || self.today_composer_char(id, w.0) {
-                    return Some(0);
-                }
-                let s = self.sm.state();
-                if s.tasks.input_focused && s.active_tab == PanelTab::Tasks {
-                    if let Ok(code_u16) = u16::try_from(w.0) {
-                        if (0xD800..=0xDBFF).contains(&code_u16) {
-                            self.pending_high_surrogate = Some(code_u16);
-                            return Some(0);
-                        }
-                        if (0xDC00..=0xDFFF).contains(&code_u16) {
-                            if let Some(hi) = self.pending_high_surrogate.take() {
-                                if let Some(Ok(ch)) = char::decode_utf16([hi, code_u16]).next() {
-                                    self.dispatch(AppEvent::TaskDraftChar(ch));
-                                }
-                            }
-                            return Some(0);
-                        }
-                    }
-                    self.pending_high_surrogate = None;
-                    match w.0 {
-                        0x08 => self.dispatch(AppEvent::TaskDraftBackspace),
-                        0x0D => self.dispatch(AppEvent::TaskDraftSubmit),
-                        0x1B => {}
-                        code => {
-                            if let Ok(code_u32) = u32::try_from(code) {
-                                if let Some(ch) = char::from_u32(code_u32) {
-                                    if !ch.is_control() {
-                                        self.dispatch(AppEvent::TaskDraftChar(ch));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    return Some(0);
-                }
-                self.pending_high_surrogate = None;
                 return None;
             }
-            WM_KILLFOCUS if self.sm.state().notes.editing => self.note_focus_lost(),
             WM_KILLFOCUS if self.center_visible() => self.center_lost_focus(),
-            WM_KILLFOCUS if self.sm.state().today_composer.is_open() => {
-                self.pending_high_surrogate = None;
-                if !self.sm.state().today_composer.has_unsaved_text() {
-                    self.close_today_composer(false);
-                }
-            }
             WM_ACTIVATE if w.0 as u16 == 0 => {
-                if self.sm.state().notes.editing {
-                    self.note_focus_lost();
-                }
-                if self.sm.state().today_composer.is_open() {
-                    self.pending_high_surrogate = None;
-                    if !self.sm.state().today_composer.has_unsaved_text() {
-                        self.close_today_composer(false);
-                    }
-                }
-                self.pending_high_surrogate = None;
-                if self.sm.state().tasks.input_focused {
-                    self.dispatch(AppEvent::TaskInputFocus(false));
-                }
-                if self.sm.state().panel_pinned
-                    && !self.center_pairing()
-                    && !self.sm.state().today_composer.has_unsaved_text()
-                {
+                if self.sm.state().panel_pinned && !self.center_pairing() {
                     self.dispatch(ClickedOutside);
                 }
             }
@@ -844,7 +598,6 @@ impl App {
             }
             WM_TIMECHANGE => {
                 self.system_update();
-                self.refresh_today();
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
                 self.overlay.invalidate_system_prefs();
@@ -886,7 +639,6 @@ impl App {
                         }
                         self.system_update();
                         self.maybe_auto_check_updates();
-                        self.resume_today();
                     }
                     _ => {
                         if let Some(sys) = &self.services {
@@ -896,7 +648,6 @@ impl App {
                 }
                 return Some(1);
             }
-            TODAY => self.today_message(),
             CONTROL_CENTER => self.center_message(),
             FOREGROUND => self.sync_foreground_window_state(),
             FOREGROUND_ACTIVATED => {
@@ -919,20 +670,6 @@ impl App {
             SETTINGS => {
                 for a in ACTIONS.with(|q| q.take()) {
                     match a {
-                        SettingsAction::SetCalendarUrl(url) => self.set_calendar_url(&url),
-                        SettingsAction::RemoveCalendarUrl => self.remove_calendar_url(),
-                        SettingsAction::SetCalendarAutoSync(auto) => {
-                            self.set_calendar_auto_sync(auto)
-                        }
-                        SettingsAction::SyncCalendarNow => {
-                            self.start_calendar_sync();
-                            self.sync_settings_window();
-                            self.refresh_today();
-                        }
-                        SettingsAction::ImportCalendarIcs => self.import_calendar_from_dialog(),
-                        SettingsAction::ClearImportedCalendarEvents => {
-                            self.clear_imported_calendar_events()
-                        }
                         SettingsAction::Close => {
                             if let Some(win) = &mut self.settings {
                                 win.hide();
@@ -1139,80 +876,6 @@ impl App {
 fn clock() -> AppEvent {
     let (hour, minute, text) = current_clock();
     ClockUpdated { hour, minute, text }
-}
-
-fn normalize_pasted_task_text(text: &str, existing_empty_or_space: bool) -> String {
-    let mut cleaned = String::with_capacity(text.len());
-    let mut pending_nl_space = false;
-    let mut can_emit_space = !existing_empty_or_space;
-    for ch in text.chars() {
-        if matches!(ch, '\r' | '\n') {
-            if can_emit_space {
-                pending_nl_space = true;
-            }
-            continue;
-        }
-        if ch.is_control() {
-            continue;
-        }
-        if pending_nl_space {
-            if ch == ' ' {
-                continue;
-            }
-            if can_emit_space && !cleaned.ends_with(' ') {
-                cleaned.push(' ');
-            }
-            pending_nl_space = false;
-        }
-        if ch == ' ' && !can_emit_space {
-            continue;
-        }
-        cleaned.push(ch);
-        can_emit_space = ch != ' ';
-    }
-    cleaned
-}
-
-fn read_clipboard_unicode_text(hwnd: HWND) -> Option<String> {
-    const CF_UNICODETEXT: u32 = 13;
-    #[link(name = "user32")]
-    extern "system" {
-        fn OpenClipboard(hwnd_new_owner: *mut core::ffi::c_void) -> i32;
-        fn CloseClipboard() -> i32;
-        fn GetClipboardData(u_format: u32) -> *mut core::ffi::c_void;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GlobalLock(h_mem: *mut core::ffi::c_void) -> *const u16;
-        fn GlobalUnlock(h_mem: *mut core::ffi::c_void) -> i32;
-        fn GlobalSize(h_mem: *mut core::ffi::c_void) -> usize;
-    }
-    unsafe {
-        if OpenClipboard(hwnd.0) == 0 {
-            return None;
-        }
-        let result = (|| {
-            let handle = GetClipboardData(CF_UNICODETEXT);
-            if handle.is_null() {
-                return None;
-            }
-            let max_u16 = GlobalSize(handle) / core::mem::size_of::<u16>();
-            if max_u16 == 0 {
-                return None;
-            }
-            let ptr = GlobalLock(handle);
-            if ptr.is_null() {
-                return None;
-            }
-            let slice = std::slice::from_raw_parts(ptr, max_u16);
-            let len = slice.iter().position(|&c| c == 0).unwrap_or(max_u16);
-            let text = String::from_utf16_lossy(&slice[..len]);
-            let _ = GlobalUnlock(handle);
-            Some(text)
-        })();
-        let _ = CloseClipboard();
-        result
-    }
 }
 
 pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
@@ -1455,15 +1118,13 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
 
     check(
         |s| {
-            s.grid_modes.len() == 4
+            s.grid_modes.len() == 3
                 && s.grid_modes.contains(&PanelMode::Music)
                 && s.grid_modes.contains(&PanelMode::Focus)
-                && s.grid_modes.contains(&PanelMode::Today)
-                && !s.grid_modes.contains(&PanelMode::Notes)
                 && s.grid_modes.last() == Some(&PanelMode::ControlCenter)
                 && !s.grid_modes.contains(&PanelMode::Device)
         },
-        "four default widgets",
+        "three default widgets",
     )?;
     // Verify right-click directly on the island surface is ignored (no island context menu).
     let g = geom();
@@ -1478,20 +1139,14 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
         "no_island_rclick_menu",
     )?;
     APP.with(|a| {
-        a.borrow_mut()
-            .as_mut()
-            .unwrap()
-            .dispatch(SetWidgetEnabled(PanelMode::Notes, true));
-    });
-    APP.with(|a| {
         a.borrow_mut().as_mut().unwrap().dispatch(ToggleModeGrid);
     });
     check(
-        |s| s.mode_grid_open && s.grid_modes.len() == 5,
-        "five enabled widgets",
+        |s| s.mode_grid_open && s.grid_modes.len() == 3,
+        "three enabled widgets",
     )?;
     let g = geom();
-    click_rect(g.grid_cells[4], g.dpi_scale);
+    click_rect(g.grid_cells[2], g.dpi_scale);
     check(
         |s| s.active_mode == PanelMode::ControlCenter,
         "open Control Center from picker",
@@ -1513,7 +1168,6 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
     APP.with(|a| {
         let mut a = a.borrow_mut();
         let app = a.as_mut().unwrap();
-        app.dispatch(SetWidgetEnabled(PanelMode::Notes, false));
         app.dispatch(SummonFromKeyboard);
     });
 
@@ -1543,124 +1197,6 @@ pub(super) fn probe(hwnd: HWND) -> Result<(), String> {
             )?;
         }
     }
-    APP.with(|a| {
-        a.borrow_mut().as_mut().unwrap().dispatch(ToggleModeGrid);
-    });
-    unsafe {
-        SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RIGHT.0 as usize)), None);
-        SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0 as usize)), None);
-    }
-    check(
-        |s| {
-            s.active_mode == PanelMode::Today && s.today_tab == crate::core::today::TodayTab::Agenda
-        },
-        "keyboard opens Today Agenda",
-    )?;
-    // Verify inline Quick event composer retargets motion so fields & buttons are clickable.
-    let g = geom();
-    click_rect(g.today.empty_add, g.dpi_scale);
-    check(
-        |s| s.today_composer.is_open(),
-        "Quick event opens inline composer",
-    )?;
-    let g = geom();
-    click_rect(g.today.composer_fields[3], g.dpi_scale);
-    check(
-        |s| s.today_composer.active_field() == Some(3),
-        "Quick event composer field click",
-    )?;
-    let g = geom();
-    click_rect(g.today.picker_toggles[2], g.dpi_scale);
-    check(
-        |s| s.today_composer.is_picker_open(),
-        "Quick event opens inline date/time picker",
-    )?;
-    let g = geom();
-    click_rect(g.today.time_presets[1], g.dpi_scale);
-    check(
-        |s| {
-            s.today_composer
-                .field(1)
-                .is_some_and(|v| v.ends_with("14:00"))
-        },
-        "Quick event inline time preset click",
-    )?;
-    let g = geom();
-    click_rect(g.today.composer_cancel, g.dpi_scale);
-    check(
-        |s| !s.today_composer.is_open(),
-        "Quick event composer cancel click",
-    )?;
-    let g = geom();
-    click_rect(g.today.tabs[1], g.dpi_scale);
-    check(
-        |s| s.today_tab == crate::core::today::TodayTab::Tasks,
-        "Today Tasks segment",
-    )?;
-    // Verify inline New task composer fields & Save button are clickable.
-    let g = geom();
-    click_rect(g.today.empty_add, g.dpi_scale);
-    check(
-        |s| s.today_composer.is_open(),
-        "New task opens inline composer",
-    )?;
-    unsafe {
-        for ch in "Test checklist".encode_utf16() {
-            SendMessageW(hwnd, WM_CHAR, Some(WPARAM(ch as usize)), None);
-        }
-    }
-    let g = geom();
-    click_rect(g.today.composer_save, g.dpi_scale);
-    check(
-        |s| !s.today_composer.is_open() && s.tasks.total_count() == 1,
-        "New task composer save click",
-    )?;
-    let g = geom();
-    click_rect(g.task_rows[0], g.dpi_scale);
-    check(|s| s.tasks.completed_count() == 1, "Today task complete")?;
-    let g = geom();
-    click_rect(g.task_clear_done, g.dpi_scale);
-    check(|s| s.tasks.items.is_empty(), "Today clear completed")?;
-    // Notes & Clipboard is disabled by default; enable it for this probe section.
-    APP.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .unwrap()
-            .dispatch(SetWidgetEnabled(PanelMode::Notes, true));
-    });
-    APP.with(|a| {
-        a.borrow_mut().as_mut().unwrap().dispatch(ToggleModeGrid);
-    });
-    let g = geom();
-    click_rect(g.grid_cells[3], g.dpi_scale);
-    check(
-        |s| s.notes_visible() && !s.notes.editing && !s.notes.history.enabled,
-        "notes picker click leaves editor and history inactive",
-    )?;
-    // This headless probe exercises the native message and paint path without
-    // taking desktop focus or modifying the system clipboard.
-    APP.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .unwrap()
-            .sm
-            .state_mut()
-            .notes
-            .editing = true;
-    });
-    for unit in "First\r??".encode_utf16() {
-        unsafe { SendMessageW(hwnd, WM_CHAR, Some(WPARAM(unit as usize)), None) };
-    }
-    check(|s| &*s.notes.text == "First\n??", "notes Unicode and Enter")?;
-    let g = geom();
-    click_rect(g.notes.action, g.dpi_scale);
-    check(
-        |s| !s.notes.editing && &*s.notes.text == "First\n??",
-        "notes Done retains draft",
-    )?;
-    let g = geom();
-    click_rect(g.notes.footer, g.dpi_scale);
-    check(|s| s.notes.text.is_empty(), "notes Clear")?;
 
     println!("overlay clicks passed");
     Ok(())
